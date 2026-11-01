@@ -218,13 +218,14 @@ async function startLocalApi({ choosePort = false } = {}) {
       mainWindow?.webContents.send('desktop:service-error', { message: '本地内容服务已退出，请重启应用。' });
     }
   });
-  const healthUrl = `http://127.0.0.1:${apiPort}/api/health`;
+  const serviceUrl = `http://127.0.0.1:${apiPort}`;
+  const healthUrl = `${serviceUrl}/api/health`;
   const deadline = Date.now() + 25_000;
   while (Date.now() < deadline) {
     if (!apiProcess || apiHasExited) throw new Error(`本地内容服务启动失败${apiExitCode === null ? '' : `（退出码 ${apiExitCode}）`}`);
     try {
       const response = await fetch(healthUrl, { signal: AbortSignal.timeout(900) });
-      if (response.ok) return healthUrl;
+      if (response.ok) return serviceUrl;
     } catch {}
     await new Promise(resolveDelay => setTimeout(resolveDelay, 300));
   }
