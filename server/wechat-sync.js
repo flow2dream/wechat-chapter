@@ -90,7 +90,7 @@ export function validateWechatSyncPayload(input) {
       title: boundedString(item.title, `items[${itemIndex}].title`, MAX_TEXT, { required: true }),
       author: boundedString(item.author, `items[${itemIndex}].author`, 256),
       summary: boundedString(item.summary, `items[${itemIndex}].summary`, MAX_TEXT),
-      url: safeHttpUrl(item.url, `items[${itemIndex}].url`, { required: true }),
+      url: safeHttpUrl(item.url, `items[${itemIndex}].url`),
       publishedAt,
       metrics: metricsInput.map((metric, metricIndex) => normalizeMetric(metric, metricIndex, itemIndex, capturedAt)),
     };

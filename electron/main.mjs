@@ -5,7 +5,13 @@ import { app, BrowserWindow, WebContentsView, dialog, ipcMain, safeStorage, sess
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { parseWechatSpreadsheet } from './wechat-csv.mjs';
 import { validateDesktopConfig } from './desktop-config.mjs';
-import { inferWechatPageType } from './wechat-page.mjs';
+import {
+  extractWechatArticleTitle,
+  extractWechatDateLabel,
+  inferWechatMetricName,
+  inferWechatPageType,
+  parseWechatArticleDate,
+} from './wechat-page.mjs';
 import { parseDesktopEnv } from './desktop-env.mjs';
 
 const WECHAT_HOSTS = new Set(['mp.weixin.qq.com', 'login.weixin.qq.com', 'open.weixin.qq.com', 'weixin.qq.com']);
@@ -319,6 +325,83 @@ async function syncVisiblePage(requestedPageType = '') {
         const row = card.rows[0];
         return row.cells.some(Boolean) && (row.links.some(link => /^https:\\/\\/mp\\.weixin\\.qq\\.com\\/s(?:\\/|\\?)/.test(link.href)) || row.rowId || /阅读(?:人数|次数)|分享(?:人数|次数)|收藏|点赞|在看/.test(row.cells.join(' ')));
       });
+    const dateLike = line => /^(?:(?:20[0-9]{2})[-/.年])?[0-9]{1,2}[-/.月][0-9]{1,2}日?$/.test(line);
+    const statusLike = line => /^(已发表|已群发|已发送|已发布|发布成功|群发成功|草稿|发布失败|审核中|待发布)$/.test(line);
+    const dateToken = line => String(line || '').match(/(?:20[0-9]{2}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?|[0-9]{1,2}月[0-9]{1,2}日)/)?.[0] || '';
+    const candidateTitle = lines => lines.map(line => line
+      .replace(/^(?:(?:20[0-9]{2}[-/.年])?[0-9]{1,2}[-/.月][0-9]{1,2}日?)[ ]*/, '')
+      .replace(/^(已发表|已群发|已发送|已发布|草稿)[ ]*/, '')
+      .trim()).find(line => line.length >= 4 && line.length <= 200 && !dateLike(line) && !statusLike(line)
+        && !/^[0-9][0-9,.]*[ ]*万?$/.test(line) && !/^发表了[ ]*[0-9]+[ ]*次文章$/.test(line)
+        && !/^(?:[0-2]?[0-9]):[0-5][0-9](?::[0-5][0-9])?$/.test(line)
+        && !/^(全部|文章|图文|置顶|搜索|编辑|预览|数据统计)$/.test(line)) || '';
+    const semanticMetricName = value => {
+      const label = String(value || '').toLowerCase();
+      if (/阅读原文/.test(label)) return '阅读原文人数';
+      if (/阅读|浏览|read|view|eye/.test(label)) return '阅读人数';
+      if (/点赞|like|thumb/.test(label)) return '点赞人数';
+      if (/分享|转发|share|forward/.test(label)) return '分享人数';
+      if (/收藏|favorite|collect/.test(label)) return '收藏人数';
+      if (/在看|wow|inread/.test(label)) return '在看人数';
+      if (/评论|留言|comment/.test(label)) return '留言人数';
+      if (/送达|send/.test(label)) return '送达人数';
+      return '';
+    };
+    const readMetricHints = card => {
+      const nodes = [card, ...card.querySelectorAll('[aria-label],[title],[data-stat-name],[data-metric],[data-name],[data-type],[class],use')].filter(visible);
+      const found = new Map();
+      for (const node of nodes) {
+        const className = typeof node.className === 'string' ? node.className : node.className?.baseVal || '';
+        const semantics = [node.getAttribute('aria-label'), node.getAttribute('title'), node.getAttribute('data-stat-name'), node.getAttribute('data-metric'), node.getAttribute('data-name'), node.getAttribute('data-type'), className, node.getAttribute('href'), node.getAttribute('xlink:href')].filter(Boolean).join(' ');
+        const name = semanticMetricName(semantics);
+        if (!name) continue;
+        let current = node;
+        for (let depth = 0; current && depth < 4 && card.contains(current); depth += 1, current = current.parentElement) {
+          const match = clean(current.innerText).match(/^([0-9][0-9,.]*)(万)?$/);
+          if (!match) continue;
+          const value = Number(match[1].replace(/,/g, '')) * (match[2] ? 10000 : 1);
+          if (Number.isFinite(value) && value >= 0) found.set(name + ':' + value, { name, value });
+          break;
+        }
+      }
+      return [...found.values()];
+    };
+    const genericCandidates = [...document.querySelectorAll('div')].filter(visible).slice(0, 2500).map(element => {
+      const lines = cleanLines(element.innerText);
+      if (!lines.length) return null;
+      const title = candidateTitle(lines);
+      const dateLabel = lines.map(dateToken).find(Boolean) || '';
+      const hasStatus = lines.some(line => statusLike(line) || line.split(' ').some(statusLike));
+      const links = [...element.querySelectorAll('a[href]')].filter(visible).map(link => ({ text: clean(link.innerText), href: link.href }));
+      const rowId = clean(element.getAttribute('data-media-id') || element.getAttribute('data-id') || element.getAttribute('data-row-key') || element.id);
+      const hasArticleLink = links.some(link => {
+        try {
+          const url = new URL(link.href);
+          return url.protocol === 'https:' && url.hostname === 'mp.weixin.qq.com' && (url.pathname === '/s' || url.pathname.startsWith('/s/'));
+        } catch { return false; }
+      });
+      if (!title || (!dateLabel && !hasStatus && !rowId && !hasArticleLink)) return null;
+      const metricHints = readMetricHints(element);
+      let depth = 0;
+      for (let node = element; node && node !== document.body && depth < 100; node = node.parentElement) depth += 1;
+      return { depth, row: { title, dateLabel, cells: lines, links, rowId, metricHints } };
+    }).filter(Boolean);
+    const genericByIdentity = new Map();
+    for (const candidate of genericCandidates) {
+      const key = candidate.row.title + '|' + candidate.row.dateLabel;
+      const current = genericByIdentity.get(key);
+      if (!current) {
+        genericByIdentity.set(key, candidate);
+        continue;
+      }
+      const best = candidate.depth > current.depth ? candidate : current;
+      const row = best.row;
+      row.links = [...new Map([...candidate.row.links, ...current.row.links].map(link => [link.href, link])).values()];
+      row.metricHints = [...new Map([...candidate.row.metricHints, ...current.row.metricHints].map(metric => [metric.name + ':' + metric.value, metric])).values()];
+      row.rowId = current.row.rowId || candidate.row.rowId;
+      genericByIdentity.set(key, { ...best, row });
+    }
+    const genericCards = [...genericByIdentity.values()].map(({ row }) => ({ headers: [], rows: [row] }));
     const roleRows = [...document.querySelectorAll('[role="row"]')].filter(visible).slice(0, 500).map(row => {
       if (row.closest('[role="grid"],[role="table"],table')) return null;
       const cells = [...row.querySelectorAll('[role="gridcell"],[role="cell"]')].filter(visible).map(cell => clean(cell.innerText));
@@ -331,7 +414,7 @@ async function syncVisiblePage(requestedPageType = '') {
     });
     const headings = [...document.querySelectorAll('h1,h2,[role="heading"]')].filter(visible).map(node => clean(node.innerText)).filter(Boolean).slice(0, 30);
     const bodyText = clean(document.body?.innerText).slice(0, 5000);
-    return { title: clean(document.title), headings, url: location.href, capturedAt: new Date().toISOString(), tables: [...tables, ...grids, ...cards, ...roleRows].slice(0, 30), bodyText };
+    return { title: clean(document.title), headings, url: location.href, capturedAt: new Date().toISOString(), tables: [...tables, ...grids, ...cards, ...genericCards, ...roleRows].slice(0, 500), bodyText };
   })()`, true);
 
   const headers = extracted.tables.flatMap(table => table.headers ?? []);
@@ -351,13 +434,6 @@ async function syncVisiblePage(requestedPageType = '') {
     const value = Number(match[0]) * (/万/.test(normalized) ? 10000 : 1);
     return Number.isFinite(value) && value >= 0 ? value : null;
   };
-  const parseDate = text => {
-    const match = String(text ?? '').match(/(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
-    if (!match) return null;
-    const [, year, month, day] = match;
-    const date = new Date(Number(year), Number(month) - 1, Number(day));
-    return Number.isNaN(date.getTime()) ? null : date.toISOString();
-  };
   for (const table of extracted.tables) {
     for (const row of table.rows) {
       const link = row.links.find(item => /^https:\/\/(mp\.weixin\.qq\.com\/s\/|mp\.weixin\.qq\.com\/s\?)/.test(item.href));
@@ -365,10 +441,17 @@ async function syncVisiblePage(requestedPageType = '') {
       const dateIndex = table.headers.findIndex(header => /时间|日期/.test(header));
       const authorIndex = table.headers.findIndex(header => /作者/.test(header));
       const summaryIndex = table.headers.findIndex(header => /摘要|简介/.test(header));
-      const title = link?.text || row.cells[titleIndex] || row.cells.find(cell => cell.length > 2 && !metricLabels.test(cell) && !parseDate(cell)) || '';
+      const title = link?.text || row.title || extractWechatArticleTitle([row.cells[titleIndex], ...row.cells].filter(Boolean));
       if (!title) continue;
-      const publishedAt = dateIndex >= 0 ? parseDate(row.cells[dateIndex]) : row.cells.map(parseDate).find(Boolean) ?? null;
-      const metrics = [];
+      const dateLabel = row.dateLabel || extractWechatDateLabel([dateIndex >= 0 ? row.cells[dateIndex] : '', ...row.cells]);
+      const publishedAt = parseWechatArticleDate(dateIndex >= 0 ? row.cells[dateIndex] : '') ?? parseWechatArticleDate(dateLabel);
+      const metrics = (row.metricHints ?? []).map(metric => ({
+        name: inferWechatMetricName(metric.name) || metric.name,
+        value: metric.value,
+        unit: 'count',
+        period: publishedAt ? `day:${publishedAt.slice(0, 10)}` : null,
+        measuredAt: extracted.capturedAt,
+      }));
       for (let index = 0; index < Math.min(table.headers.length, row.cells.length); index += 1) {
         const name = table.headers[index].trim();
         if (!metricLabels.test(name)) continue;
@@ -391,7 +474,7 @@ async function syncVisiblePage(requestedPageType = '') {
           metrics.push({ name: match[1], value, unit: 'count', period: publishedAt ? `day:${publishedAt.slice(0, 10)}` : null, measuredAt: extracted.capturedAt });
         }
       }
-      const externalIdCandidate = row.rowId || link?.href || `${pageType}\n${title}\n${publishedAt ?? ''}`;
+      const externalIdCandidate = row.rowId || link?.href || `${pageType}\n${title}\n${publishedAt ?? dateLabel}`;
       const externalId = externalIdCandidate.length <= 256
         ? externalIdCandidate
         : createHash('sha256').update(externalIdCandidate).digest('hex');
@@ -399,7 +482,7 @@ async function syncVisiblePage(requestedPageType = '') {
         ? redactWechatUrl(link.href)
         : pageType === 'drafts' && row.rowId
           ? `https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit&action=edit&media_id=${encodeURIComponent(row.rowId)}`
-          : redactWechatUrl(currentUrl);
+          : '';
       articleCandidates.push({
         externalId,
         title: title.slice(0, 200),
@@ -413,7 +496,7 @@ async function syncVisiblePage(requestedPageType = '') {
   }
   const articles = [...new Map(articleCandidates.map(article => [article.externalId, article])).values()];
   if (!articles.length) {
-    throw new Error('当前页面没有识别到文章列表。请打开后台的文章/图文数据列表，或使用官方导出文件。');
+    throw new Error('当前页面没有读取到文章卡片。请先等待列表加载完成并确认文章条目可见，或使用“导入导出文件”。');
   }
 
   const response = await fetch(`http://127.0.0.1:${apiPort}/api/wechat/sync`, {

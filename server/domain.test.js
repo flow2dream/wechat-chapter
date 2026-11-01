@@ -57,6 +57,11 @@ test('WeChat desktop sync accepts only bounded visible-page records and derives 
   assert.equal(first.items[0].identityKey, second.items[0].identityKey);
   assert.equal(first.items[0].metrics[0].value, 128);
   assert.equal('ignoredExtraField' in first.items[0], false);
+  const visibleCardWithoutArticleLink = validateWechatSyncPayload({
+    ...payload,
+    items: [{ ...payload.items[0], url: '' }],
+  });
+  assert.equal(visibleCardWithoutArticleLink.items[0].url, '');
   assert.throws(() => validateWechatSyncPayload({ ...payload, cookie: 'session=value' }), /cookie is not accepted/);
   assert.throws(() => validateWechatSyncPayload({ ...payload, sourceUrl: 'https://attacker.example/page' }), /WeChat article URL/);
   assert.throws(() => validateWechatSyncPayload({ ...payload, pageType: 'settings' }), /pageType must be published, drafts, or analytics/);

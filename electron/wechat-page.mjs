@@ -1,3 +1,55 @@
+const dateLabelPattern = /^(?:(?:20\d{2})[-/.年])?\d{1,2}[-/.月]\d{1,2}日?$/;
+const dateValuePattern = /(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})日?/;
+const statusPattern = /^(?:已发表|已群发|已发送|已发布|发布成功|群发成功|草稿|发布失败|审核中|待发布)$/;
+const genericLinePattern = /^(?:全部|文章|图文|置顶|搜索|编辑|预览|数据统计|发表了\s*\d+\s*次文章)$/;
+const countLinePattern = /^(?:[0-9][0-9,.]*\s*万?|阅读(?:人数|次数)|分享(?:人数|次数)|转发(?:人数|次数)|点赞(?:人数|次数)|收藏(?:人数|次数)|在看人数|评论人数|留言人数|送达人数)$/;
+const timeLinePattern = /^(?:[0-2]?[0-9]):[0-5][0-9](?::[0-5][0-9])?$/;
+
+export function isWechatDateLabel(value) {
+  return dateLabelPattern.test(String(value ?? '').trim());
+}
+
+export function extractWechatDateLabel(lines = []) {
+  return lines.map(line => String(line ?? '').trim()).find(isWechatDateLabel) ?? '';
+}
+
+export function parseWechatArticleDate(value) {
+  const match = String(value ?? '').trim().match(dateValuePattern);
+  if (!match) return null;
+  const [, year, month, day] = match;
+  const date = new Date(Number(year), Number(month) - 1, Number(day));
+  if (date.getFullYear() !== Number(year) || date.getMonth() !== Number(month) - 1 || date.getDate() !== Number(day)) return null;
+  return date.toISOString();
+}
+
+export function extractWechatArticleTitle(lines = []) {
+  for (const value of lines) {
+    const line = String(value ?? '').replace(/\s+/g, ' ').trim();
+    const title = line
+      .replace(/^(?:(?:20\d{2}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?)\s*/, '')
+      .replace(/^(?:已发表|已群发|已发送|已发布|草稿)\s*/, '')
+      .trim();
+    if (title.length < 4 || title.length > 200) continue;
+    if (isWechatDateLabel(title) || statusPattern.test(title) || genericLinePattern.test(title) || countLinePattern.test(title) || timeLinePattern.test(title)) continue;
+    if (/^发表了\s*\d+\s*次文章$/.test(title)) continue;
+    return title;
+  }
+  return '';
+}
+
+export function inferWechatMetricName(value) {
+  const label = String(value ?? '').toLowerCase();
+  if (/阅读原文/.test(label)) return '阅读原文人数';
+  if (/阅读|浏览|read|view|eye/.test(label)) return '阅读人数';
+  if (/点赞|like|thumb/.test(label)) return '点赞人数';
+  if (/分享|转发|share|forward/.test(label)) return '分享人数';
+  if (/收藏|favorite|collect/.test(label)) return '收藏人数';
+  if (/在看|wow|inread/.test(label)) return '在看人数';
+  if (/评论|留言|comment/.test(label)) return '留言人数';
+  if (/送达|send/.test(label)) return '送达人数';
+  return '';
+}
+
 export function inferWechatPageType({ url = '', title = '', headings = [], tableHeaders = [] } = {}) {
   let pathname = '';
   try { pathname = new URL(url).pathname; } catch {}

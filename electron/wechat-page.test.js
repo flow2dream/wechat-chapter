@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inferWechatPageType } from './wechat-page.mjs';
+import { readFileSync } from 'node:fs';
+import { parse } from '@babel/parser';
+import {
+  extractWechatArticleTitle,
+  extractWechatDateLabel,
+  inferWechatMetricName,
+  inferWechatPageType,
+  isWechatDateLabel,
+  parseWechatArticleDate,
+} from './wechat-page.mjs';
 
 test('WeChat page detection ignores generic navigation text and uses page headings or table headers', () => {
   assert.equal(inferWechatPageType({ url: 'https://mp.weixin.qq.com/cgi-bin/frame', title: '公众号', headings: ['数据'], tableHeaders: [] }), '');
@@ -8,4 +17,44 @@ test('WeChat page detection ignores generic navigation text and uses page headin
   assert.equal(inferWechatPageType({ url: 'https://mp.weixin.qq.com/cgi-bin/frame', title: '公众号', headings: ['图文分析'] }), 'analytics');
   assert.equal(inferWechatPageType({ url: 'https://mp.weixin.qq.com/cgi-bin/frame', title: '公众号', tableHeaders: ['文章标题', '阅读人数'] }), 'analytics');
   assert.equal(inferWechatPageType({ url: 'https://mp.weixin.qq.com/cgi-bin/appmsg', title: '公众号' }), 'published');
+});
+
+test('published card lines keep the article title and do not guess a year from a short date', () => {
+  const lines = ['09月23日', '已发表', '月饼卖不动，卖不动的到底是什么', '4', '2'];
+  assert.equal(isWechatDateLabel(lines[0]), true);
+  assert.equal(extractWechatDateLabel(lines), '09月23日');
+  assert.equal(parseWechatArticleDate('09月23日'), null);
+  assert.equal(extractWechatArticleTitle(lines), '月饼卖不动，卖不动的到底是什么');
+  assert.equal(parseWechatArticleDate('2026年09月23日'), new Date(2026, 8, 23).toISOString());
+  assert.equal(extractWechatArticleTitle(['2026-09-23 12:30:00', '已发表', '标题正文']), '标题正文');
+});
+
+test('WeChat metric names are inferred only from explicit semantic labels', () => {
+  assert.equal(inferWechatMetricName('weui-icon-read-count'), '阅读人数');
+  assert.equal(inferWechatMetricName('aria-label="点赞"'), '点赞人数');
+  assert.equal(inferWechatMetricName('4'), '');
+});
+
+test('embedded WeChat DOM extractor compiles after template-string escaping', () => {
+  const source = readFileSync(new URL('./main.mjs', import.meta.url), 'utf8');
+  const ast = parse(source, { sourceType: 'module' });
+  let extractorScript = '';
+  const visit = node => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'CallExpression'
+      && node.callee?.type === 'MemberExpression'
+      && node.callee.property?.name === 'executeJavaScript'
+      && node.arguments?.[0]?.type === 'TemplateLiteral') {
+      const script = node.arguments[0].quasis.map(part => part.value.cooked).join('');
+      if (script.includes('genericCandidates')) extractorScript = script;
+    }
+    for (const value of Object.values(node)) {
+      if (Array.isArray(value)) value.forEach(visit);
+      else if (value && typeof value === 'object') visit(value);
+    }
+  };
+  visit(ast.program);
+  assert.ok(extractorScript.includes('dateToken'));
+  assert.doesNotThrow(() => parse(extractorScript, { sourceType: 'script' }));
+  assert.doesNotThrow(() => new Function(extractorScript));
 });

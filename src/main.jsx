@@ -47,6 +47,12 @@ async function api(path, options = {}) {
   return data;
 }
 
+function userFacingDesktopError(error) {
+  return String(error?.message ?? error ?? '')
+    .replace(/^Error invoking remote method '[^']+':\s*/, '')
+    .replace(/^Error:\s*/, '') || '桌面操作失败，请重试。';
+}
+
 function App() {
   const [page, setPage] = useState(initialPage);
   const [overview, setOverview] = useState(null);
@@ -143,7 +149,7 @@ function App() {
       const state = await window.wechatDesktop.getStatus();
       setWechatStatus({ ...state, supported: true, open: Boolean(state.open ?? state.visible), loggedIn: Boolean(state.loggedIn ?? state.status === 'page_loaded') });
     }
-    catch (error) { setWechatError(error.message); }
+    catch (error) { setWechatError(userFacingDesktopError(error)); }
   };
 
   const openArticle = async articleId => {
@@ -162,7 +168,7 @@ function App() {
       const state = await window.wechatDesktop.getStatus();
       setWechatStatus({ ...state, supported: true, open: Boolean(state.open ?? state.visible), loggedIn: Boolean(state.loggedIn ?? state.status === 'page_loaded') });
       requestAnimationFrame(updateWechatViewBounds);
-    } catch (error) { setWechatError(error.message); }
+    } catch (error) { setWechatError(userFacingDesktopError(error)); }
   };
 
   const syncWechatPage = async pageType => {
@@ -172,7 +178,7 @@ function App() {
     try {
       await window.wechatDesktop.syncCurrentPage(pageType || undefined);
       await Promise.all([refreshWechatData(), refreshWechatStatus()]);
-    } catch (error) { setWechatError(error.message); }
+    } catch (error) { setWechatError(userFacingDesktopError(error)); }
     finally { setWechatBusy(false); }
   };
 
@@ -184,7 +190,7 @@ function App() {
       const result = await window.wechatDesktop.importCsv(pageType || undefined);
       if (result?.canceled) return;
       await Promise.all([refreshWechatData(), refreshWechatStatus()]);
-    } catch (error) { setWechatError(error.message); }
+    } catch (error) { setWechatError(userFacingDesktopError(error)); }
     finally { setWechatBusy(false); }
   };
 
@@ -194,7 +200,7 @@ function App() {
     try {
       await window.wechatDesktop.signOut();
       await refreshWechatStatus();
-    } catch (error) { setWechatError(error.message); }
+    } catch (error) { setWechatError(userFacingDesktopError(error)); }
   };
 
   useEffect(() => { refresh().catch(error => setToast(error.message)); }, []);
