@@ -26,7 +26,9 @@ test('published card lines keep the article title and do not guess a year from a
   assert.equal(parseWechatArticleDate('09月23日'), null);
   assert.equal(extractWechatArticleTitle(lines), '月饼卖不动，卖不动的到底是什么');
   assert.equal(parseWechatArticleDate('2026年09月23日'), new Date(2026, 8, 23).toISOString());
-  assert.equal(extractWechatArticleTitle(['2026-09-23 12:30:00', '已发表', '标题正文']), '标题正文');
+  assert.equal(extractWechatArticleTitle(['2026-09-23 12:30:00', '已发表', '标题正文说明']), '标题正文说明');
+  assert.equal(extractWechatArticleTitle(['09月23日', '已发表', '短标题']), '短标题');
+  assert.equal(extractWechatArticleTitle(['09月23日', '已发表', '内容管理']), '');
 });
 
 test('WeChat metric names are inferred only from explicit semantic labels', () => {
@@ -39,14 +41,19 @@ test('embedded WeChat DOM extractor compiles after template-string escaping', ()
   const source = readFileSync(new URL('./main.mjs', import.meta.url), 'utf8');
   const ast = parse(source, { sourceType: 'module' });
   let extractorScript = '';
+  let advanceScript = '';
   const visit = node => {
     if (!node || typeof node !== 'object') return;
-    if (node.type === 'CallExpression'
-      && node.callee?.type === 'MemberExpression'
-      && node.callee.property?.name === 'executeJavaScript'
-      && node.arguments?.[0]?.type === 'TemplateLiteral') {
-      const script = node.arguments[0].quasis.map(part => part.value.cooked).join('');
-      if (script.includes('genericCandidates')) extractorScript = script;
+    if (node.type === 'VariableDeclarator' && node.init?.type === 'TemplateLiteral') {
+      const script = node.init.quasis.map(part => part.value.cooked).join('');
+      if (node.id?.name === 'extractorScript') {
+        assert.equal(node.init.expressions.length, 0);
+        extractorScript = script;
+      }
+      if (node.id?.name === 'WECHAT_LIST_ADVANCE_SCRIPT') {
+        assert.equal(node.init.expressions.length, 0);
+        advanceScript = script;
+      }
     }
     for (const value of Object.values(node)) {
       if (Array.isArray(value)) value.forEach(visit);
@@ -55,6 +62,9 @@ test('embedded WeChat DOM extractor compiles after template-string escaping', ()
   };
   visit(ast.program);
   assert.ok(extractorScript.includes('dateToken'));
+  assert.ok(advanceScript.includes('scrollHeight'));
   assert.doesNotThrow(() => parse(extractorScript, { sourceType: 'script' }));
   assert.doesNotThrow(() => new Function(extractorScript));
+  assert.doesNotThrow(() => parse(advanceScript, { sourceType: 'script' }));
+  assert.doesNotThrow(() => new Function(advanceScript));
 });

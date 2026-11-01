@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { parse } from 'csv-parse/sync';
 import * as XLSX from '@e965/xlsx';
+import { filterWechatItemsByDays } from './wechat-collection.mjs';
 
 const metricHeader = /阅读|分享|收藏|点赞|在看|送达|打开/;
 
@@ -42,7 +43,7 @@ function safeArticleUrl(value) {
   }
 }
 
-export function parseWechatCsv(csvText, { fileName = '公众号导出.csv', capturedAt = new Date().toISOString(), pageType: forcedPageType = '' } = {}) {
+export function parseWechatCsv(csvText, { fileName = '公众号导出.csv', capturedAt = new Date().toISOString(), pageType: forcedPageType = '', days = null } = {}) {
   const records = parse(String(csvText ?? ''), { bom: true, skip_empty_lines: true, relax_column_count: true, trim: true });
   if (records.length < 2) throw new Error('CSV 文件没有可导入的数据行');
   const rawHeaders = records[0].map(value => String(value ?? '').trim());
@@ -66,7 +67,7 @@ export function parseWechatCsv(csvText, { fileName = '公众号导出.csv', capt
     const publishedAt = parseDate(dateIndex >= 0 ? row[dateIndex] : '');
     const metricDate = parseDate(metricDateIndex >= 0 ? row[metricDateIndex] : '') ?? publishedAt;
     const candidateUrl = safeArticleUrl(urlIndex >= 0 ? row[urlIndex] : '');
-    const url = candidateUrl || 'https://mp.weixin.qq.com/';
+    const url = candidateUrl;
     const metrics = metricIndexes.flatMap(index => {
       const value = numericValue(row[index]);
       if (value === null) return [];
@@ -90,23 +91,26 @@ export function parseWechatCsv(csvText, { fileName = '公众号导出.csv', capt
     });
   }
   if (!items.length) throw new Error('CSV 中没有可导入的文章记录');
+  const filtered = filterWechatItemsByDays(items, days, capturedAt);
   return {
     sourceUrl: 'https://mp.weixin.qq.com/',
     sourcePageTitle: String(fileName).split(/[\\/]/).at(-1).slice(0, 200),
     pageType,
     accountId: 'wechat-account',
     capturedAt: new Date(capturedAt).toISOString(),
-    items,
+    items: filtered.items,
+    filteredOutCount: filtered.filteredOutCount,
+    undatedCount: filtered.undatedCount,
   };
 }
 
-export function parseWechatSpreadsheet(buffer, { fileName = '公众号导出.csv', capturedAt = new Date().toISOString(), pageType = '' } = {}) {
+export function parseWechatSpreadsheet(buffer, { fileName = '公众号导出.csv', capturedAt = new Date().toISOString(), pageType = '', days = null } = {}) {
   const extension = String(fileName).split('.').at(-1).toLowerCase();
-  if (extension === 'csv') return parseWechatCsv(Buffer.from(buffer).toString('utf8'), { fileName, capturedAt, pageType });
+  if (extension === 'csv') return parseWechatCsv(Buffer.from(buffer).toString('utf8'), { fileName, capturedAt, pageType, days });
   if (!['xls', 'xlsx'].includes(extension)) throw new Error('仅支持 CSV、XLS、XLSX 文件');
   const workbook = XLSX.read(buffer, { type: 'buffer', cellDates: false, dense: false, bookVBA: false });
   const firstSheetName = workbook.SheetNames[0];
   if (!firstSheetName) throw new Error('Excel 文件没有可导入的工作表');
   const csvText = XLSX.utils.sheet_to_csv(workbook.Sheets[firstSheetName], { FS: ',' });
-  return parseWechatCsv(csvText, { fileName, capturedAt, pageType });
+  return parseWechatCsv(csvText, { fileName, capturedAt, pageType, days });
 }

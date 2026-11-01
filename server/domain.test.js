@@ -57,6 +57,15 @@ test('WeChat desktop sync accepts only bounded visible-page records and derives 
   assert.equal(first.items[0].identityKey, second.items[0].identityKey);
   assert.equal(first.items[0].metrics[0].value, 128);
   assert.equal('ignoredExtraField' in first.items[0], false);
+  const deduplicatedMetrics = validateWechatSyncPayload({
+    ...payload,
+    items: [{ ...payload.items[0], metrics: [
+      { name: 'read_count', value: 128, period: 'lifetime' },
+      { name: 'read_count', value: 128, period: 'lifetime' },
+      { name: 'read_count', value: 140, period: 'day:2026-11-01' },
+    ] }],
+  });
+  assert.equal(deduplicatedMetrics.items[0].metrics.length, 2);
   const visibleCardWithoutArticleLink = validateWechatSyncPayload({
     ...payload,
     items: [{ ...payload.items[0], url: '' }],

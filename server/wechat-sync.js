@@ -85,6 +85,8 @@ export function validateWechatSyncPayload(input) {
     const metricsInput = item.metrics ?? [];
     if (!Array.isArray(metricsInput) || metricsInput.length > MAX_METRICS) throw new Error(`items[${itemIndex}].metrics must be an array with at most ${MAX_METRICS} entries`);
     const publishedAt = validDate(item.publishedAt, `items[${itemIndex}].publishedAt`);
+    const normalizedMetrics = metricsInput.map((metric, metricIndex) => normalizeMetric(metric, metricIndex, itemIndex, capturedAt));
+    const metrics = [...new Map(normalizedMetrics.map(metric => [`${metric.name}\n${metric.period ?? ''}`, metric])).values()];
     const normalized = {
       externalId: boundedString(item.externalId, `items[${itemIndex}].externalId`, 256),
       title: boundedString(item.title, `items[${itemIndex}].title`, MAX_TEXT, { required: true }),
@@ -92,7 +94,7 @@ export function validateWechatSyncPayload(input) {
       summary: boundedString(item.summary, `items[${itemIndex}].summary`, MAX_TEXT),
       url: safeHttpUrl(item.url, `items[${itemIndex}].url`),
       publishedAt,
-      metrics: metricsInput.map((metric, metricIndex) => normalizeMetric(metric, metricIndex, itemIndex, capturedAt)),
+      metrics,
     };
     normalized.identityKey = createHash('sha256').update(`${accountId}\n${normalized.externalId || normalized.url}`).digest('hex');
     return normalized;

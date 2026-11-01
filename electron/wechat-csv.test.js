@@ -20,8 +20,25 @@ test('WeChat export CSV converts visible article metrics to validated sync recor
     ['图文页阅读人数', 1], ['分享转发次数', 2],
   ]);
   assert.match(payload.items[1].externalId, /^[0-9a-f]{64}$/);
-  assert.equal(payload.items[1].url, 'https://mp.weixin.qq.com/');
+  assert.equal(payload.items[1].url, '');
   assert.equal(validateWechatSyncPayload(payload).items.length, 2);
+});
+
+test('WeChat CSV can limit imports to recent publication dates and keeps undated records', () => {
+  const csv = [
+    '文章标题,发布时间,阅读人数',
+    '近期开文,2026-10-20,4',
+    '旧文章,2026-09-01,12',
+    '日期未导出,,2',
+  ].join('\n');
+  const payload = parseWechatCsv(csv, {
+    fileName: 'published.csv',
+    capturedAt: '2026-11-01T00:00:00.000Z',
+    days: 30,
+  });
+  assert.deepEqual(payload.items.map(item => item.title), ['近期开文', '日期未导出']);
+  assert.equal(payload.filteredOutCount, 1);
+  assert.equal(payload.undatedCount, 1);
 });
 
 test('WeChat export CSV rejects files without an article title column or rows', () => {
