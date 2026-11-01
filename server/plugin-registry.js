@@ -1,3 +1,5 @@
+import { WechatPublisher } from './wechat-publisher.js';
+
 export class PluginRegistry {
   #plugins = new Map();
 
@@ -33,31 +35,31 @@ export class PluginRegistry {
   }
 }
 
-export function createBuiltInPlugins() {
+export function createBuiltInPlugins({ publisher = new WechatPublisher() } = {}) {
   const registry = new PluginRegistry();
   registry.register({
     manifest: {
       id: 'topic-radar', name: '选题雷达', version: '1.0.0', apiVersion: '1', type: 'source',
-      description: '从内置行业观察源聚合趋势线索', permissions: ['topic.write'], actions: ['discover'],
+      description: '读取工作区选题及其来源信息', permissions: ['topic.read'], actions: ['discover'],
       events: ['topic.discovered'], configSchema: { keywords: { type: 'array' } },
     },
-    execute: async (action, input, context) => ({ query: input.query, discoveredAt: context.now, provider: 'demo-source' }),
+    execute: async (_action, input) => ({
+      query: input.query,
+      topicId: input.topic?.id ?? null,
+      sourceReferences: input.topic?.sources ?? [],
+      sourceCount: input.topic?.sources?.length ?? 0,
+    }),
   });
   registry.register({
     manifest: {
       id: 'wechat-publisher', name: '微信公众号发布器', version: '1.0.0', apiVersion: '1', type: 'publisher',
-      description: '草稿、发布和状态查询适配器；未配置凭据时使用演示模式',
+      description: '通过微信公众号官方接口创建草稿、发布并查询状态',
+      configured: publisher.configured && Boolean(publisher.thumbMediaId),
       permissions: ['content.read', 'wechat.draft.write', 'wechat.publish', 'secret.read:wechat'],
       actions: ['validate', 'createDraft', 'submitPublish', 'queryPublishStatus'],
       events: ['publication.status_changed'], configSchema: { appId: { type: 'string', secret: false } },
     },
-    execute: async (action, input, context) => {
-      if (action === 'validate') return { valid: true, mode: 'demo', checkedAt: context.now };
-      if (action === 'createDraft') return { draftId: `demo-${context.idempotencyKey.slice(0, 10)}`, mode: 'demo' };
-      if (action === 'submitPublish') return { publicationId: `pub-${context.idempotencyKey.slice(0, 10)}`, status: 'accepted', mode: 'demo' };
-      if (action === 'queryPublishStatus') return { status: input.status ?? 'succeeded', mode: 'demo' };
-      throw new Error(`Unsupported publisher action: ${action}`);
-    },
+    execute: async (action, input, context) => publisher.execute(action, input, context),
   });
   registry.register({
     manifest: {

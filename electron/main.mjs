@@ -1,0 +1,629 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { createServer } from 'node:net';
+import { join, resolve } from 'node:path';
+import { app, BrowserWindow, WebContentsView, dialog, ipcMain, safeStorage, session, utilityProcess } from 'electron';
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { parseWechatSpreadsheet } from './wechat-csv.mjs';
+import { validateDesktopConfig } from './desktop-config.mjs';
+import { inferWechatPageType } from './wechat-page.mjs';
+import { parseDesktopEnv } from './desktop-env.mjs';
+
+const WECHAT_HOSTS = new Set(['mp.weixin.qq.com', 'login.weixin.qq.com', 'open.weixin.qq.com', 'weixin.qq.com']);
+const WECHAT_HOME = 'https://mp.weixin.qq.com/';
+const isDevelopment = Boolean(process.env.ELECTRON_RENDERER_URL);
+let mainWindow;
+let wechatView;
+let wechatSession;
+let apiProcess;
+let apiHasExited = false;
+let apiExitCode = null;
+let apiRestarting = false;
+let apiPort;
+let bridgeToken;
+let shuttingDown = false;
+let wechatVisible = false;
+let requestedBounds = null;
+let desktopConfig = null;
+
+function isAllowedWechatUrl(value) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && WECHAT_HOSTS.has(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function redactWechatUrl(value) {
+  try {
+    const url = new URL(value);
+    for (const key of ['token', 'access_token', 'pass_ticket', 'ticket', 'wxtoken', 'session', 'sessionid', 'key', 'exportkey']) {
+      url.searchParams.delete(key);
+    }
+    url.hash = '';
+    return url.toString();
+  } catch {
+    return '';
+  }
+}
+
+async function readWechatStatus() {
+  const url = wechatView?.webContents.getURL() ?? '';
+  const allowed = isAllowedWechatUrl(url);
+  let pageAuth = { loginVisible: false, authenticated: false };
+  if (wechatVisible && allowed && !wechatView.webContents.isLoading()) {
+    try {
+      pageAuth = await wechatView.webContents.executeJavaScript(`(() => {
+        const visible = element => {
+          const rect = element.getBoundingClientRect();
+          const style = getComputedStyle(element);
+          return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+        };
+        const text = (document.body?.innerText || '').slice(0, 5000);
+        const loginVisible = /扫码登录|使用微信扫描二维码|登录微信公众平台|请使用微信扫描|请先登录/.test(text)
+          || [...document.querySelectorAll('[id*="login" i],[class*="login" i],[class*="qrcode" i],[class*="qr-code" i]')].some(visible);
+        const tokenValue = new URL(location.href).searchParams.get('token') || '';
+        const tokenPresent = /^\\d{4,}$/.test(tokenValue);
+        const signedInMarker = [...document.querySelectorAll('[class*="account" i],[class*="avatar" i],[class*="user-info" i],[data-testid*="account" i]')]
+          .filter(visible).some(element => (element.innerText || element.getAttribute('aria-label') || '').trim().length > 0);
+        const logoutMarker = [...document.querySelectorAll('a,button,[role="button"]')].filter(visible)
+          .some(element => /退出|切换账号|退出登录/.test((element.innerText || element.getAttribute('aria-label') || '').trim()));
+        return { loginVisible, authenticated: !loginVisible && (logoutMarker || (tokenPresent && signedInMarker)) };
+      })()`, true);
+    } catch {}
+  }
+  const loginRequired = /loginpage|\/login(?:[/?#]|$)/i.test(url) || pageAuth.loginVisible;
+  let status = 'closed';
+  if (wechatVisible) {
+    status = !url || url === 'about:blank'
+      ? 'opening'
+      : loginRequired
+        ? 'login_required'
+        : wechatView.webContents.isLoading()
+          ? 'loading'
+          : 'page_loaded';
+  }
+  return {
+    supported: true,
+    loggedIn: Boolean(wechatVisible && allowed && status === 'page_loaded' && pageAuth.authenticated),
+    status,
+    visible: wechatVisible,
+    url: allowed ? redactWechatUrl(url) : '',
+    title: wechatVisible ? wechatView?.webContents.getTitle().slice(0, 200) : '',
+  };
+}
+
+async function notifyWechatState() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const state = await readWechatStatus();
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.webContents.send('wechat:state', state);
+}
+
+function applyWechatBounds() {
+  if (!mainWindow || !wechatView || mainWindow.isDestroyed()) return;
+  if (!wechatVisible || !requestedBounds) {
+    wechatView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+    return;
+  }
+  const { width: contentWidth, height: contentHeight } = mainWindow.getContentBounds();
+  const left = Math.max(0, Math.min(contentWidth, Math.floor(requestedBounds.x)));
+  const top = Math.max(0, Math.min(contentHeight, Math.floor(requestedBounds.y)));
+  const right = Math.max(left, Math.min(contentWidth, Math.ceil(requestedBounds.x + requestedBounds.width)));
+  const bottom = Math.max(top, Math.min(contentHeight, Math.ceil(requestedBounds.y + requestedBounds.height)));
+  wechatView.setBounds({ x: left, y: top, width: right - left, height: bottom - top });
+}
+
+async function findFreePort() {
+  return new Promise((resolvePort, reject) => {
+    const server = createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      server.close(error => error ? reject(error) : resolvePort(address.port));
+    });
+  });
+}
+
+function loadAppEnv() {
+  if (!isDevelopment || typeof process.loadEnvFile !== 'function') return;
+  const envPath = resolve(app.getAppPath(), '.env');
+  try { process.loadEnvFile(envPath); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
+
+function desktopConfigPath() {
+  return join(app.getPath('userData'), 'desktop-config.enc');
+}
+
+async function loadDesktopConfig() {
+  desktopConfig = {
+    modelBaseUrl: process.env.MODEL_BASE_URL ?? '',
+    modelName: process.env.MODEL_NAME ?? '',
+    modelApiKey: process.env.MODEL_API_KEY ?? '',
+    wechatAppId: process.env.WECHAT_APP_ID ?? '',
+    wechatAppSecret: process.env.WECHAT_APP_SECRET ?? '',
+    wechatThumbMediaId: process.env.WECHAT_THUMB_MEDIA_ID ?? '',
+  };
+  let encrypted;
+  try { encrypted = await readFile(desktopConfigPath()); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('系统安全存储不可用，无法读取已保存的桌面配置');
+  let saved;
+  try { saved = JSON.parse(safeStorage.decryptString(encrypted)); }
+  catch { throw new Error('桌面配置无法解密，请重新保存接口配置'); }
+  for (const key of ['modelBaseUrl', 'modelName', 'modelApiKey', 'wechatAppId', 'wechatAppSecret', 'wechatThumbMediaId']) {
+    if (typeof saved[key] === 'string') desktopConfig[key] = saved[key];
+  }
+  applyDesktopConfigToEnvironment();
+}
+
+function applyDesktopConfigToEnvironment() {
+  process.env.MODEL_BASE_URL = desktopConfig.modelBaseUrl;
+  process.env.MODEL_NAME = desktopConfig.modelName;
+  process.env.MODEL_API_KEY = desktopConfig.modelApiKey;
+  process.env.WECHAT_APP_ID = desktopConfig.wechatAppId;
+  process.env.WECHAT_APP_SECRET = desktopConfig.wechatAppSecret;
+  process.env.WECHAT_THUMB_MEDIA_ID = desktopConfig.wechatThumbMediaId;
+}
+
+function publicDesktopConfig() {
+  return {
+    modelBaseUrl: desktopConfig.modelBaseUrl,
+    modelName: desktopConfig.modelName,
+    modelApiKeyConfigured: Boolean(desktopConfig.modelApiKey),
+    wechatAppId: desktopConfig.wechatAppId,
+    wechatAppSecretConfigured: Boolean(desktopConfig.wechatAppSecret),
+    wechatThumbMediaIdConfigured: Boolean(desktopConfig.wechatThumbMediaId),
+  };
+}
+
+async function stopLocalApi() {
+  if (!apiProcess) return;
+  const processToStop = apiProcess;
+  apiProcess = null;
+  await new Promise(resolveExit => {
+    const timeout = setTimeout(() => { try { processToStop.kill(); } catch {} resolveExit(); }, 2500);
+    processToStop.once('exit', () => { clearTimeout(timeout); resolveExit(); });
+    try { processToStop.kill(); } catch { clearTimeout(timeout); resolveExit(); }
+  });
+}
+
+async function startLocalApi({ choosePort = false } = {}) {
+  if (!apiPort || choosePort) apiPort = isDevelopment ? 3001 : await findFreePort();
+  bridgeToken = randomBytes(32).toString('hex');
+  const apiEnv = {
+    ...process.env,
+    PORT: String(apiPort),
+    HOST: '127.0.0.1',
+    DATA_DIR: join(app.getPath('userData'), 'data'),
+    WECHAT_DESKTOP_BRIDGE_TOKEN: bridgeToken,
+  };
+  const appPath = app.getAppPath();
+  const unpackedAppPath = app.isPackaged ? appPath.replace(/app\.asar$/, 'app.asar.unpacked') : appPath;
+  const servicePath = join(unpackedAppPath, 'server', 'index.js');
+  apiProcess = utilityProcess.fork(servicePath, [], {
+    serviceName: 'publisher-api',
+    env: apiEnv,
+    stdio: 'pipe',
+  });
+  apiHasExited = false;
+  apiExitCode = null;
+  apiProcess.stdout?.on('data', chunk => process.stdout.write(`[publisher-api] ${chunk}`));
+  apiProcess.stderr?.on('data', chunk => process.stderr.write(`[publisher-api] ${chunk}`));
+  apiProcess.on('exit', code => {
+    apiHasExited = true;
+    apiExitCode = code;
+    if (!shuttingDown && !apiRestarting && code !== 0) {
+      mainWindow?.webContents.send('desktop:service-error', { message: '本地内容服务已退出，请重启应用。' });
+    }
+  });
+  const healthUrl = `http://127.0.0.1:${apiPort}/api/health`;
+  const deadline = Date.now() + 25_000;
+  while (Date.now() < deadline) {
+    if (!apiProcess || apiHasExited) throw new Error(`本地内容服务启动失败${apiExitCode === null ? '' : `（退出码 ${apiExitCode}）`}`);
+    try {
+      const response = await fetch(healthUrl, { signal: AbortSignal.timeout(900) });
+      if (response.ok) return healthUrl;
+    } catch {}
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 300));
+  }
+  throw new Error('本地内容服务未能在 25 秒内启动');
+}
+
+async function saveDesktopConfig(input) {
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('系统安全存储不可用，无法安全保存密钥');
+  const next = validateDesktopConfig(input, desktopConfig);
+  const configPath = desktopConfigPath();
+  const temporaryPath = `${configPath}.${randomBytes(8).toString('hex')}.tmp`;
+  await mkdir(app.getPath('userData'), { recursive: true });
+  await writeFile(temporaryPath, safeStorage.encryptString(JSON.stringify(next)), { mode: 0o600, flag: 'wx' });
+  await rename(temporaryPath, configPath);
+  desktopConfig = next;
+  applyDesktopConfigToEnvironment();
+  if (apiProcess) {
+    apiRestarting = true;
+    try {
+      await stopLocalApi();
+      await startLocalApi();
+    } finally {
+      apiRestarting = false;
+    }
+  }
+  return publicDesktopConfig();
+}
+
+async function importDesktopEnv() {
+  const selection = await dialog.showOpenDialog(mainWindow, {
+    title: '导入模型和公众号配置',
+    properties: ['openFile'],
+    filters: [{ name: '环境配置文件', extensions: ['env'] }],
+  });
+  if (selection.canceled || !selection.filePaths[0]) return { canceled: true };
+  const fileStat = await stat(selection.filePaths[0]);
+  if (fileStat.size > 64 * 1024) throw new Error('配置文件不能超过 64 KB');
+  const text = await readFile(selection.filePaths[0], 'utf8');
+  const imported = parseDesktopEnv(text);
+  const saved = await saveDesktopConfig(imported);
+  return { ...saved, imported: true };
+}
+
+async function syncVisiblePage(requestedPageType = '') {
+  if (!wechatVisible || !wechatView || wechatView.webContents.isDestroyed()) {
+    throw new Error('请先打开公众号后台并登录。');
+  }
+  const loginStatus = await readWechatStatus();
+  if (!loginStatus.loggedIn) throw new Error('登录状态未确认。请在公众号后台完成扫码登录后再同步。');
+  const currentUrl = wechatView.webContents.getURL();
+  if (!isAllowedWechatUrl(currentUrl) || new URL(currentUrl).hostname !== 'mp.weixin.qq.com') {
+    throw new Error('请先在公众号后台打开文章列表或图文数据页面。');
+  }
+
+  const extracted = await wechatView.webContents.executeJavaScript(`(() => {
+    const visible = element => {
+      const rect = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+    };
+    const clean = value => String(value || '').replace(/\\s+/g, ' ').trim().slice(0, 1000);
+    const cleanLines = value => String(value || '').split(/\\n+/).map(line => line.replace(/[ \\t]+/g, ' ').trim()).filter(Boolean).slice(0, 50);
+    const tables = [...document.querySelectorAll('table')].filter(visible).slice(0, 10).map(table => {
+      const headers = [...table.querySelectorAll('thead th')].filter(visible).map(cell => clean(cell.innerText));
+      const rows = [...table.querySelectorAll('tbody tr')].filter(visible).slice(0, 200).map(row => {
+        const cells = [...row.querySelectorAll('th,td')].filter(visible);
+        const links = [...row.querySelectorAll('a[href]')].filter(visible).map(link => ({ text: clean(link.innerText), href: link.href }));
+        return {
+          cells: cells.map(cell => clean(cell.innerText)),
+          links,
+          rowId: clean(row.getAttribute('data-media-id') || row.getAttribute('data-id') || row.id),
+        };
+      }).filter(row => row.cells.some(Boolean));
+      return { headers, rows };
+    }).filter(table => table.rows.length);
+    const grids = [...document.querySelectorAll('[role="grid"],[role="table"]')].filter(visible).slice(0, 10).map(grid => {
+      const headers = [...grid.querySelectorAll('[role="columnheader"]')].filter(visible).map(cell => clean(cell.innerText));
+      const rows = [...grid.querySelectorAll('[role="row"]')].filter(visible).slice(0, 200).map(row => {
+        const cells = [...row.querySelectorAll('[role="gridcell"],[role="cell"],[role="columnheader"]')].filter(visible);
+        const links = [...row.querySelectorAll('a[href]')].filter(visible).map(link => ({ text: clean(link.innerText), href: link.href }));
+        return { cells: cells.length ? cells.map(cell => clean(cell.innerText)) : clean(row.innerText).split(/\\n+/), links, rowId: clean(row.getAttribute('data-id') || row.getAttribute('data-row-key') || row.id) };
+      }).filter(row => row.cells.some(Boolean));
+      return { headers, rows };
+    }).filter(grid => grid.rows.length);
+    const cards = [...document.querySelectorAll('article,li,[role="listitem"],[class*="list-item"],[class*="item-row"],[class*="content-item"],[class*="published-item"],[class*="draft-item"]')]
+      .filter(visible).slice(0, 500).map(card => {
+        const text = cleanLines(card.innerText);
+        const links = [...card.querySelectorAll('a[href]')].filter(visible).map(link => ({ text: clean(link.innerText), href: link.href }));
+        return { headers: [], rows: [{ cells: text, links, rowId: clean(card.getAttribute('data-media-id') || card.getAttribute('data-id') || card.id) }] };
+      }).filter(card => {
+        const row = card.rows[0];
+        return row.cells.some(Boolean) && (row.links.some(link => /^https:\\/\\/mp\\.weixin\\.qq\\.com\\/s(?:\\/|\\?)/.test(link.href)) || row.rowId || /阅读(?:人数|次数)|分享(?:人数|次数)|收藏|点赞|在看/.test(row.cells.join(' ')));
+      });
+    const roleRows = [...document.querySelectorAll('[role="row"]')].filter(visible).slice(0, 500).map(row => {
+      if (row.closest('[role="grid"],[role="table"],table')) return null;
+      const cells = [...row.querySelectorAll('[role="gridcell"],[role="cell"]')].filter(visible).map(cell => clean(cell.innerText));
+      const links = [...row.querySelectorAll('a[href]')].filter(visible).map(link => ({ text: clean(link.innerText), href: link.href }));
+      const content = cells.length ? cells : cleanLines(row.innerText);
+      return { headers: [], rows: [{ cells: content, links, rowId: clean(row.getAttribute('data-id') || row.getAttribute('data-row-key') || row.id) }] };
+    }).filter(Boolean).filter(group => {
+      const row = group.rows[0];
+      return row.cells.some(Boolean) && (row.links.length || row.rowId || /阅读(?:人数|次数)|分享(?:人数|次数)|收藏|点赞|在看/.test(row.cells.join(' ')));
+    });
+    const headings = [...document.querySelectorAll('h1,h2,[role="heading"]')].filter(visible).map(node => clean(node.innerText)).filter(Boolean).slice(0, 30);
+    const bodyText = clean(document.body?.innerText).slice(0, 5000);
+    return { title: clean(document.title), headings, url: location.href, capturedAt: new Date().toISOString(), tables: [...tables, ...grids, ...cards, ...roleRows].slice(0, 30), bodyText };
+  })()`, true);
+
+  const headers = extracted.tables.flatMap(table => table.headers ?? []);
+  const metricLabels = /阅读|分享|收藏|点赞|在看|送达|阅读原文/;
+  const inferredPageType = inferWechatPageType({ url: currentUrl, title: extracted.title, headings: extracted.headings, tableHeaders: headers });
+  const pageType = requestedPageType || inferredPageType;
+  if (!['published', 'drafts', 'analytics'].includes(pageType)) {
+    throw new Error('未识别出公众号文章列表、草稿箱或数据分析页面。请先打开其中一个页面再同步。');
+  }
+  if (requestedPageType && inferredPageType && requestedPageType !== inferredPageType) throw new Error(`页面识别为“${inferredPageType}”，与所选“${requestedPageType}”不一致。`);
+
+  const articleCandidates = [];
+  const parseMetricValue = text => {
+    const normalized = String(text ?? '').replace(/,/g, '').trim();
+    const match = normalized.match(/-?\d+(?:\.\d+)?/);
+    if (!match) return null;
+    const value = Number(match[0]) * (/万/.test(normalized) ? 10000 : 1);
+    return Number.isFinite(value) && value >= 0 ? value : null;
+  };
+  const parseDate = text => {
+    const match = String(text ?? '').match(/(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+    if (!match) return null;
+    const [, year, month, day] = match;
+    const date = new Date(Number(year), Number(month) - 1, Number(day));
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
+  };
+  for (const table of extracted.tables) {
+    for (const row of table.rows) {
+      const link = row.links.find(item => /^https:\/\/(mp\.weixin\.qq\.com\/s\/|mp\.weixin\.qq\.com\/s\?)/.test(item.href));
+      const titleIndex = table.headers.findIndex(header => /标题|文章|内容名称/.test(header));
+      const dateIndex = table.headers.findIndex(header => /时间|日期/.test(header));
+      const authorIndex = table.headers.findIndex(header => /作者/.test(header));
+      const summaryIndex = table.headers.findIndex(header => /摘要|简介/.test(header));
+      const title = link?.text || row.cells[titleIndex] || row.cells.find(cell => cell.length > 2 && !metricLabels.test(cell) && !parseDate(cell)) || '';
+      if (!title) continue;
+      const publishedAt = dateIndex >= 0 ? parseDate(row.cells[dateIndex]) : row.cells.map(parseDate).find(Boolean) ?? null;
+      const metrics = [];
+      for (let index = 0; index < Math.min(table.headers.length, row.cells.length); index += 1) {
+        const name = table.headers[index].trim();
+        if (!metricLabels.test(name)) continue;
+        const value = parseMetricValue(row.cells[index]);
+        if (value === null) continue;
+        metrics.push({
+          name,
+          value,
+          unit: 'count',
+          period: publishedAt ? `day:${publishedAt.slice(0, 10)}` : null,
+          measuredAt: extracted.capturedAt,
+        });
+      }
+      if (table.headers.length === 0 || metrics.length === 0) {
+        const visibleText = row.cells.join(' ');
+        const pattern = /(图文页阅读人数|图文页阅读次数|阅读人数|阅读次数|分享转发人数|分享转发次数|分享人数|分享次数|收藏人数|收藏次数|点赞人数|在看人数|送达人数|阅读原文人数)\s*[:：]?\s*([0-9][0-9,.]*(?:\s*万)?)/g;
+        for (const match of visibleText.matchAll(pattern)) {
+          const value = parseMetricValue(match[2]);
+          if (value === null || metrics.some(metric => metric.name === match[1] && metric.value === value)) continue;
+          metrics.push({ name: match[1], value, unit: 'count', period: publishedAt ? `day:${publishedAt.slice(0, 10)}` : null, measuredAt: extracted.capturedAt });
+        }
+      }
+      const externalIdCandidate = row.rowId || link?.href || `${pageType}\n${title}\n${publishedAt ?? ''}`;
+      const externalId = externalIdCandidate.length <= 256
+        ? externalIdCandidate
+        : createHash('sha256').update(externalIdCandidate).digest('hex');
+      const itemUrl = link
+        ? redactWechatUrl(link.href)
+        : pageType === 'drafts' && row.rowId
+          ? `https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit&action=edit&media_id=${encodeURIComponent(row.rowId)}`
+          : redactWechatUrl(currentUrl);
+      articleCandidates.push({
+        externalId,
+        title: title.slice(0, 200),
+        author: authorIndex >= 0 ? row.cells[authorIndex] : '',
+        summary: summaryIndex >= 0 ? row.cells[summaryIndex] : '',
+        url: itemUrl,
+        publishedAt,
+        metrics,
+      });
+    }
+  }
+  const articles = [...new Map(articleCandidates.map(article => [article.externalId, article])).values()];
+  if (!articles.length) {
+    throw new Error('当前页面没有识别到文章列表。请打开后台的文章/图文数据列表，或使用官方导出文件。');
+  }
+
+  const response = await fetch(`http://127.0.0.1:${apiPort}/api/wechat/sync`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Desktop-Bridge-Token': bridgeToken },
+    body: JSON.stringify({
+      sourceUrl: redactWechatUrl(currentUrl),
+      sourcePageTitle: extracted.title,
+      pageType,
+      accountId: 'wechat-account',
+      capturedAt: extracted.capturedAt,
+      items: articles,
+    }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || `本地同步接口返回 HTTP ${response.status}`);
+  return result;
+}
+
+async function importWechatCsv(requestedPageType = '') {
+  const selection = await dialog.showOpenDialog(mainWindow, {
+    title: '导入公众号后台导出的 CSV',
+    properties: ['openFile'],
+    filters: [{ name: '公众号导出文件', extensions: ['csv', 'xlsx', 'xls'] }],
+  });
+  if (selection.canceled || !selection.filePaths[0]) return { canceled: true };
+  const filePath = selection.filePaths[0];
+  const fileStat = await stat(filePath);
+  if (fileStat.size > 10 * 1024 * 1024) throw new Error('CSV 文件不能超过 10 MB');
+  const fileBuffer = await readFile(filePath);
+  const payload = parseWechatSpreadsheet(fileBuffer, { fileName: filePath, pageType: requestedPageType });
+  const response = await fetch(`http://127.0.0.1:${apiPort}/api/wechat/sync`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Desktop-Bridge-Token': bridgeToken },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || `本地同步接口返回 HTTP ${response.status}`);
+  return result;
+}
+
+function registerIpc() {
+  const assertMainSender = event => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('无效的桌面调用来源');
+  };
+  ipcMain.handle('desktop:config:get', event => {
+    assertMainSender(event);
+    return publicDesktopConfig();
+  });
+  ipcMain.handle('desktop:config:save', async (event, input) => {
+    assertMainSender(event);
+    return saveDesktopConfig(input);
+  });
+  ipcMain.handle('desktop:config:import-env', async event => {
+    assertMainSender(event);
+    return importDesktopEnv();
+  });
+  ipcMain.handle('wechat:get-status', async event => {
+    assertMainSender(event);
+    return readWechatStatus();
+  });
+  ipcMain.handle('wechat:open', async event => {
+    assertMainSender(event);
+    if (!wechatVisible) {
+      if (!wechatView || wechatView.webContents.isDestroyed()) createWechatView();
+      wechatVisible = true;
+      applyWechatBounds();
+      if (!wechatView.webContents.getURL()) await wechatView.webContents.loadURL(WECHAT_HOME);
+      notifyWechatState();
+    }
+    return { opened: true };
+  });
+  ipcMain.handle('wechat:close', event => {
+    assertMainSender(event);
+    wechatVisible = false;
+    applyWechatBounds();
+    notifyWechatState();
+    return { closed: true };
+  });
+  ipcMain.handle('wechat:set-bounds', (event, rect) => {
+    assertMainSender(event);
+    if (rect === null) {
+      requestedBounds = null;
+      applyWechatBounds();
+      return;
+    }
+    if (!rect || !['x', 'y', 'width', 'height'].every(key => Number.isFinite(rect[key])) || rect.width < 0 || rect.height < 0) {
+      throw new Error('无效的公众号视图区域');
+    }
+    requestedBounds = Object.fromEntries(['x', 'y', 'width', 'height'].map(key => [key, Math.max(0, Math.min(10000, rect[key]))]));
+    applyWechatBounds();
+  });
+  ipcMain.handle('wechat:sign-out', async event => {
+    assertMainSender(event);
+    await wechatSession.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers', 'cachestorage'] });
+    await wechatSession.clearAuthCache();
+    if (wechatView && !wechatView.webContents.isDestroyed()) await wechatView.webContents.loadURL(WECHAT_HOME);
+    notifyWechatState();
+    return { signedOut: true };
+  });
+  ipcMain.handle('wechat:sync-current-page', (event, pageType) => {
+    assertMainSender(event);
+    if (pageType !== undefined && !['published', 'drafts', 'analytics'].includes(pageType)) throw new Error('不支持的公众号页面类型');
+    return syncVisiblePage(pageType ?? '');
+  });
+  ipcMain.handle('wechat:import-csv', async (event, pageType) => {
+    assertMainSender(event);
+    if (pageType !== undefined && !['published', 'drafts', 'analytics'].includes(pageType)) throw new Error('不支持的导入内容类型');
+    return importWechatCsv(pageType ?? '');
+  });
+}
+
+function createWechatView() {
+  wechatSession = session.fromPartition('persist:wechat-official-backend');
+  wechatSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
+  wechatView = new WebContentsView({
+    webPreferences: {
+      partition: 'persist:wechat-official-backend',
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      webSecurity: true,
+    },
+  });
+  wechatView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const blockUntrustedNavigation = (event, url, _inPlace, isMainFrame) => {
+    if (isMainFrame && !isAllowedWechatUrl(url)) event.preventDefault();
+  };
+  wechatView.webContents.on('will-navigate', blockUntrustedNavigation);
+  wechatView.webContents.on('will-redirect', blockUntrustedNavigation);
+  for (const eventName of ['did-navigate', 'did-navigate-in-page', 'did-stop-loading', 'page-title-updated']) {
+    wechatView.webContents.on(eventName, notifyWechatState);
+  }
+  mainWindow.contentView.addChildView(wechatView);
+  applyWechatBounds();
+}
+
+async function createMainWindow(serviceUrl) {
+  mainWindow = new BrowserWindow({
+    width: 1440,
+    height: 940,
+    minWidth: 960,
+    minHeight: 640,
+    show: false,
+    backgroundColor: '#f5f7f5',
+    webPreferences: {
+      preload: join(app.getAppPath(), 'electron', 'preload.cjs'),
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      webSecurity: true,
+    },
+  });
+  if (wechatView && !wechatView.webContents.isDestroyed()) mainWindow.contentView.addChildView(wechatView);
+  else if (wechatView) { wechatView = null; wechatVisible = false; }
+  mainWindow.on('resize', applyWechatBounds);
+  mainWindow.on('closed', () => { mainWindow = null; });
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    const expected = new URL(serviceUrl);
+    let next;
+    try { next = new URL(url); } catch { event.preventDefault(); return; }
+    if (next.origin !== expected.origin && !(isDevelopment && next.origin === new URL(process.env.ELECTRON_RENDERER_URL).origin)) event.preventDefault();
+  });
+  await mainWindow.loadURL(isDevelopment ? process.env.ELECTRON_RENDERER_URL : serviceUrl);
+  mainWindow.show();
+  mainWindow.webContents.send('desktop:ready', { platform: process.platform });
+}
+
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  try { wechatView?.webContents.close({ waitForBeforeUnload: false }); } catch {}
+  if (apiProcess) {
+    const processToStop = apiProcess;
+    apiProcess = null;
+    await new Promise(resolveExit => {
+      const timeout = setTimeout(() => {
+        try { processToStop.kill(); } catch {}
+        resolveExit();
+      }, 2500);
+      processToStop.once('exit', () => { clearTimeout(timeout); resolveExit(); });
+      try { processToStop.kill(); } catch { clearTimeout(timeout); resolveExit(); }
+    });
+  }
+}
+
+app.whenReady().then(async () => {
+  loadAppEnv();
+  await loadDesktopConfig();
+  registerIpc();
+  const serviceUrl = await startLocalApi();
+  await createMainWindow(serviceUrl);
+  app.on('activate', async () => {
+    if (BrowserWindow.getAllWindows().length === 0) await createMainWindow(serviceUrl);
+  });
+}).catch(error => {
+  console.error('Desktop startup failed:', error.message);
+  dialog.showErrorBox('稿序启动失败', `${error.message}\n\n请检查桌面配置或重新启动应用。`);
+  app.quit();
+});
+
+app.on('before-quit', event => {
+  if (!shuttingDown) {
+    event.preventDefault();
+    void shutdown().finally(() => app.quit());
+  }
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});

@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as XLSX from '@e965/xlsx';
+import { parseWechatCsv, parseWechatSpreadsheet } from './wechat-csv.mjs';
+import { validateWechatSyncPayload } from '../server/wechat-sync.js';
+
+test('WeChat export CSV converts visible article metrics to validated sync records', () => {
+  const payload = parseWechatCsv([
+    '\uFEFF文章标题,作者,发布时间,文章链接,图文页阅读人数,分享转发次数',
+    '标题一,作者甲,2026-10-31,https://mp.weixin.qq.com/s/abc?token=private&pass_ticket=secret,1,2',
+    '标题二,作者乙,2026年10月30日,,1,3',
+  ].join('\r\n'), { fileName: '/tmp/official-export.csv', capturedAt: '2026-11-01T08:00:00Z' });
+
+  assert.equal(payload.pageType, 'analytics');
+  assert.equal(payload.sourcePageTitle, 'official-export.csv');
+  assert.equal(payload.items.length, 2);
+  assert.equal(payload.items[0].url, 'https://mp.weixin.qq.com/s/abc');
+  assert.equal(payload.items[0].externalId, 'https://mp.weixin.qq.com/s/abc');
+  assert.deepEqual(payload.items[0].metrics.map(metric => [metric.name, metric.value]), [
+    ['图文页阅读人数', 1], ['分享转发次数', 2],
+  ]);
+  assert.match(payload.items[1].externalId, /^[0-9a-f]{64}$/);
+  assert.equal(payload.items[1].url, 'https://mp.weixin.qq.com/');
+  assert.equal(validateWechatSyncPayload(payload).items.length, 2);
+});
+
+test('WeChat export CSV rejects files without an article title column or rows', () => {
+  assert.throws(() => parseWechatCsv('作者,阅读人数\n甲,10'), /文章标题/);
+  assert.throws(() => parseWechatCsv('文章标题\n'), /没有可导入的数据行/);
+});
+
+test('WeChat export CSV recognizes drafts and supports an explicit content type', () => {
+  const csv = '文章标题,创建时间\n草稿甲,2026-10-31';
+  assert.equal(parseWechatCsv(csv, { fileName: '草稿箱导出.csv' }).pageType, 'drafts');
+  assert.equal(parseWechatCsv(csv, { fileName: 'export.csv', pageType: 'drafts' }).pageType, 'drafts');
+});
+
+test('WeChat export XLSX reads the first worksheet and shares CSV validation', () => {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+    ['文章标题', '发布时间', '阅读人数'],
+    ['文章甲', '2026-10-31', 18],
+  ]), '图文数据');
+  const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+  const payload = parseWechatSpreadsheet(buffer, { fileName: 'official.xlsx', capturedAt: '2026-11-01T08:00:00Z' });
+  assert.equal(payload.pageType, 'analytics');
+  assert.equal(payload.items[0].title, '文章甲');
+  assert.equal(payload.items[0].metrics[0].value, 18);
+  assert.equal(validateWechatSyncPayload(payload).items.length, 1);
+});

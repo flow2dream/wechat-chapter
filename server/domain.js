@@ -1,6 +1,6 @@
 export const workflowStates = [
   'created', 'planning', 'collecting', 'drafting', 'validating',
-  'awaiting_approval', 'scheduled', 'publishing', 'reconciling',
+  'awaiting_approval', 'draft_ready', 'scheduled', 'publishing', 'reconciling',
   'succeeded', 'failed', 'cancelled', 'expired', 'unknown',
 ];
 
@@ -9,7 +9,8 @@ const transitions = {
   planning: ['collecting', 'drafting', 'failed', 'cancelled'],
   collecting: ['drafting', 'failed', 'cancelled'],
   drafting: ['validating', 'failed', 'cancelled'],
-  validating: ['awaiting_approval', 'failed', 'cancelled'],
+  validating: ['awaiting_approval', 'draft_ready', 'failed', 'cancelled'],
+  draft_ready: [],
   awaiting_approval: ['scheduled', 'publishing', 'cancelled'],
   scheduled: ['publishing', 'cancelled', 'expired'],
   publishing: ['reconciling', 'succeeded', 'failed', 'unknown'],
