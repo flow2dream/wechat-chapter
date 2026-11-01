@@ -31,6 +31,7 @@ let shuttingDown = false;
 let wechatVisible = false;
 let requestedBounds = null;
 let desktopConfig = null;
+let wechatLoadError = '';
 
 function isAllowedWechatUrl(value) {
   try {
@@ -121,15 +122,18 @@ async function readWechatStatus() {
     } catch {}
   }
   const loginRequired = /loginpage|\/login(?:[/?#]|$)/i.test(url) || pageAuth.loginVisible;
+  const isLoading = Boolean(wechatView?.webContents.isLoading());
   let status = 'closed';
   if (wechatVisible) {
     status = !url || url === 'about:blank'
       ? 'opening'
-      : loginRequired
+      : isLoading
+        ? 'loading'
+        : wechatLoadError
+          ? 'load_failed'
+          : loginRequired
         ? 'login_required'
-        : wechatView.webContents.isLoading()
-          ? 'loading'
-          : 'page_loaded';
+        : 'page_loaded';
   }
   return {
     supported: true,
@@ -138,6 +142,7 @@ async function readWechatStatus() {
     visible: wechatVisible,
     url: allowed ? redactWechatUrl(url) : '',
     title: wechatVisible ? wechatView?.webContents.getTitle().slice(0, 200) : '',
+    error: wechatVisible ? wechatLoadError : '',
   };
 }
 
@@ -616,13 +621,20 @@ function registerIpc() {
   });
   ipcMain.handle('wechat:open', async event => {
     assertMainSender(event);
-    if (!wechatVisible) {
-      if (!wechatView || wechatView.webContents.isDestroyed()) createWechatView();
-      wechatVisible = true;
-      applyWechatBounds();
-      if (!wechatView.webContents.getURL()) await wechatView.webContents.loadURL(WECHAT_HOME);
-      notifyWechatState();
+    if (!wechatView || wechatView.webContents.isDestroyed()) createWechatView();
+    wechatVisible = true;
+    applyWechatBounds();
+    if (wechatLoadError) {
+      wechatLoadError = '';
+      void wechatView.webContents.reload();
+    } else if (!wechatView.webContents.getURL()) {
+      wechatLoadError = '';
+      void wechatView.webContents.loadURL(WECHAT_HOME).catch(error => {
+        wechatLoadError = error.message || '公众号后台页面加载失败';
+        notifyWechatState();
+      });
     }
+    void notifyWechatState();
     return { opened: true };
   });
   ipcMain.handle('wechat:close', event => {
@@ -649,8 +661,14 @@ function registerIpc() {
     assertMainSender(event);
     await wechatSession.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'serviceworkers', 'cachestorage'] });
     await wechatSession.clearAuthCache();
-    if (wechatView && !wechatView.webContents.isDestroyed()) await wechatView.webContents.loadURL(WECHAT_HOME);
-    notifyWechatState();
+    if (wechatView && !wechatView.webContents.isDestroyed()) {
+      wechatLoadError = '';
+      void wechatView.webContents.loadURL(WECHAT_HOME).catch(error => {
+        wechatLoadError = error.message || '公众号后台页面加载失败';
+        notifyWechatState();
+      });
+    }
+    void notifyWechatState();
     return { signedOut: true };
   });
   ipcMain.handle('wechat:sync-current-page', (event, options) => {
@@ -687,7 +705,17 @@ function createWechatView() {
   };
   wechatView.webContents.on('will-navigate', blockUntrustedNavigation);
   wechatView.webContents.on('will-redirect', blockUntrustedNavigation);
-  for (const eventName of ['did-navigate', 'did-navigate-in-page', 'did-stop-loading', 'page-title-updated']) {
+  wechatView.webContents.on('did-start-loading', () => {
+    wechatLoadError = '';
+    void notifyWechatState();
+  });
+  wechatView.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedUrl, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return;
+    wechatLoadError = String(errorDescription || '公众号后台页面加载失败').slice(0, 180);
+    void notifyWechatState();
+  });
+  wechatView.webContents.on('did-navigate', () => { wechatLoadError = ''; });
+  for (const eventName of ['did-start-navigation', 'did-navigate', 'did-navigate-in-page', 'did-stop-loading', 'page-title-updated']) {
     wechatView.webContents.on(eventName, notifyWechatState);
   }
   mainWindow.contentView.addChildView(wechatView);

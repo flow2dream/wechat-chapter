@@ -148,7 +148,16 @@ function App() {
       return;
     }
     const rect = element.getBoundingClientRect();
-    desktop.setBounds({ x: rect.left, y: rect.top, width: rect.width, height: rect.height });
+    const pinnedHeader = document.querySelector('.wechat-page > .section-title')?.getBoundingClientRect();
+    const left = Math.max(0, rect.left);
+    const top = Math.max(0, rect.top, pinnedHeader?.bottom ?? 0);
+    const right = Math.min(window.innerWidth, rect.right);
+    const bottom = Math.min(window.innerHeight, rect.bottom);
+    if (right <= left || bottom <= top) {
+      desktop.setBounds(null);
+      return;
+    }
+    desktop.setBounds({ x: left, y: top, width: right - left, height: bottom - top });
   };
 
   const refreshWechatStatus = async () => {
@@ -174,6 +183,7 @@ function App() {
   const openWechatLogin = async () => {
     if (!window.wechatDesktop) return;
     setWechatError('');
+    setWechatStatus(current => ({ ...current, supported: true, open: true, loggedIn: false, status: 'opening', title: '', url: '', error: '' }));
     try {
       await window.wechatDesktop.open();
       const state = await window.wechatDesktop.getStatus();
@@ -323,7 +333,7 @@ function App() {
 
   const choosePage = id => { setPage(id); if (window.location.hash !== `#${id}`) window.location.hash = id; setMobileNav(false); setSelectedWorkflow(null); };
 
-  return <div className="app-shell">
+  return <div className={`app-shell ${page === 'wechat' ? 'app-shell-wechat' : ''}`}>
     <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
       <div className="brand-row"><div className="brand-mark"><Layers3 size={19} strokeWidth={2.3} /></div><span className="brand-name">稿序</span><button className="icon-button sidebar-collapse" aria-label="收起侧栏"><PanelLeftClose size={17} /></button></div>
       <button className="workspace-switch"><span className="workspace-avatar">稿</span><span className="workspace-copy"><strong>稿序实验室</strong><small>个人工作区</small></span><ChevronDown size={15} /></button>
@@ -423,10 +433,10 @@ function WechatContentPage({ account, status, contents, syncRuns, progress, erro
   }
   const items = [...dedupedContents.values()];
   const selectedDays = rangeMode === 'recent' ? Number(days) : null;
-  return <>
+  return <div className="wechat-page">
     <SectionTitle eyebrow="公众号数据 / WECHAT CONTENT" title="公众号内容" subtitle="查看从公众号后台读取的内容和统计快照。" action={
       <div className="wechat-toolbar-actions">
-        {!status.open ? <button className="button primary-button" onClick={onOpen} disabled={!status.supported}><ArrowUpRight size={15} />登录公众号</button> : <button className="button secondary-button" onClick={onClose}><X size={14} />关闭后台</button>}
+        {status.status === 'load_failed' && status.open ? <button className="button secondary-button" onClick={onOpen}><Activity size={14} />重新加载</button> : !status.open ? <button className="button primary-button" onClick={onOpen} disabled={!status.supported}><ArrowUpRight size={15} />登录公众号</button> : <button className="button secondary-button" onClick={onClose}><X size={14} />关闭后台</button>}
         <label className="wechat-control-field"><span>页面</span><select className="wechat-page-type" aria-label="读取或导入类型" value={pageType} onChange={event => setPageType(event.target.value)} disabled={!status.supported || busy}><option value="">自动识别</option><option value="published">已发表文章</option><option value="drafts">草稿箱</option><option value="analytics">数据分析</option></select></label>
         <div className="wechat-range-control" role="group" aria-label="采集时间范围">
           <button type="button" className={rangeMode === 'all' ? 'selected' : ''} onClick={() => setRangeMode('all')} disabled={busy}>全部历史</button>
@@ -442,7 +452,8 @@ function WechatContentPage({ account, status, contents, syncRuns, progress, erro
     {rangeMode === 'recent' && <div className="wechat-range-note">按文章发布时间筛选；后台只显示月日或未显示日期的条目会标记为未知日期并保留。</div>}
     {error && <div className="wechat-error"><CircleHelp size={15} /><span>{error}</span></div>}
     {status.supported && <section className="wechat-browser-section">
-      <div className="wechat-browser-heading"><div><strong>{loggedIn ? '公众号后台已登录' : status.open ? '等待扫码登录' : '公众号后台未打开'}</strong><span>{status.title || status.url || '请在下方页面完成登录或打开数据页面'}</span></div><div className={`credential-indicator ${loggedIn ? 'good' : ''}`}><span />{loggedIn ? '已登录' : '未登录'}</div></div>
+      <div className="wechat-browser-heading"><div><strong>{loggedIn ? '公众号后台已登录' : status.status === 'loading' || status.status === 'opening' ? '正在连接公众号后台' : status.status === 'load_failed' ? '后台页面加载失败' : status.open ? '等待扫码登录' : '公众号后台未打开'}</strong><span>{status.error || (status.status === 'loading' || status.status === 'opening' ? '登录页面正在打开，二维码出现后即可扫码。' : status.title || status.url || '请在下方页面完成登录或打开数据页面')}</span></div><div className={`credential-indicator ${loggedIn ? 'good' : status.status === 'loading' || status.status === 'opening' ? 'loading' : ''}`}><span />{loggedIn ? '已登录' : status.status === 'loading' || status.status === 'opening' ? '加载中' : status.status === 'load_failed' ? '加载失败' : '未登录'}</div></div>
+      {(status.status === 'loading' || status.status === 'opening') && <div className="wechat-load-progress" role="status" aria-label="正在加载公众号后台"><i /></div>}
       <div className="wechat-browser-viewport" ref={viewportRef}>
         {!status.open && <div className="wechat-browser-empty"><BookOpenText size={22} /><strong>公众号后台</strong><span>打开后台后手动扫码登录，再进入已发表内容或数据分析页面。</span></div>}
       </div>
@@ -453,7 +464,7 @@ function WechatContentPage({ account, status, contents, syncRuns, progress, erro
       {items.length ? <div className="wechat-content-list">{items.map(item => <WechatContentRow item={item} key={item.id} />)}</div> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>还没有同步的公众号内容</strong><span>登录公众号后台，打开支持的文章或数据页面后同步。</span></div>}
     </section>
     <section className="wechat-sync-history"><div className="section-heading"><div><div className="eyebrow">SYNC HISTORY</div><h2>同步记录</h2></div><span className="count-label">{syncRuns.length} 次</span></div>{syncRuns.length ? syncRuns.slice(0, 8).map(run => <div className="wechat-sync-run" key={run.id}><span className={`sync-run-dot ${run.status}`} /><strong>{run.status === 'succeeded' ? '同步完成' : run.status === 'partial' ? '部分完成' : '同步失败'}</strong><span>{run.sourcePageTitle || run.pageType || '公众号后台'}</span><small>{formatDate(run.capturedAt ?? run.createdAt)} · 新增 {run.insertedCount ?? 0} · 更新 {run.updatedCount ?? 0} · 跳过 {run.skippedCount ?? 0}</small></div>) : <div className="empty-small">暂无同步记录</div>}</section>
-  </>;
+  </div>;
 }
 
 function WechatContentRow({ item }) {
