@@ -264,7 +264,7 @@ async function navigateWechatToPublished(isCancelled) {
       }
       await new Promise(resolveDelay => setTimeout(resolveDelay, 500));
     }
-    throw new Error('已登录，但未能自动打开发表记录。请在公众号后台展开内容菜单后重新打开后台。');
+    throw new Error('已登录，但未能自动打开发表记录。自动导航超时，请点击“重试打开发表记录”；无需手动展开菜单。');
   } finally {
     if (!contents.isDestroyed()) contents.setBackgroundThrottling(previousThrottling);
   }

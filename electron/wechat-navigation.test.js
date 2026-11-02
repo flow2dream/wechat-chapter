@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { wechatCollectionNavigationScript } from './wechat-navigation.mjs';
+import { WECHAT_COLLECTION_PAGE_STATE_SCRIPT, wechatCollectionNavigationScript } from './wechat-navigation.mjs';
 
 function control(label, { href = '', disabled = false, ariaDisabled = false, hidden = false, ariaLabel = '' } = {}) {
   return {
@@ -18,7 +18,7 @@ function navigate(pageType, controls, attemptedLabels = []) {
   return vm.runInNewContext(wechatCollectionNavigationScript(pageType, attemptedLabels), {
     URL,
     location: { href: 'https://mp.weixin.qq.com/cgi-bin/home' },
-    document: { querySelectorAll: () => controls },
+    document: { querySelectorAll: selector => selector === 'iframe,frame' || selector === '.icon_top_menu' ? [] : controls },
     getComputedStyle: () => ({ visibility: 'visible', display: 'block' }),
   });
 }
@@ -50,17 +50,58 @@ test('collection navigation rejects outside URLs, insecure URLs and disabled or 
   assert.ok(blocked.every(item => item.clicks === 0));
 });
 
-test('attempted labels prevent clicking the same collection menu repeatedly', () => {
+test('after a target click navigation waits without closing its parent menu', () => {
   const published = control('已发表');
   const content = control('内容管理');
   const first = navigate('published', [published, content]);
   assert.equal(first.label, '已发表');
   const second = navigate('published', [published, content], [first.label]);
-  assert.equal(second.label, '内容管理');
-  const third = navigate('published', [published, content], [first.label, second.label]);
-  assert.equal(third.moved, false);
+  assert.equal(second.moved, false);
+  assert.equal(second.stage, 'waiting_for_page');
   assert.equal(published.clicks, 1);
-  assert.equal(content.clicks, 1);
+  assert.equal(content.clicks, 0);
+});
+
+test('title identifies the official menu span even when its text includes a badge', () => {
+  const item = control('发表记录 2', { href: 'javascript:;' });
+  const original = item.getAttribute;
+  item.getAttribute = name => name === 'title' ? '发表记录' : original(name);
+  assert.equal(navigate('published', [item]).label, '发表记录');
+});
+
+test('clicks the actual link instead of a wrapper inheriting the same text', () => {
+  const wrapper = control('发表记录');
+  const link = control('发表记录');
+  link.matches = () => true;
+  assert.equal(navigate('published', [wrapper, link]).label, '发表记录');
+  assert.equal(wrapper.clicks, 0);
+  assert.equal(link.clicks, 1);
+});
+
+test('offscreen, transparent and ancestor-hidden entries are not clicked', () => {
+  const offscreen = control('发表记录');
+  offscreen.getBoundingClientRect = () => ({ left: -200, right: -40, top: 0, bottom: 32, width: 160, height: 32 });
+  const hidden = control('发表记录');
+  hidden.parentElement = { getAttribute: name => name === 'aria-hidden' ? 'true' : null };
+  assert.equal(navigate('published', [offscreen, hidden]).moved, false);
+  assert.equal(offscreen.clicks + hidden.clicks, 0);
+});
+
+test('global navigation is expanded once using its accessible label', () => {
+  const toggle = control('', { ariaLabel: '展开导航' });
+  const first = navigate('published', [toggle]);
+  assert.equal(first.label, '__expand_global_navigation__');
+  assert.equal(navigate('published', [toggle], [first.label]).moved, false);
+  assert.equal(toggle.clicks, 1);
+});
+
+test('page snapshot normalizes whitespace in official current-menu titles', () => {
+  const item = control('  发表记录\n  12  ');
+  const state = vm.runInNewContext(WECHAT_COLLECTION_PAGE_STATE_SCRIPT, {
+    document: { title: '公众号', querySelectorAll: selector => selector.startsWith('h1,h2') ? [item] : [] },
+    getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+  });
+  assert.equal(state.headings[0], '发表记录 12');
 });
 
 test('collection can reveal a collapsed category before selecting the article submenu', () => {
