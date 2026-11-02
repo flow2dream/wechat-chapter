@@ -251,6 +251,7 @@ function App() {
   useEffect(() => {
     if (!['wechat', 'wechat-admin'].includes(page)) {
       window.wechatDesktop?.setBounds(null);
+      window.wechatDesktop?.close().catch(() => {});
       return undefined;
     }
     refreshWechatStatus();
@@ -277,6 +278,14 @@ function App() {
       unsubscribeProgress?.();
     };
   }, [page]);
+  useEffect(() => {
+    if (page === 'wechat-admin' && wechatStatus.open) {
+      requestAnimationFrame(updateWechatViewBounds);
+      return undefined;
+    }
+    if (page !== 'wechat-admin') window.wechatDesktop?.setBounds(null);
+    return undefined;
+  }, [page, wechatStatus.open]);
   useEffect(() => {
     if (!toast) return undefined;
     const timeout = window.setTimeout(() => setToast(''), 3200);
