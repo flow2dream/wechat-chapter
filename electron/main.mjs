@@ -17,7 +17,7 @@ import {
 } from './wechat-page.mjs';
 import { parseDesktopEnv } from './desktop-env.mjs';
 import { safeWechatArticleUrl } from './wechat-link.mjs';
-import { WECHAT_COLLECTION_PAGE_STATE_SCRIPT, wechatCollectionNavigationScript } from './wechat-navigation.mjs';
+import { WECHAT_COLLECTION_PAGE_STATE_SCRIPT, wechatCollectionNavigationScript, wechatPublishedPageUrl } from './wechat-navigation.mjs';
 import { createWechatLoginNavigator } from './wechat-login-navigation.mjs';
 
 const WECHAT_HOSTS = new Set(['mp.weixin.qq.com', 'login.weixin.qq.com', 'open.weixin.qq.com', 'weixin.qq.com']);
@@ -245,7 +245,8 @@ async function navigateWechatToPublished(isCancelled) {
   const contents = view.webContents;
   const previousThrottling = contents.getBackgroundThrottling();
   const attemptedLabels = [];
-  const deadline = Date.now() + 20_000;
+  let directNavigationAttempted = false;
+  let deadline = Date.now() + 20_000;
   contents.setBackgroundThrottling(false);
   try {
     while (Date.now() < deadline) {
@@ -259,6 +260,15 @@ async function navigateWechatToPublished(isCancelled) {
         if (isCancelled() || contents.isDestroyed()) return;
         const publicationListVisible = [page.title, ...page.headings].some(label => /^(?:发表记录|已发表(?:文章|内容)?|群发记录|已群发|已发送)(?:$|[\s\d（(·|\-])/.test(label));
         if (publicationListVisible && inferWechatPageType({ ...page, url: contents.getURL() }) === 'published') return;
+        const publicationUrl = wechatPublishedPageUrl(contents.getURL());
+        if (!directNavigationAttempted && publicationUrl) {
+          directNavigationAttempted = true;
+          await waitForWechatPageLoad(contents, { navigationUrl: publicationUrl, timeoutMs: 20_000 });
+          deadline = Date.now() + 20_000;
+          // Re-read authentication and page headings; a redirect/login/error page
+          // must never count as successful navigation just because loadURL resolved.
+          continue;
+        }
         const navigation = await contents.executeJavaScript(wechatCollectionNavigationScript('published', attemptedLabels), true);
         if (navigation?.moved) attemptedLabels.push(navigation.label);
       }
@@ -446,8 +456,8 @@ async function importDesktopEnv() {
   return { ...saved, imported: true };
 }
 
-async function waitForWechatPageLoad(contents, { loadHome = false, timeoutMs = 30_000 } = {}) {
-  if (!loadHome && !contents.isLoading()) return;
+async function waitForWechatPageLoad(contents, { loadHome = false, navigationUrl = '', timeoutMs = 30_000 } = {}) {
+  if (!loadHome && !navigationUrl && !contents.isLoading()) return;
   await new Promise((resolveLoad, rejectLoad) => {
     const finish = error => {
       clearTimeout(timeout);
@@ -461,8 +471,8 @@ async function waitForWechatPageLoad(contents, { loadHome = false, timeoutMs = 3
     const timeout = setTimeout(() => finish(new Error('公众号后台加载超时，请检查网络后重试。')), timeoutMs);
     contents.once('did-stop-loading', onStop);
     contents.once('destroyed', onDestroyed);
-    if (loadHome) {
-      void contents.loadURL(WECHAT_HOME).then(() => finish(), () => finish(new Error('公众号后台加载失败，请检查网络后重试。')));
+    if (loadHome || navigationUrl) {
+      void contents.loadURL(navigationUrl || WECHAT_HOME).then(() => finish(), () => finish(new Error('公众号后台加载失败，请检查网络后重试。')));
     } else if (!contents.isLoading()) finish();
   });
 }
@@ -630,7 +640,8 @@ async function syncWechatCurrentPage({ pageType: requestedPageType = '', days = 
   let capped = false;
   let pendingPageTransitionKey = '';
   const navigationLabels = [];
-  const navigationDeadline = Date.now() + 20_000;
+  let directNavigationAttempted = false;
+  let navigationDeadline = Date.now() + 20_000;
   while (pageCount < maximumAdvances) {
     extracted = await contents.executeJavaScript(extractorScript, true);
     let pageKey = syncPageIdentity(extracted);
@@ -649,6 +660,15 @@ async function syncWechatCurrentPage({ pageType: requestedPageType = '', days = 
     const matchesRequestedPage = !requestedPageType || requestedPageType === inferredPageType;
     if ((!supportedPage || !matchesRequestedPage) && pageCount === 0 && Date.now() < navigationDeadline) {
       onProgress({ phase: 'navigating', page: 0, items: 0, days: collectionDays });
+      const publicationUrl = (!requestedPageType || requestedPageType === 'published') && wechatPublishedPageUrl(contents.getURL());
+      if (!directNavigationAttempted && publicationUrl) {
+        directNavigationAttempted = true;
+        await waitForWechatPageLoad(contents, { navigationUrl: publicationUrl, timeoutMs: 20_000 });
+        navigationDeadline = Date.now() + 20_000;
+        const status = await readWechatStatus();
+        if (!status.loggedIn) throw new Error('公众号登录会话已失效。请在公众号后台重新扫码登录，再开始采集。');
+        continue;
+      }
       const navigation = await contents.executeJavaScript(wechatCollectionNavigationScript(requestedPageType || 'published', navigationLabels), true);
       if (navigation?.moved) navigationLabels.push(navigation.label);
       await new Promise(resolveDelay => setTimeout(resolveDelay, 500));

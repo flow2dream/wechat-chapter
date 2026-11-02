@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { WECHAT_COLLECTION_PAGE_STATE_SCRIPT, wechatCollectionNavigationScript } from './wechat-navigation.mjs';
+import { WECHAT_COLLECTION_PAGE_STATE_SCRIPT, wechatCollectionNavigationScript, wechatPublishedPageUrl } from './wechat-navigation.mjs';
+
+test('publication URL uses only the current WeChat session token and the read-only list route', () => {
+  const result = new URL(wechatPublishedPageUrl('https://mp.weixin.qq.com/cgi-bin/home?token=123456789&action=delete&redirect=evil'));
+  assert.equal(result.pathname, '/cgi-bin/appmsgpublish');
+  assert.deepEqual([...result.searchParams], [['sub', 'list'], ['begin', '0'], ['count', '10'], ['token', '123456789'], ['lang', 'zh_CN']]);
+  for (const url of ['https://mp.weixin.qq.com/', 'https://example.com/?token=123456789', 'http://mp.weixin.qq.com/?token=123456789', 'https://mp.weixin.qq.com.evil/?token=123456789', 'https://user:pass@mp.weixin.qq.com/?token=123456789', 'https://mp.weixin.qq.com/?token=invalid']) {
+    assert.equal(wechatPublishedPageUrl(url), '');
+  }
+});
 
 function control(label, { href = '', disabled = false, ariaDisabled = false, hidden = false, ariaLabel = '' } = {}) {
   return {

@@ -10,7 +10,7 @@ import {
   inferWechatPageType, isWechatAuthenticatedEvidence, parseWechatArticleDate,
   resolveWechatPageStatus,
 } from './wechat-page.mjs';
-import { wechatCollectionNavigationScript } from './wechat-navigation.mjs';
+import { wechatCollectionNavigationScript, wechatPublishedPageUrl } from './wechat-navigation.mjs';
 import { safeWechatArticleUrl } from './wechat-link.mjs';
 
 const mainSource = readFileSync(new URL('./main.mjs', import.meta.url), 'utf8');
@@ -73,6 +73,20 @@ test('initial WeChat home load resolves and removes loading listeners', async ()
   assert.deepEqual(loadedUrls, ['https://mp.weixin.qq.com/']);
   assert.equal(contents.listenerCount('did-stop-loading'), 0);
   assert.equal(contents.listenerCount('destroyed'), 0);
+});
+
+test('direct page loading uses the existing contents and sanitizes load failures', async () => {
+  const target = 'https://mp.weixin.qq.com/cgi-bin/appmsgpublish?token=123456789';
+  const loaded = [];
+  const contents = loadableContents({ loading: false, loadURL: async url => { loaded.push(url); throw new Error(url); } });
+  const waitForLoad = mainFunction('waitForWechatPageLoad', {});
+  await assert.rejects(waitForLoad(contents, { navigationUrl: target }), error => {
+    assert.match(error.message, /加载失败/);
+    assert.doesNotMatch(error.message, /token|123456789/);
+    return true;
+  });
+  assert.deepEqual(loaded, [target]);
+  assert.equal(contents.listenerCount('did-stop-loading'), 0);
 });
 
 test('an active WeChat load resolves on stop and removes both lifecycle listeners', async () => {
@@ -241,12 +255,13 @@ test('collection errors remain on the content page and clear the busy state', as
   assert.equal(calls.progress.at(-1), null);
 });
 
-test('hidden collection navigates from home, waits for article rows and saves them without renderer navigation', async () => {
+for (const direct of [false, true]) test(`hidden collection reaches and saves articles via ${direct ? 'direct page navigation' : 'menus'} without renderer navigation`, async () => {
   let stage = 'home';
   let fakeNow = Date.parse('2026-11-02T04:00:00Z');
   let navigationClicks = 0;
   let articleSnapshots = 0;
-  const location = { href: 'https://mp.weixin.qq.com/cgi-bin/home' };
+  const location = { href: `https://mp.weixin.qq.com/cgi-bin/home${direct ? '?token=123456789' : ''}` };
+  let directLoads = 0;
   const progress = [];
   const requests = [];
   const element = (innerText, attributes = {}, children = {}) => ({
@@ -282,7 +297,7 @@ test('hidden collection navigates from home, waits for article rows and saves th
       if (selector === 'table') return stage === 'articles' ? [table] : [];
       if (selector === 'h1,h2,[role="heading"]') return stage === 'home' ? [] : [element('已发表')];
       if (selector === 'a,button,[role="button"],[role="tab"],[role="menuitem"],[class*="menu"]'
-        || selector === 'button,a,[role="button"]') return [menu];
+        || selector === 'button,a,[role="button"]') return direct ? [] : [menu];
       return [];
     },
   };
@@ -316,7 +331,13 @@ test('hidden collection navigates from home, waits for article rows and saves th
     wechatView: view,
     wechatVisible: false,
     wechatLoadError: '',
-    waitForWechatPageLoad: async () => {},
+    waitForWechatPageLoad: async (contents, options = {}) => {
+      if (options.navigationUrl) {
+        directLoads += 1;
+        location.href = options.navigationUrl;
+        stage = 'loading-list';
+      }
+    },
     readWechatStatus: async () => ({ loggedIn: true, visible: false, status: 'page_loaded' }),
     isAllowedWechatUrl: () => true,
     normalizeCollectionDays, filterWechatItemsByDays, uniqueWechatMetrics,
@@ -325,6 +346,7 @@ test('hidden collection navigates from home, waits for article rows and saves th
     syncPageIdentity: mainFunction('syncPageIdentity', {}),
     redactWechatUrl: mainFunction('redactWechatUrl', {}),
     wechatCollectionNavigationScript,
+    wechatPublishedPageUrl,
     safeWechatArticleUrl,
     WECHAT_LIST_ADVANCE_SCRIPT: mainConstant('WECHAT_LIST_ADVANCE_SCRIPT'),
     apiPort: 43210,
@@ -342,7 +364,8 @@ test('hidden collection navigates from home, waits for article rows and saves th
   await renderer.collect('published', 30);
   assert.deepEqual(renderer.calls.errors, ['']);
   assert.deepEqual(renderer.calls.navigation, []);
-  assert.equal(navigationClicks, 1);
+  assert.equal(navigationClicks, direct ? 0 : 1);
+  assert.equal(directLoads, direct ? 1 : 0);
   assert.equal(articleSnapshots, 3, 'home, loading list and populated list are read in order');
   assert.deepEqual(progress.map(value => value.phase), ['connecting', 'navigating', 'loading_list', 'reading', 'saving', 'complete']);
   assert.equal(requests.length, 1);
@@ -350,7 +373,8 @@ test('hidden collection navigates from home, waits for article rows and saves th
   assert.equal(requests[0].options.method, 'POST');
   assert.equal(requests[0].options.headers['X-Desktop-Bridge-Token'], 'test-bridge-token');
   assert.equal(requests[0].payload.pageType, 'published');
-  assert.equal(requests[0].payload.sourceUrl, location.href);
+  assert.equal(requests[0].payload.sourceUrl, mainFunction('redactWechatUrl', {})(location.href));
+  assert.doesNotMatch(JSON.stringify(requests[0].payload), /123456789/);
   assert.equal(requests[0].payload.items.length, 1);
   assert.equal(requests[0].payload.items[0].title, '采集流程回归验证');
   assert.equal(requests[0].payload.items[0].url, link.href);

@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { parse } from '@babel/parser';
 import { inferWechatPageType } from './wechat-page.mjs';
 import { createWechatLoginNavigator } from './wechat-login-navigation.mjs';
-import { WECHAT_COLLECTION_PAGE_STATE_SCRIPT, wechatCollectionNavigationScript } from './wechat-navigation.mjs';
+import { WECHAT_COLLECTION_PAGE_STATE_SCRIPT, wechatCollectionNavigationScript, wechatPublishedPageUrl } from './wechat-navigation.mjs';
 
 const mainSource = readFileSync(new URL('./main.mjs', import.meta.url), 'utf8');
 const mainAst = parse(mainSource, { sourceType: 'module' });
@@ -26,13 +26,14 @@ function visibleElement(label, { href = '', click = () => {} } = {}) {
   };
 }
 
-function fixture({ published = false, expanded = false, bothMenus = false, noMenus = false, previousThrottling = true, initialUrl = 'https://mp.weixin.qq.com/cgi-bin/home', statisticsColumns = false } = {}) {
+function fixture({ published = false, expanded = false, bothMenus = false, noMenus = false, previousThrottling = true, initialUrl = 'https://mp.weixin.qq.com/cgi-bin/home', statisticsColumns = false, directPageReady = true } = {}) {
   let clock = 0;
   let cancelled = false;
   let throttled = previousThrottling;
   let waitCalls = 0;
   let reads = 0;
   const clicks = [];
+  const loadedUrls = [];
   const throttleChanges = [];
   const menu = visibleElement('内容管理', { click: () => { clicks.push('内容管理'); expanded = true; } });
   const records = visibleElement('发表记录', { href: '/cgi-bin/appmsg?action=list', click: () => { clicks.push('发表记录'); published = true; } });
@@ -65,15 +66,22 @@ function fixture({ published = false, expanded = false, bothMenus = false, noMen
     Date: { now: () => clock },
     setTimeout(callback, milliseconds) { clock += milliseconds; queueMicrotask(callback); return 1; },
     wechatView: { webContents: contents },
-    waitForWechatPageLoad: async () => { waitCalls += 1; },
+    waitForWechatPageLoad: async (contents, options = {}) => {
+      waitCalls += 1;
+      if (options.navigationUrl) {
+        loadedUrls.push(options.navigationUrl);
+        published = directPageReady;
+      }
+    },
     readWechatStatus: async () => ({ status: 'page_loaded', loggedIn: true }),
     WECHAT_COLLECTION_PAGE_STATE_SCRIPT,
     wechatCollectionNavigationScript,
+    wechatPublishedPageUrl,
     inferWechatPageType,
   };
   const navigate = mainFunction('navigateWechatToPublished', context);
   return {
-    context, navigate, contents, clicks, throttleChanges,
+    context, navigate, contents, clicks, throttleChanges, loadedUrls,
     cancel: () => { cancelled = true; },
     isCancelled: () => cancelled,
     get published() { return published; },
@@ -99,6 +107,32 @@ test('signed-in desktop state automatically opens publication records through th
   assert.deepEqual(page.clicks, ['内容管理', '发表记录']);
   assert.deepEqual(page.throttleChanges, [false, true]);
   assert.equal((await readDesktopState()).navigationStatus, 'ready');
+});
+
+test('signed-in session opens the publication URL even when the collapsed menu is unrecognizable', async () => {
+  const page = fixture({ noMenus: true, initialUrl: 'https://mp.weixin.qq.com/cgi-bin/home?token=123456789' });
+  await page.navigate(page.isCancelled);
+  assert.equal(page.published, true);
+  assert.equal(page.loadedUrls.length, 1);
+  const target = new URL(page.loadedUrls[0]);
+  assert.equal(target.pathname, '/cgi-bin/appmsgpublish');
+  assert.equal(target.searchParams.get('token'), '123456789');
+  assert.deepEqual(page.clicks, []);
+});
+
+test('a resolved direct URL load without publication content does not report success or loop navigation', async () => {
+  const page = fixture({ noMenus: true, directPageReady: false, initialUrl: 'https://mp.weixin.qq.com/cgi-bin/home?token=123456789' });
+  await assert.rejects(page.navigate(page.isCancelled), /未能自动打开发表记录/);
+  assert.equal(page.loadedUrls.length, 1);
+});
+
+test('login expiry after direct navigation is reported without retaining a ready state', async () => {
+  const page = fixture({ noMenus: true, directPageReady: false, initialUrl: 'https://mp.weixin.qq.com/cgi-bin/home?token=123456789' });
+  page.context.readWechatStatus = async () => page.loadedUrls.length
+    ? { status: 'login_required', loggedIn: false }
+    : { status: 'page_loaded', loggedIn: true };
+  await assert.rejects(page.navigate(page.isCancelled), /登录已失效/);
+  assert.equal(page.loadedUrls.length, 1);
 });
 
 test('post-login navigation prefers 发表记录 when 已发表 is also visible', async () => {

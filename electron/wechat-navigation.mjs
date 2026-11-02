@@ -1,3 +1,17 @@
+// Use only the current signed-in webContents URL. The resulting URL stays in
+// the main process: never persist it or return it through IPC/logs.
+export function wechatPublishedPageUrl(currentUrl) {
+  try {
+    const current = new URL(currentUrl);
+    if (current.origin !== 'https://mp.weixin.qq.com' || current.username || current.password) return '';
+    const token = current.searchParams.get('token');
+    if (!/^\d{4,20}$/.test(token || '')) return '';
+    const target = new URL('/cgi-bin/appmsgpublish', current.origin);
+    target.search = new URLSearchParams({ sub: 'list', begin: '0', count: '10', token, lang: 'zh_CN' }).toString();
+    return target.href;
+  } catch { return ''; }
+}
+
 // Shared by navigation and readiness checks; never inspect session credentials.
 function wechatNavigationDom() {
   const clean = value => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 200);
