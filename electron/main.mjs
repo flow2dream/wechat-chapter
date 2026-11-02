@@ -11,6 +11,7 @@ import {
   extractWechatDateLabel,
   inferWechatMetricName,
   inferWechatPageType,
+  isWechatAuthenticatedEvidence,
   parseWechatArticleDate,
 } from './wechat-page.mjs';
 import { parseDesktopEnv } from './desktop-env.mjs';
@@ -74,6 +75,7 @@ const WECHAT_LIST_ADVANCE_SCRIPT = `(() => {
   const statusLike = text => /已发表|已群发|已发送|已发布|草稿|发布成功/.test(text);
   const titleLike = text => text.length >= 2 && text.length <= 200
     && !/^(全部|文章|图文|置顶|搜索|编辑|预览|数据统计|内容管理|文章管理|账号设置|公众号内容|公众号后台|关于腾讯|规则中心|腾讯客服)$/.test(text)
+    && !/^(收起|展开|关闭|删除|编辑|复制|预览|更多|查看)$/i.test(text)
     && !/版权|copyright|all rights reserved|服务协议|侵权投诉|上传日志|首页/i.test(text);
   const articleNodes = [...document.querySelectorAll('article,li,[role="listitem"],[class*="list-item"],[class*="item-row"],[class*="content-item"],[class*="published-item"],[class*="draft-item"],div')]
     .filter(visible).filter(element => {
@@ -142,19 +144,25 @@ async function readWechatStatus() {
           return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
         };
         const text = (document.body?.innerText || '').slice(0, 5000);
-        const loginVisible = /扫码登录|使用微信扫描二维码|登录微信公众平台|请使用微信扫描|请先登录/.test(text)
-          || [...document.querySelectorAll('[id*="login" i],[class*="login" i],[class*="qrcode" i],[class*="qr-code" i]')].some(visible);
+        const logoutMarker = [...document.querySelectorAll('a,button,[role="button"]')].filter(visible)
+          .some(element => /退出|切换账号|退出登录/.test((element.innerText || element.getAttribute('aria-label') || '').trim()));
+        const loginTextVisible = /扫码登录|使用微信扫描二维码|登录微信公众平台|请使用微信扫描|请先登录/.test(text);
+        const loginFormVisible = [...document.querySelectorAll('input[type="password"],[class*="qrcode" i],[class*="qr-code" i],[id*="qrcode" i]')].some(visible);
         const tokenValue = new URL(location.href).searchParams.get('token') || '';
         const tokenPresent = /^\\d{4,}$/.test(tokenValue);
         const signedInMarker = [...document.querySelectorAll('[class*="account" i],[class*="avatar" i],[class*="user-info" i],[data-testid*="account" i]')]
           .filter(visible).some(element => (element.innerText || element.getAttribute('aria-label') || '').trim().length > 0);
-        const logoutMarker = [...document.querySelectorAll('a,button,[role="button"]')].filter(visible)
-          .some(element => /退出|切换账号|退出登录/.test((element.innerText || element.getAttribute('aria-label') || '').trim()));
-        return { loginVisible, authenticated: !loginVisible && (logoutMarker || (tokenPresent && signedInMarker)) };
+        const dashboardMarker = /总用户数|昨日阅读|昨日分享|新增关注|原创内容|公众号后台/.test(text);
+        return { logoutVisible: logoutMarker, tokenPresent, accountMarker: signedInMarker, dashboardMarker, loginTextVisible, loginFormVisible };
       })()`, true);
+      const authenticated = isWechatAuthenticatedEvidence(pageAuth);
+      pageAuth = {
+        authenticated,
+        loginVisible: !authenticated && (pageAuth.loginFormVisible || (pageAuth.loginTextVisible && pageAuth.tokenPresent === false)),
+      };
     } catch {}
   }
-  const loginRequired = /loginpage|\/login(?:[/?#]|$)/i.test(url) || pageAuth.loginVisible;
+  const loginRequired = !pageAuth.authenticated && (/loginpage|\/login(?:[/?#]|$)/i.test(url) || pageAuth.loginVisible);
   const isLoading = Boolean(wechatView?.webContents.isLoading());
   let status = 'closed';
   if (wechatVisible) {
@@ -416,9 +424,9 @@ async function syncVisiblePage({ pageType: requestedPageType = '', days = null, 
         && !/^[0-9][0-9,.]*[ ]*万?$/.test(line) && !/^发表了[ ]*[0-9]+[ ]*次文章$/.test(line)
         && !/^(?:[0-2]?[0-9]):[0-5][0-9](?::[0-5][0-9])?$/.test(line)
         && !/^(全部|文章|图文|置顶|搜索|编辑|预览|数据统计|内容管理|文章管理|账号设置|公众号内容|公众号后台|关于腾讯|规则中心|腾讯客服|首页|公众号)$/.test(line)
-        && !/(copyright|all rights reserved|版权所有|服务协议|侵权投诉|反馈官号|上传日志)/i.test(line)
+        && !/^(收起|展开|关闭|删除|编辑|复制|预览|更多|查看)$/i.test(line)
         && !/(copyright|all rights reserved|版权所有|关于腾讯|服务协议|规则中心|腾讯客服|侵权投诉|反馈官号|上传日志)/i.test(line)
-        && !/(关于腾讯|服务协议|规则中心|腾讯客服|侵权投诉|反馈官号|上传日志)/.test(line)) || '';
+        ) || '';
     const semanticMetricName = value => {
       const label = String(value || '').toLowerCase();
       if (/阅读原文/.test(label)) return '阅读原文人数';
