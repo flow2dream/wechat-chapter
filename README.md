@@ -26,7 +26,7 @@ npm start
 npm run dev:desktop
 ```
 
-构建 macOS 本地应用目录运行 `npm run build:desktop`；生成 DMG/ZIP 安装包运行 `npm run dist:mac`，产物在 `release/v0.2.5/`。桌面版会启动本地 API，数据默认保存在 Electron 的用户数据目录。开发环境可从项目根目录 `.env` 读取凭据；打包版首次打开后可在“公众号设置”里直接填写，或用原生文件选择器导入本机 `.env`。模型和公众号密钥通过 Electron `safeStorage` 加密在系统用户数据目录中，renderer 不会读取回密钥内容。应用图标源为 `scripts/create-mac-icon.swift`，macOS 可运行 `swift scripts/create-mac-icon.swift` 重新生成 `assets/app.icns`。
+构建 macOS 本地应用目录运行 `npm run build:desktop`；生成 DMG/ZIP 安装包运行 `npm run dist:mac`，产物在 `release/v0.2.6/`。桌面版会启动本地 API，数据默认保存在 Electron 的用户数据目录。开发环境可从项目根目录 `.env` 读取凭据；打包版首次打开后可在“公众号设置”里直接填写，或用原生文件选择器导入本机 `.env`。模型和公众号密钥通过 Electron `safeStorage` 加密在系统用户数据目录中，renderer 不会读取回密钥内容。应用图标源为 `scripts/create-mac-icon.swift`，macOS 可运行 `swift scripts/create-mac-icon.swift` 重新生成 `assets/app.icns`。
 
 公众号内容页支持选取 CSV、XLSX、XLS 导出文件导入。首个工作表/CSV 至少需要“文章标题”列；可选列包括作者、发布时间、文章链接、摘要，以及名称含阅读/分享/收藏/点赞/在看/送达的统计列。文件仅在本机解析，原始文件不上传或保存；文章和指标按账号、来源和采集时间记录。
 
@@ -54,7 +54,7 @@ SQLite 数据库写入 `data/publisher.sqlite`。使用 `DATA_DIR` 可指定其�
 
 内置 `wechat-publisher` 通过微信公众号官方接口管理 access token、创建草稿、提交发布和查询状态。需配置 `WECHAT_APP_ID`、`WECHAT_APP_SECRET` 与已上传的 `WECHAT_THUMB_MEDIA_ID`；凭据只从服务端环境变量读取。正式发布始终要求审批。
 
-桌面端网页登录使用独立的 Electron session，由用户手动扫码。模型与公众号凭据在桌面设置页经系统安全存储加密；密钥不会回传 renderer。同步仅读取已登录后台中明确可见的表格/列表字段，或导入用户选择的 CSV/XLS/XLSX；不会读取 Cookie、保存页面原始 HTML、调用后台未公开接口或自动发布。数据记录包含来源页面和采集时间；微信后台统计有自身更新延迟，不能视为实时数据。
+桌面端“公众号后台”使用独立的 Electron 持久化 session。首次使用由用户手动扫码，后续打开后台页会自动复用本机已保存会话；会话失效或出现验证码时需要用户重新处理。模型与公众号凭据在桌面设置页经系统安全存储加密；密钥不会回传 renderer。同步仅读取已登录后台中明确可见的表格/列表字段，或导入用户选择的 CSV/XLS/XLSX；不会读取 Cookie、保存页面原始 HTML、调用后台未公开接口或自动发布。数据记录包含来源页面和采集时间；微信后台统计有自身更新延迟，不能视为实时数据。
 
 ## 模型接入
 

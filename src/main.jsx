@@ -437,6 +437,7 @@ function WechatContentPage({ account, status, contents, syncRuns, progress, erro
   const [pageType, setPageType] = useState('');
   const [rangeMode, setRangeMode] = useState('all');
   const [days, setDays] = useState(90);
+  const loggedIn = Boolean(status.loggedIn ?? status.authenticated);
   const latestRun = syncRuns[0];
   const lastCapturedAt = contents.reduce((latest, item) => !latest || item.lastSeenAt > latest ? item.lastSeenAt : latest, null);
   const knownNonArticles = new Set(['内容管理', '数据分析', '账号设置', '公众号内容', '全部文章', '草稿箱']);
