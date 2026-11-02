@@ -13,9 +13,11 @@ import {
   inferWechatPageType,
   isWechatAuthenticatedEvidence,
   parseWechatArticleDate,
+  resolveWechatPageStatus,
 } from './wechat-page.mjs';
 import { parseDesktopEnv } from './desktop-env.mjs';
 import { safeWechatArticleUrl } from './wechat-link.mjs';
+import { wechatCollectionNavigationScript } from './wechat-navigation.mjs';
 
 const WECHAT_HOSTS = new Set(['mp.weixin.qq.com', 'login.weixin.qq.com', 'open.weixin.qq.com', 'weixin.qq.com']);
 const WECHAT_HOME = 'https://mp.weixin.qq.com/';
@@ -34,6 +36,7 @@ let wechatVisible = false;
 let requestedBounds = null;
 let desktopConfig = null;
 let wechatLoadError = '';
+let wechatCollectionActive = false;
 
 function isAllowedWechatUrl(value) {
   try {
@@ -132,10 +135,12 @@ const WECHAT_LIST_ADVANCE_SCRIPT = `(() => {
 })()`;
 
 async function readWechatStatus() {
-  const url = wechatView?.webContents.getURL() ?? '';
+  const viewAvailable = Boolean(wechatView && !wechatView.webContents.isDestroyed());
+  const url = viewAvailable ? wechatView.webContents.getURL() : '';
   const allowed = isAllowedWechatUrl(url);
   let pageAuth = { loginVisible: false, authenticated: false };
-  if (wechatVisible && allowed && !wechatView.webContents.isLoading()) {
+  const isLoading = Boolean(viewAvailable && wechatView.webContents.isLoading());
+  if (viewAvailable && allowed && !isLoading) {
     try {
       pageAuth = await wechatView.webContents.executeJavaScript(`(() => {
         const visible = element => {
@@ -163,27 +168,24 @@ async function readWechatStatus() {
     } catch {}
   }
   const loginRequired = !pageAuth.authenticated && (/loginpage|\/login(?:[/?#]|$)/i.test(url) || pageAuth.loginVisible);
-  const isLoading = Boolean(wechatView?.webContents.isLoading());
-  let status = 'closed';
-  if (wechatVisible) {
-    status = !url || url === 'about:blank'
-      ? 'opening'
-      : isLoading
-        ? 'loading'
-        : wechatLoadError
-          ? 'load_failed'
-          : loginRequired
-        ? 'login_required'
-        : 'page_loaded';
-  }
+  const { status, loggedIn } = resolveWechatPageStatus({
+    viewAvailable,
+    visible: wechatVisible,
+    url,
+    allowedUrl: allowed,
+    loading: isLoading,
+    loadError: wechatLoadError,
+    loginRequired,
+    authenticated: pageAuth.authenticated,
+  });
   return {
     supported: true,
-    loggedIn: Boolean(wechatVisible && allowed && status === 'page_loaded' && pageAuth.authenticated),
+    loggedIn,
     status,
     visible: wechatVisible,
     url: allowed ? redactWechatUrl(url) : '',
-    title: wechatVisible ? wechatView?.webContents.getTitle().slice(0, 200) : '',
-    error: wechatVisible ? wechatLoadError : '',
+    title: viewAvailable ? wechatView.webContents.getTitle().slice(0, 200) : '',
+    error: viewAvailable ? wechatLoadError : '',
   };
 }
 
@@ -196,8 +198,14 @@ async function notifyWechatState() {
 
 function applyWechatBounds() {
   if (!mainWindow || !wechatView || mainWindow.isDestroyed()) return;
-  if (!wechatVisible || !requestedBounds) {
-    wechatView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+  if (!requestedBounds) {
+    wechatView.setVisible(false);
+    const bounds = wechatView.getBounds();
+    if (!bounds.width || !bounds.height) wechatView.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
+    return;
+  }
+  if (!wechatVisible) {
+    wechatView.setVisible(false);
     return;
   }
   const { width: contentWidth, height: contentHeight } = mainWindow.getContentBounds();
@@ -206,6 +214,7 @@ function applyWechatBounds() {
   const right = Math.max(left, Math.min(contentWidth, Math.ceil(requestedBounds.x + requestedBounds.width)));
   const bottom = Math.max(top, Math.min(contentHeight, Math.ceil(requestedBounds.y + requestedBounds.height)));
   wechatView.setBounds({ x: left, y: top, width: right - left, height: bottom - top });
+  wechatView.setVisible(right > left && bottom > top);
 }
 
 async function findFreePort() {
@@ -363,14 +372,45 @@ async function importDesktopEnv() {
   return { ...saved, imported: true };
 }
 
-async function syncVisiblePage({ pageType: requestedPageType = '', days = null, onProgress = () => {} } = {}) {
+async function waitForWechatPageLoad(contents, { loadHome = false, timeoutMs = 30_000 } = {}) {
+  if (!loadHome && !contents.isLoading()) return;
+  await new Promise((resolveLoad, rejectLoad) => {
+    const finish = error => {
+      clearTimeout(timeout);
+      contents.removeListener('did-stop-loading', onStop);
+      contents.removeListener('destroyed', onDestroyed);
+      if (error) rejectLoad(error);
+      else resolveLoad();
+    };
+    const onStop = () => { if (!contents.isLoading()) finish(); };
+    const onDestroyed = () => finish(new Error('公众号后台会话已关闭，请重试。'));
+    const timeout = setTimeout(() => finish(new Error('公众号后台加载超时，请检查网络后重试。')), timeoutMs);
+    contents.once('did-stop-loading', onStop);
+    contents.once('destroyed', onDestroyed);
+    if (loadHome) {
+      void contents.loadURL(WECHAT_HOME).then(() => finish(), () => finish(new Error('公众号后台加载失败，请检查网络后重试。')));
+    } else if (!contents.isLoading()) finish();
+  });
+}
+
+async function syncWechatCurrentPage({ pageType: requestedPageType = '', days = null, onProgress = () => {} } = {}) {
   const collectionDays = normalizeCollectionDays(days);
-  if (!wechatVisible || !wechatView || wechatView.webContents.isDestroyed()) {
-    throw new Error('请先打开公众号后台并登录。');
+  onProgress({ phase: 'connecting', page: 0, items: 0, days: collectionDays });
+  if (!wechatView || wechatView.webContents.isDestroyed()) createWechatView();
+  const contents = wechatView.webContents;
+  const loadHome = !contents.getURL() || contents.getURL() === 'about:blank';
+  if (loadHome) wechatLoadError = '';
+  await waitForWechatPageLoad(contents, { loadHome });
+  let loginStatus = await readWechatStatus();
+  const authenticationDeadline = Date.now() + 8_000;
+  while (!loginStatus.loggedIn && !['login_required', 'load_failed'].includes(loginStatus.status) && Date.now() < authenticationDeadline) {
+    await new Promise(resolveDelay => setTimeout(resolveDelay, 250));
+    await waitForWechatPageLoad(contents);
+    loginStatus = await readWechatStatus();
   }
-  const loginStatus = await readWechatStatus();
-  if (!loginStatus.loggedIn) throw new Error('登录状态未确认。请在公众号后台完成扫码登录后再同步。');
-  const currentUrl = wechatView.webContents.getURL();
+  if (loginStatus.status === 'load_failed') throw new Error('公众号后台加载失败，请检查网络后重试。');
+  if (!loginStatus.loggedIn) throw new Error('未检测到有效的公众号登录会话。请打开公众号后台完成登录，再返回此页开始采集。');
+  let currentUrl = contents.getURL();
   if (!isAllowedWechatUrl(currentUrl) || new URL(currentUrl).hostname !== 'mp.weixin.qq.com') {
     throw new Error('请先在公众号后台打开文章列表或图文数据页面。');
   }
@@ -515,25 +555,46 @@ async function syncVisiblePage({ pageType: requestedPageType = '', days = null, 
   let currentPage = 1;
   let capped = false;
   let pendingPageTransitionKey = '';
+  const navigationLabels = [];
+  const navigationDeadline = Date.now() + 20_000;
   while (pageCount < maximumAdvances) {
-    extracted = await wechatView.webContents.executeJavaScript(extractorScript, true);
+    extracted = await contents.executeJavaScript(extractorScript, true);
     let pageKey = syncPageIdentity(extracted);
     if (pendingPageTransitionKey && pageKey === pendingPageTransitionKey) {
       for (let attempt = 0; attempt < 12 && pageKey === pendingPageTransitionKey; attempt += 1) {
         await new Promise(resolveDelay => setTimeout(resolveDelay, 450));
-        extracted = await wechatView.webContents.executeJavaScript(extractorScript, true);
+        extracted = await contents.executeJavaScript(extractorScript, true);
         pageKey = syncPageIdentity(extracted);
       }
       if (pageKey === pendingPageTransitionKey) break;
     }
     pendingPageTransitionKey = '';
     const headers = extracted.tables.flatMap(table => table.headers ?? []);
-    const inferredPageType = inferWechatPageType({ url: wechatView.webContents.getURL(), title: extracted.title, headings: extracted.headings, tableHeaders: headers });
+    const inferredPageType = inferWechatPageType({ url: contents.getURL(), title: extracted.title, headings: extracted.headings, tableHeaders: headers });
+    const supportedPage = ['published', 'drafts', 'analytics'].includes(inferredPageType);
+    const matchesRequestedPage = !requestedPageType || requestedPageType === inferredPageType;
+    if ((!supportedPage || !matchesRequestedPage) && pageCount === 0 && Date.now() < navigationDeadline) {
+      onProgress({ phase: 'navigating', page: 0, items: 0, days: collectionDays });
+      const navigation = await contents.executeJavaScript(wechatCollectionNavigationScript(requestedPageType || 'published', navigationLabels), true);
+      if (navigation?.moved) navigationLabels.push(navigation.label);
+      await new Promise(resolveDelay => setTimeout(resolveDelay, 500));
+      continue;
+    }
+    const listHasRows = extracted.tables.some(table => table.rows.length > 0);
+    const emptyListVisible = /暂无(?:文章|内容|草稿|数据)|还没有(?:文章|内容|草稿)|没有已发表的内容/.test(extracted.bodyText);
+    if (supportedPage && matchesRequestedPage && !listHasRows && !emptyListVisible && pageCount === 0 && Date.now() < navigationDeadline) {
+      onProgress({ phase: 'loading_list', page: 0, items: 0, days: collectionDays });
+      await new Promise(resolveDelay => setTimeout(resolveDelay, 500));
+      continue;
+    }
     const pageTypeForView = requestedPageType || inferredPageType;
-    if (!['published', 'drafts', 'analytics'].includes(pageTypeForView)) {
-      throw new Error('未识别出公众号文章列表、草稿箱或数据分析页面。请先打开其中一个页面再同步。');
+    if (!supportedPage) {
+      const status = await readWechatStatus();
+      if (!status.loggedIn) throw new Error('公众号登录会话已失效。请在公众号后台重新扫码登录，再开始采集。');
+      throw new Error('公众号文章列表尚未加载成功。请稍后重试，或在公众号后台检查文章列表。');
     }
     if (requestedPageType && inferredPageType && requestedPageType !== inferredPageType) throw new Error(`页面识别为“${inferredPageType}”，与所选“${requestedPageType}”不一致。`);
+    currentUrl = contents.getURL();
     pageType = pageType || pageTypeForView;
     if (pageType !== pageTypeForView) throw new Error('翻页后公众号页面类型发生变化，已停止同步。');
     for (const table of extracted.tables) {
@@ -579,7 +640,7 @@ async function syncVisiblePage({ pageType: requestedPageType = '', days = null, 
     seenIdentities.add(pageKey);
     onProgress({ phase: 'reading', page: currentPage, items: gatheredCandidates.size, days: collectionDays });
     if (gatheredCandidates.size >= extractionLimit) { capped = true; break; }
-    const advance = await wechatView.webContents.executeJavaScript(WECHAT_LIST_ADVANCE_SCRIPT, true);
+    const advance = await contents.executeJavaScript(WECHAT_LIST_ADVANCE_SCRIPT, true);
     if (!advance?.moved) break;
     if (repeatedPage && advance.kind !== 'scroll' && advance.kind !== 'page') break;
     if (advance.kind === 'page') pendingPageTransitionKey = pageKey;
@@ -731,12 +792,28 @@ function registerIpc() {
     await shell.openExternal(articleUrl);
     return { opened: true };
   });
-  ipcMain.handle('wechat:sync-current-page', (event, options) => {
+  ipcMain.handle('wechat:sync-current-page', async (event, options) => {
     assertMainSender(event);
     const { pageType = '', days = null } = options ?? {};
     if (pageType !== '' && !['published', 'drafts', 'analytics'].includes(pageType)) throw new Error('不支持的公众号页面类型');
     const collectionDays = normalizeCollectionDays(days);
-    return syncVisiblePage({ pageType, days: collectionDays, onProgress: progress => mainWindow?.webContents.send('wechat:sync-progress', progress) });
+    if (wechatCollectionActive) throw new Error('公众号采集正在进行，请等待本次完成。');
+    wechatCollectionActive = true;
+    let collectionContents;
+    let previousThrottling;
+    try {
+      if (!wechatView || wechatView.webContents.isDestroyed()) createWechatView();
+      collectionContents = wechatView.webContents;
+      previousThrottling = collectionContents.getBackgroundThrottling();
+      collectionContents.setBackgroundThrottling(false);
+      return await syncWechatCurrentPage({ pageType, days: collectionDays, onProgress: progress => {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('wechat:sync-progress', progress);
+      } });
+    } finally {
+      if (collectionContents && !collectionContents.isDestroyed() && previousThrottling !== undefined) collectionContents.setBackgroundThrottling(previousThrottling);
+      wechatCollectionActive = false;
+      void notifyWechatState();
+    }
   });
   ipcMain.handle('wechat:import-csv', async (event, options) => {
     assertMainSender(event);
@@ -759,6 +836,7 @@ function createWechatView() {
       webSecurity: true,
     },
   });
+  wechatView.setVisible(false);
   wechatView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   const blockUntrustedNavigation = (event, url, _inPlace, isMainFrame) => {
     if (isMainFrame && !isAllowedWechatUrl(url)) event.preventDefault();

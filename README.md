@@ -26,9 +26,11 @@ npm start
 npm run dev:desktop
 ```
 
-构建 macOS 本地应用目录运行 `npm run build:desktop`；生成 DMG/ZIP 安装包运行 `npm run dist:mac`，产物在 `release/v0.2.12/`。桌面版会启动本地 API，数据默认保存在 Electron 的用户数据目录。开发环境可从项目根目录 `.env` 读取凭据；打包版首次打开后可在“公众号设置”里直接填写，或用原生文件选择器导入本机 `.env`。模型和公众号密钥通过 Electron `safeStorage` 加密在系统用户数据目录中，renderer 不会读取回密钥内容。应用图标源为 `scripts/create-mac-icon.swift`，macOS 可运行 `swift scripts/create-mac-icon.swift` 重新生成 `assets/app.icns`。
+构建 macOS 本地应用目录运行 `npm run build:desktop`；生成 DMG/ZIP 安装包运行 `npm run dist:mac`，产物在 `release/v0.2.13/`。桌面版会启动本地 API，数据默认保存在 Electron 的用户数据目录。开发环境可从项目根目录 `.env` 读取凭据；打包版首次打开后可在“公众号设置”里直接填写，或用原生文件选择器导入本机 `.env`。模型和公众号密钥通过 Electron `safeStorage` 加密在系统用户数据目录中，renderer 不会读取回密钥内容。应用图标源为 `scripts/create-mac-icon.swift`，macOS 可运行 `swift scripts/create-mac-icon.swift` 重新生成 `assets/app.icns`。
 
 公众号内容页支持选取 CSV、XLSX、XLS 导出文件导入。首个工作表/CSV 至少需要“文章标题”列；可选列包括作者、发布时间、文章链接、摘要，以及名称含阅读/分享/收藏/点赞/在看/送达的统计列。文件仅在本机解析，原始文件不上传或保存；文章和指标按账号、来源和采集时间记录。
+
+公众号内容页的“开始采集”直接调用桌面采集器，不切换到后台页。已登录的持久会话在后台保持正常视口尺寸，采集时临时取消后台节流；若停在后台首页，会通过页面现有的只读菜单定位文章列表，默认读取已发表内容。界面显示连接、定位、等待列表、读取和保存进度。首次加载、登录信息异步渲染和文章列表加载均有等待上限；登录失效时留在内容页提示重新扫码，可通过独立“公众号后台”入口处理。页面地址和 Cookie 等会话信息不作为采集日志输出。
 
 SQLite 数据库写入 `data/publisher.sqlite`。使用 `DATA_DIR` 可指定其他数据目录。
 

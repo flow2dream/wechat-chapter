@@ -55,6 +55,25 @@ export function isWechatAuthenticatedEvidence({ logoutVisible = false, tokenPres
   return Boolean(logoutVisible || (tokenPresent && (accountMarker || dashboardMarker)));
 }
 
+export function resolveWechatPageStatus({ viewAvailable = false, visible = false, url = '', allowedUrl = false, loading = false, loadError = '', loginRequired = false, authenticated = false } = {}) {
+  let status = 'closed';
+  if (visible || viewAvailable) {
+    status = !url || url === 'about:blank'
+      ? 'opening'
+      : loading
+        ? 'loading'
+        : loadError
+          ? 'load_failed'
+          : loginRequired
+            ? 'login_required'
+            : 'page_loaded';
+  }
+  return {
+    status,
+    loggedIn: Boolean(viewAvailable && allowedUrl && status === 'page_loaded' && authenticated),
+  };
+}
+
 export function inferWechatPageType({ url = '', title = '', headings = [], tableHeaders = [] } = {}) {
   let pathname = '';
   try { pathname = new URL(url).pathname; } catch {}

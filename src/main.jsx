@@ -199,19 +199,6 @@ function App() {
 
   const syncWechatPage = async (pageType, days) => {
     if (!window.wechatDesktop) return;
-    let currentStatus;
-    try {
-      currentStatus = await window.wechatDesktop.getStatus();
-      setWechatStatus({ ...currentStatus, supported: true, open: Boolean(currentStatus.open ?? currentStatus.visible), loggedIn: Boolean(currentStatus.loggedIn) });
-    } catch (error) {
-      setWechatError(userFacingDesktopError(error));
-      return;
-    }
-    if (!currentStatus.open || !currentStatus.loggedIn) {
-      choosePage('wechat-admin');
-      setToast(currentStatus.status === 'login_required' ? '公众号登录已失效，请重新扫码后再采集' : '已打开公众号后台，请确认登录状态后开始采集');
-      return;
-    }
     setWechatBusy(true);
     setWechatProgress({ phase: 'starting', page: 0, items: 0 });
     setWechatError('');
@@ -469,6 +456,14 @@ function WechatContentPage({ account, status, contents, syncRuns, progress, erro
   }
   const items = [...dedupedContents.values()];
   const selectedDays = rangeMode === 'recent' ? Number(days) : null;
+  const progressLabel = {
+    connecting: '正在连接已登录的公众号会话',
+    navigating: '正在后台定位文章列表',
+    loading_list: '正在等待文章列表加载',
+    reading: `正在读取第 ${progress?.page ?? 0} 屏`,
+    saving: `正在保存 ${progress?.saved ?? 0} / ${progress?.items ?? 0} 篇`,
+    complete: '采集完成，正在刷新内容库',
+  }[progress?.phase] || '正在启动采集';
   return <div className="wechat-page">
     <SectionTitle eyebrow="公众号数据 / WECHAT CONTENT" title="公众号内容" subtitle="查看从公众号后台读取的内容和统计快照。" action={
       <div className="wechat-toolbar-actions">
@@ -480,16 +475,16 @@ function WechatContentPage({ account, status, contents, syncRuns, progress, erro
           {rangeMode === 'recent' && <><input aria-label="最近天数" type="number" min="1" max="3650" step="1" value={days} onChange={event => setDays(Math.max(1, Math.min(3650, Number(event.target.value) || 1)))} disabled={busy} /><span>天</span></>}
         </div>
         <button className="button secondary-button" onClick={() => onImportCsv(pageType, selectedDays)} disabled={!status.supported || busy}><FileText size={14} />导入文件</button>
-        <button className="button primary-button" onClick={() => onSync(pageType, selectedDays)} disabled={!status.supported || busy || (rangeMode === 'recent' && (!Number.isInteger(selectedDays) || selectedDays < 1))}>{busy ? <LoaderCircle size={14} className="spin" /> : <Activity size={14} />}{status.loggedIn ? '开始采集' : '登录后采集'}</button>
+        <button className="button primary-button" onClick={() => onSync(pageType, selectedDays)} disabled={!status.supported || busy || (rangeMode === 'recent' && (!Number.isInteger(selectedDays) || selectedDays < 1))}>{busy ? <LoaderCircle size={14} className="spin" /> : <Activity size={14} />}开始采集</button>
       </div>
     } />
-    {busy && <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{progress?.phase === 'reading' ? `正在读取第 ${progress.page} 屏` : progress?.phase === 'saving' ? `正在保存 ${progress.saved ?? 0} / ${progress.items ?? 0} 篇` : progress?.phase === 'complete' ? '采集完成，正在刷新内容库' : '正在启动采集'}</strong><span>已发现 {progress?.items ?? 0} 篇</span><span className="wechat-progress-scope">范围：{selectedDays ? `最近 ${selectedDays} 天` : '全部历史'}</span></div><div className="wechat-progress-track"><i /></div></section>}
+    {busy && <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{progressLabel}</strong><span>已发现 {progress?.items ?? 0} 篇</span><span className="wechat-progress-scope">范围：{selectedDays ? `最近 ${selectedDays} 天` : '全部历史'}</span></div><div className="wechat-progress-track"><i /></div></section>}
     {!status.supported && <div className="wechat-desktop-notice"><Bot size={18} /><div><strong>此功能需要桌面应用</strong><span>网页登录与文件导入只在 Electron 桌面端开放；浏览器版本不会请求或保存登录凭据。</span></div></div>}
     {rangeMode === 'recent' && <div className="wechat-range-note">按文章发布时间筛选；后台只显示月日或未显示日期的条目会标记为未知日期并保留。</div>}
     {error && <div className="wechat-error"><CircleHelp size={15} /><span>{error}</span></div>}
     <section className="wechat-sync-summary"><div><span>已采集内容</span><strong>{items.length}</strong></div><div><span>最近采集</span><strong>{lastCapturedAt ? formatDate(lastCapturedAt) : '暂无'}</strong></div><div><span>最近同步</span><strong>{latestRun?.status === 'succeeded' ? `${latestRun.itemCount ?? 0} 篇` : latestRun?.status === 'failed' ? '失败' : latestRun ? '部分完成' : '暂无'}</strong></div><div><span>账号</span><strong>{account?.name ?? '公众号'}</strong></div></section>
     <section className="wechat-content-section"><div className="section-heading"><div><div className="eyebrow">SYNCED RECORDS</div><h2>文章与数据</h2></div><span className="count-label">{items.length} 条记录</span></div>
-      {items.length ? <div className="wechat-content-list">{items.map(item => <WechatContentRow item={item} key={item.id} onOpenArticle={onOpenArticle} />)}</div> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>还没有同步的公众号内容</strong><span>登录公众号后台，打开支持的文章或数据页面后同步。</span></div>}
+      {items.length ? <div className="wechat-content-list">{items.map(item => <WechatContentRow item={item} key={item.id} onOpenArticle={onOpenArticle} />)}</div> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>还没有同步的公众号内容</strong><span>首次扫码登录后，点击“开始采集”即可读取公众号文章。</span></div>}
     </section>
     <section className="wechat-sync-history"><div className="section-heading"><div><div className="eyebrow">SYNC HISTORY</div><h2>同步记录</h2></div><span className="count-label">{syncRuns.length} 次</span></div>{syncRuns.length ? syncRuns.slice(0, 8).map(run => <div className="wechat-sync-run" key={run.id}><span className={`sync-run-dot ${run.status}`} /><strong>{run.status === 'succeeded' ? '同步完成' : run.status === 'partial' ? '部分完成' : '同步失败'}</strong><span>{run.sourcePageTitle || run.pageType || '公众号后台'}</span><small>{formatDate(run.capturedAt ?? run.createdAt)} · 新增 {run.insertedCount ?? 0} · 更新 {run.updatedCount ?? 0} · 跳过 {run.skippedCount ?? 0}</small></div>) : <div className="empty-small">暂无同步记录</div>}</section>
   </div>;

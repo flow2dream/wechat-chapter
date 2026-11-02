@@ -10,6 +10,7 @@ import {
   inferWechatPageType,
   isWechatDateLabel,
   parseWechatArticleDate,
+  resolveWechatPageStatus,
 } from './wechat-page.mjs';
 
 test('WeChat page detection ignores generic navigation text and uses page headings or table headers', () => {
@@ -46,6 +47,24 @@ test('WeChat logged-in evidence prioritizes account/dashboard markers over login
   assert.equal(isWechatAuthenticatedEvidence({ logoutVisible: true }), true);
   assert.equal(isWechatAuthenticatedEvidence({ tokenPresent: true }), false);
   assert.equal(isWechatAuthenticatedEvidence({ loginCopyVisible: true }), false);
+});
+
+test('hidden persistent WeChat sessions stay authenticated and can be collected without opening the admin view', () => {
+  assert.deepEqual(resolveWechatPageStatus({
+    viewAvailable: true,
+    visible: false,
+    url: 'https://mp.weixin.qq.com/cgi-bin/appmsg',
+    allowedUrl: true,
+    authenticated: true,
+  }), { status: 'page_loaded', loggedIn: true });
+  assert.deepEqual(resolveWechatPageStatus({
+    viewAvailable: true,
+    visible: false,
+    url: 'https://mp.weixin.qq.com/cgi-bin/appmsg',
+    allowedUrl: true,
+    loading: true,
+    authenticated: true,
+  }), { status: 'loading', loggedIn: false });
 });
 
 test('embedded WeChat DOM extractor compiles after template-string escaping', () => {
