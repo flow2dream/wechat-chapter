@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
-import { app, BrowserWindow, WebContentsView, dialog, ipcMain, safeStorage, session, utilityProcess } from 'electron';
+import { app, BrowserWindow, WebContentsView, dialog, ipcMain, safeStorage, session, shell, utilityProcess } from 'electron';
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { parseWechatSpreadsheet } from './wechat-csv.mjs';
 import { filterWechatItemsByDays, normalizeCollectionDays, uniqueWechatMetrics } from './wechat-collection.mjs';
@@ -14,6 +14,7 @@ import {
   parseWechatArticleDate,
 } from './wechat-page.mjs';
 import { parseDesktopEnv } from './desktop-env.mjs';
+import { safeWechatArticleUrl } from './wechat-link.mjs';
 
 const WECHAT_HOSTS = new Set(['mp.weixin.qq.com', 'login.weixin.qq.com', 'open.weixin.qq.com', 'weixin.qq.com']);
 const WECHAT_HOME = 'https://mp.weixin.qq.com/';
@@ -55,6 +56,13 @@ function redactWechatUrl(value) {
   }
 }
 
+function syncPageIdentity(extracted) {
+  const identities = extracted.tables.flatMap(table => table.rows
+    .map(row => row.rowId || row.links.find(link => link.href)?.href || row.title || row.cells?.slice(0, 4).join('|')))
+    .filter(Boolean);
+  return identities.join('\n') || extracted.title;
+}
+
 const WECHAT_LIST_ADVANCE_SCRIPT = `(() => {
   const visible = element => {
     const rect = element.getBoundingClientRect();
@@ -62,16 +70,36 @@ const WECHAT_LIST_ADVANCE_SCRIPT = `(() => {
     return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
   };
   const clean = value => String(value || '').replace(/\\s+/g, ' ').trim().slice(0, 120);
-  const roots = [...new Set([document.scrollingElement, ...document.querySelectorAll('*')].filter(Boolean))];
+  const dateLike = text => /(?:20[0-9]{2}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?|[0-9]{1,2}月[0-9]{1,2}日)/.test(text);
+  const statusLike = text => /已发表|已群发|已发送|已发布|草稿|发布成功/.test(text);
+  const titleLike = text => text.length >= 2 && text.length <= 200
+    && !/^(全部|文章|图文|置顶|搜索|编辑|预览|数据统计|内容管理|文章管理|账号设置|公众号内容|公众号后台|关于腾讯|规则中心|腾讯客服)$/.test(text)
+    && !/版权|copyright|all rights reserved|服务协议|侵权投诉|上传日志|首页/i.test(text);
+  const articleNodes = [...document.querySelectorAll('article,li,[role="listitem"],[class*="list-item"],[class*="item-row"],[class*="content-item"],[class*="published-item"],[class*="draft-item"],div')]
+    .filter(visible).filter(element => {
+      const lines = String(element.innerText || '').split(/\\n+/).map(line => line.replace(/[ \\t]+/g, ' ').trim()).filter(Boolean);
+      if (!lines.length || lines.length > 12) return false;
+      const links = [...element.querySelectorAll('a[href]')];
+      const hasArticleLink = links.some(link => {
+        try { const url = new URL(link.href); return url.protocol === 'https:' && url.hostname === 'mp.weixin.qq.com' && (url.pathname === '/s' || url.pathname.startsWith('/s/')); }
+        catch { return false; }
+      });
+      return lines.some(dateLike) && lines.some(statusLike) && lines.some(titleLike) || hasArticleLink;
+    });
+  const roots = [...new Set([document.scrollingElement, ...articleNodes.flatMap(article => {
+    const parents = [];
+    for (let node = article.parentElement; node && node !== document.body; node = node.parentElement) parents.push(node);
+    return parents;
+  })].filter(Boolean))];
   const scrollables = roots.filter(element => {
-    if (element !== document.scrollingElement && !visible(element)) return false;
+    if (!visible(element)) return false;
     return element.clientHeight > 100 && element.scrollHeight > element.clientHeight + 24;
   }).map(element => {
-    const text = clean(element.innerText).slice(0, 20000);
-    const signals = (text.match(/[0-9]{1,2}月[0-9]{1,2}日|20[0-9]{2}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?|已发表|已群发|草稿/g) || []).length;
+    const count = articleNodes.filter(article => element.contains(article)).length;
     const ratio = Math.min(40, element.scrollHeight / Math.max(1, element.clientHeight));
-    return { element, signals, score: signals * 100 + ratio };
-  }).filter(candidate => candidate.signals > 0).sort((left, right) => right.score - left.score);
+    const isDocumentScroller = element === document.scrollingElement || element === document.documentElement || element === document.body;
+    return { element, count, isDocumentScroller, score: count * 100 + ratio - (isDocumentScroller ? 5 : 0) };
+  }).filter(candidate => candidate.count > 0).sort((left, right) => right.score - left.score);
   const candidate = scrollables[0];
   if (candidate) {
     const element = candidate.element;
@@ -79,13 +107,18 @@ const WECHAT_LIST_ADVANCE_SCRIPT = `(() => {
     if (element.scrollTop + 12 < maxScroll) {
       const previous = element.scrollTop;
       element.scrollTop = Math.min(maxScroll, previous + Math.max(180, Math.floor(element.clientHeight * 0.75)));
-      if (element.scrollTop > previous) return { moved: true, kind: 'scroll' };
+      if (element.scrollTop > previous) return { moved: true, kind: 'scroll', before: previous, after: element.scrollTop, max: maxScroll };
+    }
+    if (candidate.isDocumentScroller && window.scrollY + 12 < document.documentElement.scrollHeight - window.innerHeight) {
+      const previous = window.scrollY;
+      window.scrollBy({ top: Math.max(180, Math.floor(window.innerHeight * 0.75)), behavior: 'instant' });
+      if (window.scrollY > previous) return { moved: true, kind: 'scroll', before: previous, after: window.scrollY, max: document.documentElement.scrollHeight - window.innerHeight };
     }
   }
   const nextPage = [...document.querySelectorAll('button,a,[role="button"]')].filter(visible).find(control => {
     const className = typeof control.className === 'string' ? control.className : control.className?.baseVal || '';
     const label = clean(control.getAttribute('aria-label') || control.getAttribute('title') || control.innerText);
-    const isNext = /下一页|next page/i.test(label) || (/next/i.test(className) && /(page|pagination|pager)/i.test(className));
+    const isNext = /下一页|下一篇|next page/i.test(label) || (/next/i.test(className) && /(page|pagination|pager)/i.test(className));
     const disabled = control.disabled || control.getAttribute('aria-disabled') === 'true' || /disabled/i.test(className);
     return isNext && !disabled;
   });
@@ -382,7 +415,9 @@ async function syncVisiblePage({ pageType: requestedPageType = '', days = null, 
       .trim()).find(line => line.length >= 2 && line.length <= 200 && !dateLike(line) && !statusLike(line)
         && !/^[0-9][0-9,.]*[ ]*万?$/.test(line) && !/^发表了[ ]*[0-9]+[ ]*次文章$/.test(line)
         && !/^(?:[0-2]?[0-9]):[0-5][0-9](?::[0-5][0-9])?$/.test(line)
-        && !/^(全部|文章|图文|置顶|搜索|编辑|预览|数据统计|内容管理|文章管理|账号设置|公众号内容|公众号后台|关于腾讯|规则中心|腾讯客服)$/.test(line)
+        && !/^(全部|文章|图文|置顶|搜索|编辑|预览|数据统计|内容管理|文章管理|账号设置|公众号内容|公众号后台|关于腾讯|规则中心|腾讯客服|首页|公众号)$/.test(line)
+        && !/(copyright|all rights reserved|版权所有|服务协议|侵权投诉|反馈官号|上传日志)/i.test(line)
+        && !/(copyright|all rights reserved|版权所有|关于腾讯|服务协议|规则中心|腾讯客服|侵权投诉|反馈官号|上传日志)/i.test(line)
         && !/(关于腾讯|服务协议|规则中心|腾讯客服|侵权投诉|反馈官号|上传日志)/.test(line)) || '';
     const semanticMetricName = value => {
       const label = String(value || '').toLowerCase();
@@ -471,8 +506,19 @@ async function syncVisiblePage({ pageType: requestedPageType = '', days = null, 
   let pageCount = 0;
   let currentPage = 1;
   let capped = false;
+  let pendingPageTransitionKey = '';
   while (pageCount < maximumAdvances) {
     extracted = await wechatView.webContents.executeJavaScript(extractorScript, true);
+    let pageKey = syncPageIdentity(extracted);
+    if (pendingPageTransitionKey && pageKey === pendingPageTransitionKey) {
+      for (let attempt = 0; attempt < 12 && pageKey === pendingPageTransitionKey; attempt += 1) {
+        await new Promise(resolveDelay => setTimeout(resolveDelay, 450));
+        extracted = await wechatView.webContents.executeJavaScript(extractorScript, true);
+        pageKey = syncPageIdentity(extracted);
+      }
+      if (pageKey === pendingPageTransitionKey) break;
+    }
+    pendingPageTransitionKey = '';
     const headers = extracted.tables.flatMap(table => table.headers ?? []);
     const inferredPageType = inferWechatPageType({ url: wechatView.webContents.getURL(), title: extracted.title, headings: extracted.headings, tableHeaders: headers });
     const pageTypeForView = requestedPageType || inferredPageType;
@@ -521,15 +567,14 @@ async function syncVisiblePage({ pageType: requestedPageType = '', days = null, 
         if (!existing || item.metrics.length > existing.metrics.length) gatheredCandidates.set(identity, item);
       }
     }
-    const pageIdentities = extracted.tables.flatMap(table => table.rows.map(row => row.rowId || row.links.find(link => link.href)?.href || row.title || row.cells?.slice(0, 4).join('|'))).filter(Boolean);
-    const pageKey = pageIdentities.join('\n') || extracted.title;
     const repeatedPage = seenIdentities.has(pageKey);
     seenIdentities.add(pageKey);
     onProgress({ phase: 'reading', page: currentPage, items: gatheredCandidates.size, days: collectionDays });
     if (gatheredCandidates.size >= extractionLimit) { capped = true; break; }
-    if (repeatedPage) break;
     const advance = await wechatView.webContents.executeJavaScript(WECHAT_LIST_ADVANCE_SCRIPT, true);
     if (!advance?.moved) break;
+    if (repeatedPage && advance.kind !== 'scroll' && advance.kind !== 'page') break;
+    if (advance.kind === 'page') pendingPageTransitionKey = pageKey;
     currentPage += 1;
     pageCount += 1;
     if (pageCount >= maximumAdvances) capped = true;
@@ -670,6 +715,13 @@ function registerIpc() {
     }
     void notifyWechatState();
     return { signedOut: true };
+  });
+  ipcMain.handle('wechat:open-article', async (event, value) => {
+    assertMainSender(event);
+    const articleUrl = safeWechatArticleUrl(value);
+    if (!articleUrl) throw new Error('文章链接无效或不是微信文章地址');
+    await shell.openExternal(articleUrl);
+    return { opened: true };
   });
   ipcMain.handle('wechat:sync-current-page', (event, options) => {
     assertMainSender(event);

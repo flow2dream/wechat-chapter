@@ -30,7 +30,8 @@ export function extractWechatArticleTitle(lines = []) {
       .replace(/^(?:已发表|已群发|已发送|已发布|草稿)\s*/, '')
       .trim();
     if (title.length < 2 || title.length > 200) continue;
-    if (isWechatDateLabel(title) || statusPattern.test(title) || genericLinePattern.test(title) || countLinePattern.test(title) || timeLinePattern.test(title)) continue;
+    if (isWechatDateLabel(title) || statusPattern.test(title) || genericLinePattern.test(title) || countLinePattern.test(title) || timeLinePattern.test(title)
+      || /(copyright|all rights reserved|版权所有|服务协议|侵权投诉|反馈官号|上传日志)/i.test(title)) continue;
     if (/^发表了\s*\d+\s*次文章$/.test(title)) continue;
     return title;
   }

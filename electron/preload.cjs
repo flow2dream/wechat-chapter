@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('wechatDesktop', Object.freeze({
   open: () => ipcRenderer.invoke('wechat:open'),
   close: () => ipcRenderer.invoke('wechat:close'),
   signOut: () => ipcRenderer.invoke('wechat:sign-out'),
+  openArticle: url => ipcRenderer.invoke('wechat:open-article', url),
   syncCurrentPage: options => ipcRenderer.invoke('wechat:sync-current-page', options),
   importCsv: options => ipcRenderer.invoke('wechat:import-csv', options),
   setBounds: rect => ipcRenderer.invoke('wechat:set-bounds', rect),

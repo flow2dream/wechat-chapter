@@ -29,6 +29,7 @@ test('published card lines keep the article title and do not guess a year from a
   assert.equal(extractWechatArticleTitle(['2026-09-23 12:30:00', '已发表', '标题正文说明']), '标题正文说明');
   assert.equal(extractWechatArticleTitle(['09月23日', '已发表', '短标题']), '短标题');
   assert.equal(extractWechatArticleTitle(['09月23日', '已发表', '内容管理']), '');
+  assert.equal(extractWechatArticleTitle(['Copyright © 2012-2026 Tencent. All Rights Reserved.', '已发表']), '');
 });
 
 test('WeChat metric names are inferred only from explicit semantic labels', () => {
@@ -62,7 +63,9 @@ test('embedded WeChat DOM extractor compiles after template-string escaping', ()
   };
   visit(ast.program);
   assert.ok(extractorScript.includes('dateToken'));
+  assert.ok(extractorScript.includes('all rights reserved'));
   assert.ok(advanceScript.includes('scrollHeight'));
+  assert.ok(advanceScript.includes('document.scrollingElement'));
   assert.doesNotThrow(() => parse(extractorScript, { sourceType: 'script' }));
   assert.doesNotThrow(() => new Function(extractorScript));
   assert.doesNotThrow(() => parse(advanceScript, { sourceType: 'script' }));

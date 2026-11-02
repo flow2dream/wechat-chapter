@@ -180,6 +180,11 @@ function App() {
     } catch (error) { setToast(error.message); }
   };
 
+  const openWechatArticle = async url => {
+    try { await window.wechatDesktop?.openArticle(url); }
+    catch (error) { setWechatError(userFacingDesktopError(error)); }
+  };
+
   const openWechatLogin = async () => {
     if (!window.wechatDesktop) return;
     setWechatError('');
@@ -194,6 +199,19 @@ function App() {
 
   const syncWechatPage = async (pageType, days) => {
     if (!window.wechatDesktop) return;
+    let currentStatus;
+    try {
+      currentStatus = await window.wechatDesktop.getStatus();
+      setWechatStatus({ ...currentStatus, supported: true, open: Boolean(currentStatus.open ?? currentStatus.visible), loggedIn: Boolean(currentStatus.loggedIn) });
+    } catch (error) {
+      setWechatError(userFacingDesktopError(error));
+      return;
+    }
+    if (!currentStatus.open || !currentStatus.loggedIn) {
+      choosePage('wechat-admin');
+      setToast(currentStatus.status === 'login_required' ? '公众号登录已失效，请重新扫码后再采集' : '已打开公众号后台，请确认登录状态后开始采集');
+      return;
+    }
     setWechatBusy(true);
     setWechatProgress({ phase: 'starting', page: 0, items: 0 });
     setWechatError('');
@@ -371,7 +389,7 @@ function App() {
         {page === 'wechat' && <WechatContentPage
           account={account} status={wechatStatus} contents={wechatContents} syncRuns={wechatSyncRuns} progress={wechatProgress}
           error={wechatError} busy={wechatBusy} onOpenAdmin={() => choosePage('wechat-admin')}
-          onSync={syncWechatPage} onImportCsv={importWechatCsv}
+          onSync={syncWechatPage} onImportCsv={importWechatCsv} onOpenArticle={openWechatArticle}
         />}
         {page === 'wechat-admin' && <WechatAdminPage
           status={wechatStatus} error={wechatError} viewportRef={wechatViewportRef}
@@ -433,7 +451,7 @@ function ArticlesPage({ articles, tab, setTab, onEdit, onNew, query, setQuery })
   return <><SectionTitle eyebrow="内容管理 / CONTENT LIBRARY" title="文章库" subtitle="管理文章版本、排版状态和发布进度。" action={<button className="button primary-button" onClick={onNew}><Plus size={15} />新建文章</button>} /><div className="article-toolbar"><div className="segmented">{tabs.map(item => <button className={tab === item ? 'selected' : ''} key={item} onClick={() => setTab(item)}>{item}</button>)}</div><label className="inline-search"><Search size={15} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索文章" /></label><button className="icon-button filter-button" aria-label="排序"><ChevronDown size={16} /></button></div><div className="article-table-wrap"><table className="article-table"><thead><tr><th>文章</th><th>状态</th><th>字数</th><th>最近更新</th><th /></tr></thead><tbody>{shown.map(article => <tr key={article.id}><td><button className="article-cell" onClick={() => onEdit(article)}><span className="article-thumb"><FileText size={17} /></span><span><strong>{article.title}</strong><small>{article.author} · {article.digest}</small></span></button></td><td><span className={`article-status ${article.status === '待审核' ? 'review' : article.status === '已发布' ? 'published' : ''}`}><i />{article.status}</span></td><td>{article.content.length.toLocaleString()} 字</td><td>{formatRelative(article.updatedAt)}</td><td><button className="icon-button" aria-label="编辑文章" onClick={() => onEdit(article)}><ChevronRight size={16} /></button></td></tr>)}</tbody></table>{shown.length === 0 && <div className="empty-state table-empty"><div className="empty-icon"><FileText size={19} /></div><strong>{articles.length ? '这个分类还没有文章' : '文章库还是空的'}</strong><span>{articles.length ? '切换分类或让 Agent 为你生成初稿。' : '从选题开始生成一篇公众号初稿。'}</span></div>}</div></>;
 }
 
-function WechatContentPage({ account, status, contents, syncRuns, progress, error, busy, onOpenAdmin, onSync, onImportCsv }) {
+function WechatContentPage({ account, status, contents, syncRuns, progress, error, busy, onOpenAdmin, onSync, onImportCsv, onOpenArticle }) {
   const [pageType, setPageType] = useState('');
   const [rangeMode, setRangeMode] = useState('all');
   const [days, setDays] = useState(90);
@@ -462,7 +480,7 @@ function WechatContentPage({ account, status, contents, syncRuns, progress, erro
           {rangeMode === 'recent' && <><input aria-label="最近天数" type="number" min="1" max="3650" step="1" value={days} onChange={event => setDays(Math.max(1, Math.min(3650, Number(event.target.value) || 1)))} disabled={busy} /><span>天</span></>}
         </div>
         <button className="button secondary-button" onClick={() => onImportCsv(pageType, selectedDays)} disabled={!status.supported || busy}><FileText size={14} />导入文件</button>
-        <button className="button primary-button" onClick={() => onSync(pageType, selectedDays)} disabled={!status.supported || !status.open || !loggedIn || busy || (rangeMode === 'recent' && (!Number.isInteger(selectedDays) || selectedDays < 1))}>{busy ? <LoaderCircle size={14} className="spin" /> : <Activity size={14} />}开始采集</button>
+        <button className="button primary-button" onClick={() => onSync(pageType, selectedDays)} disabled={!status.supported || busy || (rangeMode === 'recent' && (!Number.isInteger(selectedDays) || selectedDays < 1))}>{busy ? <LoaderCircle size={14} className="spin" /> : <Activity size={14} />}{status.loggedIn ? '开始采集' : '登录后采集'}</button>
       </div>
     } />
     {busy && <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{progress?.phase === 'reading' ? `正在读取第 ${progress.page} 屏` : progress?.phase === 'saving' ? `正在保存 ${progress.saved ?? 0} / ${progress.items ?? 0} 篇` : progress?.phase === 'complete' ? '采集完成，正在刷新内容库' : '正在启动采集'}</strong><span>已发现 {progress?.items ?? 0} 篇</span><span className="wechat-progress-scope">范围：{selectedDays ? `最近 ${selectedDays} 天` : '全部历史'}</span></div><div className="wechat-progress-track"><i /></div></section>}
@@ -471,7 +489,7 @@ function WechatContentPage({ account, status, contents, syncRuns, progress, erro
     {error && <div className="wechat-error"><CircleHelp size={15} /><span>{error}</span></div>}
     <section className="wechat-sync-summary"><div><span>已采集内容</span><strong>{items.length}</strong></div><div><span>最近采集</span><strong>{lastCapturedAt ? formatDate(lastCapturedAt) : '暂无'}</strong></div><div><span>最近同步</span><strong>{latestRun?.status === 'succeeded' ? `${latestRun.itemCount ?? 0} 篇` : latestRun?.status === 'failed' ? '失败' : latestRun ? '部分完成' : '暂无'}</strong></div><div><span>账号</span><strong>{account?.name ?? '公众号'}</strong></div></section>
     <section className="wechat-content-section"><div className="section-heading"><div><div className="eyebrow">SYNCED RECORDS</div><h2>文章与数据</h2></div><span className="count-label">{items.length} 条记录</span></div>
-      {items.length ? <div className="wechat-content-list">{items.map(item => <WechatContentRow item={item} key={item.id} />)}</div> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>还没有同步的公众号内容</strong><span>登录公众号后台，打开支持的文章或数据页面后同步。</span></div>}
+      {items.length ? <div className="wechat-content-list">{items.map(item => <WechatContentRow item={item} key={item.id} onOpenArticle={onOpenArticle} />)}</div> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>还没有同步的公众号内容</strong><span>登录公众号后台，打开支持的文章或数据页面后同步。</span></div>}
     </section>
     <section className="wechat-sync-history"><div className="section-heading"><div><div className="eyebrow">SYNC HISTORY</div><h2>同步记录</h2></div><span className="count-label">{syncRuns.length} 次</span></div>{syncRuns.length ? syncRuns.slice(0, 8).map(run => <div className="wechat-sync-run" key={run.id}><span className={`sync-run-dot ${run.status}`} /><strong>{run.status === 'succeeded' ? '同步完成' : run.status === 'partial' ? '部分完成' : '同步失败'}</strong><span>{run.sourcePageTitle || run.pageType || '公众号后台'}</span><small>{formatDate(run.capturedAt ?? run.createdAt)} · 新增 {run.insertedCount ?? 0} · 更新 {run.updatedCount ?? 0} · 跳过 {run.skippedCount ?? 0}</small></div>) : <div className="empty-small">暂无同步记录</div>}</section>
   </div>;
@@ -508,7 +526,7 @@ function WechatAdminPage({ status, error, viewportRef, onOpen, onClose, onSignOu
   </div>;
 }
 
-function WechatContentRow({ item }) {
+function WechatContentRow({ item, onOpenArticle }) {
   const [expanded, setExpanded] = useState(false);
   const [snapshots, setSnapshots] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -534,7 +552,7 @@ function WechatContentRow({ item }) {
       <div className="wechat-content-meta"><span>{item.author || '公众号'}</span><i /><span>{item.publishedAt ? formatDate(item.publishedAt) : '发布时间未知'}</span><i /><span>采集于 {formatDate(item.lastSeenAt)}</span></div>
       {item.summary && <p>{item.summary}</p>}
       {metrics.length > 0 && <div className="wechat-metrics-grid">{metrics.map((metric, index) => <div className="wechat-metric-cell" key={`${metric.name}-${metric.period ?? 'total'}-${index}`}><span>{metricLabel(metric)}</span><strong>{metricValue(metric)}</strong></div>)}</div>}
-      <div className="wechat-row-actions">{articleUrl && <a href={articleUrl} target="_blank" rel="noreferrer">查看文章<ArrowUpRightFromSquare size={12} /></a>}<button className="text-action" onClick={loadSnapshots} aria-expanded={expanded}>{expanded ? '收起历史快照' : '查看历史快照'}<ChevronDown size={13} /></button></div>
+      <div className="wechat-row-actions">{articleUrl && <a href={articleUrl} target={onOpenArticle ? undefined : '_blank'} rel={onOpenArticle ? undefined : 'noreferrer'} onClick={event => { if (!onOpenArticle) return; event.preventDefault(); onOpenArticle(articleUrl); }}>查看文章<ArrowUpRightFromSquare size={12} /></a>}<button className="text-action" onClick={loadSnapshots} aria-expanded={expanded}>{expanded ? '收起历史快照' : '查看历史快照'}<ChevronDown size={13} /></button></div>
       {expanded && <div className="wechat-snapshots">{loading ? <span>正在读取快照…</span> : snapshots.length ? snapshots.map(snapshot => {
         const snapshotMetrics = [...new Map((snapshot.metrics ?? []).map(metric => [`${metric.name}|${metric.period ?? ''}`, metric])).values()];
         return <div className="wechat-snapshot-row" key={`${snapshot.capturedAt}-${snapshot.createdAt}`}><time>{formatDate(snapshot.capturedAt)}</time><div>{snapshotMetrics.length ? snapshotMetrics.map((metric, index) => <span className="snapshot-metric" key={`${metric.name}-${metric.period ?? 'total'}-${index}`}>{metricLabel(metric)} <strong>{metricValue(metric)}</strong></span>) : <span>本次没有读取到指标</span>}</div></div>;
