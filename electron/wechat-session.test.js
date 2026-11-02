@@ -11,6 +11,7 @@ import {
   resolveWechatPageStatus,
 } from './wechat-page.mjs';
 import { wechatCollectionNavigationScript } from './wechat-navigation.mjs';
+import { safeWechatArticleUrl } from './wechat-link.mjs';
 
 const mainSource = readFileSync(new URL('./main.mjs', import.meta.url), 'utf8');
 const rendererSource = readFileSync(new URL('../src/main.jsx', import.meta.url), 'utf8');
@@ -324,6 +325,7 @@ test('hidden collection navigates from home, waits for article rows and saves th
     syncPageIdentity: mainFunction('syncPageIdentity', {}),
     redactWechatUrl: mainFunction('redactWechatUrl', {}),
     wechatCollectionNavigationScript,
+    safeWechatArticleUrl,
     WECHAT_LIST_ADVANCE_SCRIPT: mainConstant('WECHAT_LIST_ADVANCE_SCRIPT'),
     apiPort: 43210,
     bridgeToken: 'test-bridge-token',
@@ -352,7 +354,7 @@ test('hidden collection navigates from home, waits for article rows and saves th
   assert.equal(requests[0].payload.items.length, 1);
   assert.equal(requests[0].payload.items[0].title, '采集流程回归验证');
   assert.equal(requests[0].payload.items[0].url, link.href);
-  assert.equal(requests[0].payload.items[0].externalId, 'article-1');
+  assert.equal(requests[0].payload.items[0].externalId, link.href);
   assert.equal(requests[0].payload.items[0].publishedAt, parseWechatArticleDate('2026年11月01日'));
   assert.equal(result.itemCount, 1);
   assert.equal(result.insertedCount, 1);

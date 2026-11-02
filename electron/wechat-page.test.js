@@ -19,6 +19,7 @@ test('WeChat page detection ignores generic navigation text and uses page headin
   assert.equal(inferWechatPageType({ url: 'https://mp.weixin.qq.com/cgi-bin/frame', title: '公众号', headings: ['图文分析'] }), 'analytics');
   assert.equal(inferWechatPageType({ url: 'https://mp.weixin.qq.com/cgi-bin/frame', title: '公众号', tableHeaders: ['文章标题', '阅读人数'] }), 'analytics');
   assert.equal(inferWechatPageType({ url: 'https://mp.weixin.qq.com/cgi-bin/appmsg', title: '公众号' }), 'published');
+  assert.equal(inferWechatPageType({ url: 'https://mp.weixin.qq.com/cgi-bin/appmsg', title: '公众号', headings: ['发表记录'], tableHeaders: ['文章标题', '阅读人数'] }), 'published');
 });
 
 test('published card lines keep the article title and do not guess a year from a short date', () => {

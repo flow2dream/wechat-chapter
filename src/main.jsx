@@ -207,7 +207,7 @@ function App() {
       await Promise.all([refreshWechatData(), refreshWechatStatus()]);
       const scopeLabel = days ? `最近 ${days} 天` : '全部历史';
       const caveat = [result.filteredOutCount ? `范围外 ${result.filteredOutCount} 篇` : '', result.undatedCount ? `${result.undatedCount} 条日期未知` : '', result.capped ? '已达到采集保护上限' : ''].filter(Boolean).join('；');
-      setToast(`完成${scopeLabel}采集：${result.itemCount ?? 0} 篇，${result.pageCount ?? 1} 屏，新增 ${result.insertedCount ?? 0}，更新 ${result.updatedCount ?? 0}${caveat ? `；${caveat}` : ''}`);
+      setToast(`已保存${scopeLabel}采集：${result.itemCount ?? 0} 篇，${result.pageCount ?? 1} 屏，新增 ${result.insertedCount ?? 0}，更新 ${result.updatedCount ?? 0}${caveat ? `；${caveat}` : ''}`);
     } catch (error) { setWechatError(userFacingDesktopError(error)); }
     finally { setWechatBusy(false); setWechatProgress(null); }
   };
@@ -475,16 +475,17 @@ function WechatContentPage({ account, status, contents, syncRuns, progress, erro
           {rangeMode === 'recent' && <><input aria-label="最近天数" type="number" min="1" max="3650" step="1" value={days} onChange={event => setDays(Math.max(1, Math.min(3650, Number(event.target.value) || 1)))} disabled={busy} /><span>天</span></>}
         </div>
         <button className="button secondary-button" onClick={() => onImportCsv(pageType, selectedDays)} disabled={!status.supported || busy}><FileText size={14} />导入文件</button>
-        <button className="button primary-button" onClick={() => onSync(pageType, selectedDays)} disabled={!status.supported || busy || (rangeMode === 'recent' && (!Number.isInteger(selectedDays) || selectedDays < 1))}>{busy ? <LoaderCircle size={14} className="spin" /> : <Activity size={14} />}开始采集</button>
+        <button className="button primary-button" onClick={() => onSync(pageType, selectedDays)} disabled={!status.supported || busy || (rangeMode === 'recent' && (!Number.isInteger(selectedDays) || selectedDays < 1))}>{busy ? <LoaderCircle size={14} className="spin" /> : <Activity size={14} />}{items.length ? '更新数据' : '开始采集'}</button>
       </div>
     } />
     {busy && <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{progressLabel}</strong><span>已发现 {progress?.items ?? 0} 篇</span><span className="wechat-progress-scope">范围：{selectedDays ? `最近 ${selectedDays} 天` : '全部历史'}</span></div><div className="wechat-progress-track"><i /></div></section>}
     {!status.supported && <div className="wechat-desktop-notice"><Bot size={18} /><div><strong>此功能需要桌面应用</strong><span>网页登录与文件导入只在 Electron 桌面端开放；浏览器版本不会请求或保存登录凭据。</span></div></div>}
     {rangeMode === 'recent' && <div className="wechat-range-note">按文章发布时间筛选；后台只显示月日或未显示日期的条目会标记为未知日期并保留。</div>}
+    <div className="wechat-range-note">每次采集自动写入本机数据库：新文章新增，已有文章更新；阅读、点赞等指标保留历史快照，重启后仍可查看。</div>
     {error && <div className="wechat-error"><CircleHelp size={15} /><span>{error}</span></div>}
     <section className="wechat-sync-summary"><div><span>已采集内容</span><strong>{items.length}</strong></div><div><span>最近采集</span><strong>{lastCapturedAt ? formatDate(lastCapturedAt) : '暂无'}</strong></div><div><span>最近同步</span><strong>{latestRun?.status === 'succeeded' ? `${latestRun.itemCount ?? 0} 篇` : latestRun?.status === 'failed' ? '失败' : latestRun ? '部分完成' : '暂无'}</strong></div><div><span>账号</span><strong>{account?.name ?? '公众号'}</strong></div></section>
     <section className="wechat-content-section"><div className="section-heading"><div><div className="eyebrow">SYNCED RECORDS</div><h2>文章与数据</h2></div><span className="count-label">{items.length} 条记录</span></div>
-      {items.length ? <div className="wechat-content-list">{items.map(item => <WechatContentRow item={item} key={item.id} onOpenArticle={onOpenArticle} />)}</div> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>还没有同步的公众号内容</strong><span>首次扫码登录后，点击“开始采集”即可读取公众号文章。</span></div>}
+      {items.length ? <div className="wechat-content-list">{items.map(item => <WechatContentRow item={item} key={item.id} onOpenArticle={onOpenArticle} />)}</div> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>还没有同步的公众号内容</strong><span>登录后将自动进入发表记录，点击“开始采集”即可保存公众号文章。</span></div>}
     </section>
     <section className="wechat-sync-history"><div className="section-heading"><div><div className="eyebrow">SYNC HISTORY</div><h2>同步记录</h2></div><span className="count-label">{syncRuns.length} 次</span></div>{syncRuns.length ? syncRuns.slice(0, 8).map(run => <div className="wechat-sync-run" key={run.id}><span className={`sync-run-dot ${run.status}`} /><strong>{run.status === 'succeeded' ? '同步完成' : run.status === 'partial' ? '部分完成' : '同步失败'}</strong><span>{run.sourcePageTitle || run.pageType || '公众号后台'}</span><small>{formatDate(run.capturedAt ?? run.createdAt)} · 新增 {run.insertedCount ?? 0} · 更新 {run.updatedCount ?? 0} · 跳过 {run.skippedCount ?? 0}</small></div>) : <div className="empty-small">暂无同步记录</div>}</section>
   </div>;
@@ -494,14 +495,18 @@ function WechatAdminPage({ status, error, viewportRef, onOpen, onClose, onSignOu
   const loggedIn = Boolean(status.loggedIn ?? status.authenticated);
   const loading = status.status === 'loading' || status.status === 'opening';
   const failed = status.status === 'load_failed';
-  const statusLabel = loggedIn ? '已登录' : loading ? '正在加载' : failed ? '加载失败' : status.open ? '等待扫码' : '未打开';
-  const details = status.error || (loading
+  const navigating = status.navigationStatus === 'navigating';
+  const navigationFailed = status.navigationStatus === 'failed';
+  const statusLabel = navigating ? '正在打开发表记录' : loggedIn ? '已登录' : loading ? '正在加载' : failed ? '加载失败' : status.open ? '等待扫码' : '未打开';
+  const details = status.navigationError || status.error || (navigating
+    ? '已确认登录，正在自动进入发表记录。'
+    : loading
     ? '登录页面正在加载；二维码出现后扫码即可。'
     : status.title || status.url || '首次使用请扫码登录，之后会自动复用此设备的会话。');
   return <div className="wechat-admin-page">
     <SectionTitle eyebrow="微信工作区 / OFFICIAL ACCOUNT" title="公众号后台" subtitle="在独立工作区登录并操作官方公众号后台。" action={
       <div className="wechat-admin-actions">
-        {failed && <button className="button secondary-button" onClick={onOpen}><Activity size={14} />重新加载</button>}
+        {(failed || navigationFailed) && <button className="button secondary-button" onClick={onOpen}><Activity size={14} />{navigationFailed ? '重试打开发表记录' : '重新加载'}</button>}
         {!loggedIn && !failed && !loading && <button className="button primary-button" onClick={onOpen}><ArrowUpRight size={14} />打开登录页</button>}
         {status.open && <button className="button secondary-button" onClick={onClose}><X size={14} />隐藏后台</button>}
         {loggedIn && <button className="button secondary-button" onClick={onSignOut}><LogOut size={14} />退出登录</button>}
@@ -513,7 +518,7 @@ function WechatAdminPage({ status, error, viewportRef, onOpen, onClose, onSignOu
       <div><strong>{statusLabel}</strong><span>{details}</span></div>
       {status.title && <small>{status.title}</small>}
     </section>
-    {loading && <div className="wechat-load-progress" role="status" aria-label="正在加载公众号后台"><i /></div>}
+    {(loading || navigating) && <div className="wechat-load-progress" role="status" aria-label={navigating ? '正在打开发表记录' : '正在加载公众号后台'}><i /></div>}
     <div className="wechat-admin-viewport" ref={viewportRef}>
       {!status.open && <div className="wechat-admin-empty"><Globe2 size={26} /><strong>公众号后台</strong><span>进入后自动恢复已保存的登录会话。</span></div>}
     </div>

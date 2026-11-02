@@ -6,6 +6,8 @@ const MAX_TEXT = 2000;
 const MAX_URL = 4096;
 const PAGE_TYPES = new Set(['published', 'drafts', 'analytics']);
 const blockedKey = /cookie|token|secret|password|authorization|html|markup|raw|dom|session/i;
+const sensitiveQueryKey = /^(?:token|access_token|pass_ticket|ticket|wxtoken|session|sessionid|key|exportkey)$/i;
+const trackingQueryKey = /^(?:scene|subscene|from|isappinstalled|chksm|clicktime|enterid|ascene|devicetype|version|nettype|lang|wx_header|fontgear|exportkey|sharer_shareinfo|sharer_shareinfo_first)$/i;
 
 function boundedString(value, name, maxLength, { required = false } = {}) {
   if (value === undefined || value === null) {
@@ -34,8 +36,41 @@ function safeHttpUrl(value, name, { required = false } = {}) {
   if (!normalized) return '';
   let url;
   try { url = new URL(normalized); } catch { throw new Error(`${name} must be a valid URL`); }
-  if (url.protocol !== 'https:' || url.hostname !== 'mp.weixin.qq.com') throw new Error(`${name} must be an HTTPS WeChat article URL`);
+  if (url.protocol !== 'https:' || url.hostname !== 'mp.weixin.qq.com' || url.username || url.password) throw new Error(`${name} must be an HTTPS WeChat article URL`);
+  for (const key of [...url.searchParams.keys()]) if (sensitiveQueryKey.test(key)) url.searchParams.delete(key);
+  url.hash = '';
   return url.toString();
+}
+
+// Public article identity is independent of the DOM row ID and share tracking fields.
+export function wechatArticleIdentity(value) {
+  let url;
+  try { url = new URL(String(value ?? '')); } catch { return ''; }
+  if (url.protocol !== 'https:' || url.hostname !== 'mp.weixin.qq.com' || url.username || url.password) return '';
+  url.hash = '';
+  for (const key of [...url.searchParams.keys()]) {
+    if (sensitiveQueryKey.test(key) || trackingQueryKey.test(key)) url.searchParams.delete(key);
+  }
+  if (url.pathname.startsWith('/s/')) return `${url.origin}${url.pathname.replace(/\/$/, '')}`;
+  if (url.pathname === '/s' && url.searchParams.get('__biz') && url.searchParams.get('mid')) {
+    const identity = new URLSearchParams({ __biz: url.searchParams.get('__biz'), mid: url.searchParams.get('mid'), idx: url.searchParams.get('idx') || '1' });
+    return `${url.origin}/s?${identity}`;
+  }
+  url.searchParams.sort();
+  return url.toString();
+}
+
+export function wechatContentIdentityKeys(accountId, item, pageType = '') {
+  const hash = identity => createHash('sha256').update(`${accountId}\n${identity}`).digest('hex');
+  const urlIdentity = wechatArticleIdentity(item.url);
+  const externalId = String(item.externalId || '').trim();
+  const keys = [];
+  if (urlIdentity) keys.push(hash(`url:${urlIdentity}`));
+  if (externalId) keys.push(hash(`external:${externalId}`));
+  if (!keys.length) keys.push(hash(`text:${pageType}\n${String(item.title || '').trim()}\n${item.publishedAt || ''}`));
+  // Match records written before canonical URL identities were introduced.
+  if (externalId || item.url) keys.push(hash(externalId || item.url));
+  return [...new Set(keys)];
 }
 
 function assertNoSensitiveRawData(value, path = 'payload') {
@@ -96,7 +131,7 @@ export function validateWechatSyncPayload(input) {
       publishedAt,
       metrics,
     };
-    normalized.identityKey = createHash('sha256').update(`${accountId}\n${normalized.externalId || normalized.url}`).digest('hex');
+    normalized.identityKey = wechatContentIdentityKeys(accountId, normalized, pageType)[0];
     return normalized;
   });
 

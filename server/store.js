@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { wechatArticleIdentity, wechatContentIdentityKeys } from './wechat-sync.js';
 
 const dbPath = resolve(process.env.DATA_DIR ?? 'data', 'publisher.sqlite');
 mkdirSync(dirname(dbPath), { recursive: true });
@@ -52,6 +53,34 @@ if (!db.prepare('SELECT 1 FROM settings WHERE key = ?').get(staticTopicMigration
 
 function rows(table, order = 'created_at DESC') {
   return db.prepare(`SELECT data FROM ${table} ORDER BY ${order}`).all().map(row => JSON.parse(row.data));
+}
+
+function mergeWechatMetrics(previous = [], incoming = [], previousCapturedAt = '', capturedAt = '') {
+  const metrics = new Map();
+  for (const [items, fallback] of [[previous, previousCapturedAt], [incoming, capturedAt]]) {
+    for (const metric of items) {
+      const key = `${metric.name}\n${metric.period ?? ''}`;
+      const existing = metrics.get(key);
+      const measuredAt = metric.measuredAt || fallback;
+      if (!existing || Date.parse(measuredAt) >= Date.parse(existing.measuredAt || previousCapturedAt)) {
+        metrics.set(key, { ...metric, measuredAt });
+      }
+    }
+  }
+  return [...metrics.values()];
+}
+
+function mergeWechatContent(previous, incoming) {
+  const next = { ...previous };
+  const isNewer = !previous.capturedAt || incoming.capturedAt >= previous.capturedAt;
+  for (const [key, value] of Object.entries(incoming)) {
+    if (key === 'metrics' || key === 'capturedAt') continue;
+    if (value !== '' && value !== null && value !== undefined && (isNewer || next[key] === '' || next[key] === null || next[key] === undefined)) next[key] = value;
+  }
+  next.metrics = mergeWechatMetrics(previous.metrics, incoming.metrics, previous.capturedAt, incoming.capturedAt);
+  next.capturedAt = isNewer ? incoming.capturedAt : previous.capturedAt;
+  if (previous.pageType === 'published' && incoming.pageType === 'analytics') next.pageType = 'published';
+  return next;
 }
 
 export const store = {
@@ -148,10 +177,46 @@ export const store = {
     };
     db.exec('BEGIN IMMEDIATE');
     try {
+      const recordsByAlias = new Map();
+      const removeFromIndex = record => {
+        for (const key of record.aliases) recordsByAlias.get(key)?.delete(record);
+      };
+      const indexRecord = (record, observedAliases = []) => {
+        record.aliases = new Set([record.identity_key, ...observedAliases, ...wechatContentIdentityKeys(normalizedPayload.accountId, record.data, record.data.pageType)]);
+        for (const key of record.aliases) {
+          if (!recordsByAlias.has(key)) recordsByAlias.set(key, new Set());
+          recordsByAlias.get(key).add(record);
+        }
+      };
+      // Canonical aliases also recognize records written by older desktop versions.
+      for (const record of db.prepare('SELECT id, identity_key, data, first_seen_at, last_seen_at FROM wechat_contents WHERE account_id = ?').all(normalizedPayload.accountId)) {
+        record.data = JSON.parse(record.data);
+        indexRecord(record);
+      }
+      const itemsByIdentity = new Map();
+      const aliasesByIdentity = new Map();
       for (const item of normalizedPayload.items) {
-        const existing = db.prepare('SELECT id FROM wechat_contents WHERE identity_key = ?').get(item.identityKey);
-        const id = existing?.id ?? randomUUID();
-        const data = {
+        const aliases = aliasesByIdentity.get(item.identityKey) || new Set();
+        for (const key of wechatContentIdentityKeys(normalizedPayload.accountId, item, normalizedPayload.pageType)) aliases.add(key);
+        aliasesByIdentity.set(item.identityKey, aliases);
+        const previous = itemsByIdentity.get(item.identityKey);
+        itemsByIdentity.set(item.identityKey, previous ? { ...mergeWechatContent(previous, item), identityKey: item.identityKey } : item);
+        if (previous) run.skippedCount += 1;
+      }
+      run.itemCount = itemsByIdentity.size;
+      const savedContentIds = new Set();
+      for (const item of itemsByIdentity.values()) {
+        const urlIdentity = wechatArticleIdentity(item.url);
+        const matches = new Set(wechatContentIdentityKeys(normalizedPayload.accountId, item, normalizedPayload.pageType)
+          .flatMap(key => [...(recordsByAlias.get(key) || [])])
+          .filter(record => !urlIdentity || !wechatArticleIdentity(record.data.url) || wechatArticleIdentity(record.data.url) === urlIdentity));
+        let candidates = [...matches].sort((left, right) => left.first_seen_at.localeCompare(right.first_seen_at));
+        if (!urlIdentity && new Set(candidates.map(record => wechatArticleIdentity(record.data.url)).filter(Boolean)).size > 1) {
+          // A reused DOM row ID without an article URL cannot identify one of several articles.
+          candidates = candidates.filter(record => !wechatArticleIdentity(record.data.url));
+        }
+        let existing = candidates.find(record => record.identity_key === item.identityKey) || candidates[0];
+        const incomingData = {
           accountId: normalizedPayload.accountId,
           externalId: item.externalId || null,
           title: item.title,
@@ -165,20 +230,46 @@ export const store = {
           sourcePageTitle: normalizedPayload.sourcePageTitle,
           capturedAt: normalizedPayload.capturedAt,
         };
+        let data = mergeWechatContent(existing?.data || {}, incomingData);
+        let identityKey = wechatContentIdentityKeys(normalizedPayload.accountId, data, data.pageType)[0];
+        // A partial observation may recover its URL from a legacy duplicate. Update
+        // the canonical key's existing owner instead of moving the duplicate onto it.
+        const canonicalOwner = [...(recordsByAlias.get(identityKey) || [])].find(record => record.identity_key === identityKey);
+        if (canonicalOwner && canonicalOwner !== existing) {
+          existing = canonicalOwner;
+          data = mergeWechatContent(existing.data, incomingData);
+          identityKey = wechatContentIdentityKeys(normalizedPayload.accountId, data, data.pageType)[0];
+        }
+        // Reuse one unambiguous identity without deleting pre-existing records or history.
+        if (existing) removeFromIndex(existing);
+        const id = existing?.id ?? randomUUID();
+        const firstSeenAt = existing ? [existing.first_seen_at, normalizedPayload.capturedAt].sort()[0] : normalizedPayload.capturedAt;
+        const lastSeenAt = existing ? [existing.last_seen_at, createdAt].sort().at(-1) : createdAt;
         db.prepare(`
           INSERT INTO wechat_contents (id, identity_key, account_id, page_type, source_url, data, first_seen_at, last_seen_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(identity_key) DO UPDATE SET
+          ON CONFLICT(id) DO UPDATE SET
+            identity_key = excluded.identity_key,
             account_id = excluded.account_id,
             page_type = excluded.page_type,
             source_url = excluded.source_url,
             data = excluded.data,
+            first_seen_at = excluded.first_seen_at,
             last_seen_at = excluded.last_seen_at
-        `).run(id, item.identityKey, normalizedPayload.accountId, normalizedPayload.pageType, normalizedPayload.sourceUrl, JSON.stringify(data), existing ? createdAt : normalizedPayload.capturedAt, createdAt);
-        db.prepare('INSERT INTO wechat_content_snapshots (id, content_id, run_id, data, captured_at, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-          .run(randomUUID(), id, runId, JSON.stringify({ metrics: item.metrics, title: item.title, summary: item.summary, publishedAt: item.publishedAt }), normalizedPayload.capturedAt, createdAt);
-        if (existing) run.updatedCount += 1;
+        `).run(id, identityKey, normalizedPayload.accountId, data.pageType, data.sourceUrl, JSON.stringify(data), firstSeenAt, lastSeenAt);
+        indexRecord({ id, identity_key: identityKey, data, first_seen_at: firstSeenAt, last_seen_at: lastSeenAt }, [...(existing?.aliases || []), ...(aliasesByIdentity.get(item.identityKey) || [])]);
+        const snapshot = { metrics: item.metrics, title: item.title, summary: item.summary, publishedAt: item.publishedAt, capturedAt: normalizedPayload.capturedAt };
+        const previousSnapshot = db.prepare('SELECT data, captured_at FROM wechat_content_snapshots WHERE content_id = ? AND run_id = ?').get(id, runId);
+        const { capturedAt: snapshotCapturedAt, ...snapshotData } = previousSnapshot
+          ? mergeWechatContent({ ...JSON.parse(previousSnapshot.data), capturedAt: previousSnapshot.captured_at }, snapshot)
+          : snapshot;
+        db.prepare(`INSERT INTO wechat_content_snapshots (id, content_id, run_id, data, captured_at, created_at) VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(content_id, run_id) DO UPDATE SET data = excluded.data, captured_at = excluded.captured_at`)
+          .run(randomUUID(), id, runId, JSON.stringify(snapshotData), snapshotCapturedAt, createdAt);
+        if (savedContentIds.has(id)) { run.skippedCount += 1; run.itemCount -= 1; }
+        else if (existing) run.updatedCount += 1;
         else run.insertedCount += 1;
+        savedContentIds.add(id);
       }
       db.prepare('INSERT INTO wechat_sync_runs (id, data, created_at) VALUES (?, ?, ?)').run(runId, JSON.stringify(run), createdAt);
       db.exec('COMMIT');
