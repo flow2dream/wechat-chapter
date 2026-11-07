@@ -187,7 +187,7 @@ export function createTopicPlugins({hotSource=null,fetchImpl=fetch,store=null,re
 async function generateFromReading(input,context,hotspots,requireReading) {
   let articles=[],warnings=[],articleCount=0;
   await context.step('reading',async()=>{
-    const all=analyzeReading(context.readSnapshots(),input.range);articleCount=all.length;articles=all.slice(0,40);
+    const all=analyzeReading(context.readSnapshots(),input.range);articleCount=all.length;articles=all.slice(0,20);
     if(!all.length)warnings.push(requireReading?'所选范围没有阅读数据，请先采集或调整日期。':'所选范围没有阅读数据，本次仅结合热点与账号定位。');
     if(all.some(item=>item.mode==='区间最新累计值'))warnings.push('累计值仅作背景参考，不能作为区间新增或跨文章效果排名。');
     context.setEvidence({hotspots,articles,articleCount,warnings});
@@ -203,7 +203,7 @@ async function generateFromReading(input,context,hotspots,requireReading) {
 async function generateFromFeeds(input,context,hotspots,feedWarnings) {
   let articles=[],warnings=[...feedWarnings],articleCount=0;
   await context.step('reading',async()=>{
-    const all=analyzeReading(context.readSnapshots(),input.range);articleCount=all.length;articles=all.slice(0,40);
+    const all=analyzeReading(context.readSnapshots(),input.range);articleCount=all.length;articles=all.slice(0,20);
     if(!all.length)warnings.push('所选范围没有阅读数据，本次选题依据 RSS 订阅条目与账号定位。');
     if(all.some(item=>item.mode==='区间最新累计值'))warnings.push('累计值仅作背景参考，不能作为区间新增或跨文章效果排名。');
     // RSS 条目同时作为可引用的文章证据：新装工作区还没有公众号阅读数据时，

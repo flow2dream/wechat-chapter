@@ -44,3 +44,23 @@ test('generation, planning and polishing use streamed completions',async()=>{
  globalThis.fetch=async(_url,init)=>{const body=JSON.parse(init.body);assert.equal(body.stream,true);calls++;const plan=body.messages[0].content.includes('outline 字符串数组');const output=JSON.stringify(plan?{outline:['方法'],imageBriefs:[]}:{title:'标题',digest:'摘要',content:'正文 12 个案例。'});return response(event(output.slice(0,10))+event(output.slice(10),'stop')+'data: [DONE]\n\n');};
  try{const gateway=new ModelGateway({baseUrl:'https://example.test',apiKey:'test',model:'fixture'});const article=await gateway.generateArticle({title:'主题'});assert.equal(article.content,'正文 12 个案例。');assert.deepEqual((await gateway.planArticle({},'',{})).outline,['方法']);assert.equal((await gateway.refineArticle(article,'humanize')).content,article.content);assert.equal(calls,3);}finally{globalThis.fetch=original;}
 });
+
+// ---- 选题数组提取容错（模型结构漂移） ----
+import { extractTopicArray } from './model-gateway.js';
+
+test('选题数组提取兼容约定结构与常见别名', () => {
+  const item = { title: 'T', category: 'C', summary: 'S', angle: 'A' };
+  assert.equal(extractTopicArray(JSON.stringify({ topics: [item] })).length, 1);
+  assert.equal(extractTopicArray(JSON.stringify({ items: [item] })).length, 1);
+  assert.equal(extractTopicArray(JSON.stringify({ data: { topics: [item] } })).length, 1);
+  // 顶层直接返回数组
+  assert.equal(extractTopicArray(JSON.stringify([item, item])).length, 2);
+  // 带 markdown 代码块包裹
+  assert.equal(extractTopicArray('```json\n{"topics":[{"title":"T"}]}\n```').length, 1);
+});
+
+test('提取失败时报错并带出实际字段，便于区分模型漂移与提示词失效', () => {
+  assert.throws(() => extractTopicArray(JSON.stringify({ foo: 1, bar: 2 })), /缺少 topics 数组.*foo,bar/);
+  assert.throws(() => extractTopicArray(JSON.stringify({})), /缺少 topics 数组/);
+  assert.throws(() => extractTopicArray('not json at all'), /没有返回有效选题 JSON/);
+});

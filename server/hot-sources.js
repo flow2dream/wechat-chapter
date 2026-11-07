@@ -147,7 +147,9 @@ const fetchers = {
 export async function fetchMultiPlatformHotspots(platformIds = defaultHotPlatformIds, {
   fetchImpl = fetch,
   timeoutMs = defaultTimeoutMs,
-  limitPerPlatform = 20,
+  // 单平台 10 条：多平台聚合后总量可控。实测送入模型的热点 JSON 超过约 10KB
+  // 会让上游网关 504（40 条 ≈ 10KB 已触发），10 条/平台 × 2 平台 ≈ 5KB 稳定。
+  limitPerPlatform = 10,
 } = {}) {
   const requested = Array.isArray(platformIds) && platformIds.length ? platformIds : defaultHotPlatformIds;
   const unknown = requested.filter(id => !fetchers[id]);
