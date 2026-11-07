@@ -493,11 +493,110 @@ function TopicsPage({ topics, filter, setFilter, onRun, onDiscover, busy, onRefr
   const [pending, setPending] = useState('');
   const [pendingDelete, setPendingDelete] = useState(null);
   const [deleting, setDeleting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [selectionAnchor, setSelectionAnchor] = useState(-1);
+  const [batchAction, setBatchAction] = useState('');
+  const [batchReport, setBatchReport] = useState(null);
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
+  const [batchCompose, setBatchCompose] = useState(null);
   const filters = ['全部', 'AI推荐', '推荐', '待评估', '已收藏', '忽略'];
   const categories = [...new Set(topics.map(topic => topic.category).filter(Boolean))];
   const activeCategory = categories.includes(category) ? category : '全部分类';
   const visible = topics.filter(topic => filter === '全部' ? topic.status !== '忽略' : topic.status === filter);
   const searched = visible.filter(topic => (activeCategory === '全部分类' || topic.category === activeCategory) && `${topic.title} ${topic.summary || ''} ${topic.angle || ''} ${topic.category || ''} ${(topic.tags || []).join(' ')}`.toLowerCase().includes(localQuery.toLowerCase())).sort((a, b) => sort === 'score' ? (b.score ?? -1) - (a.score ?? -1) : a.title.localeCompare(b.title, 'zh-CN'));
+  const selectedTopics = topics.filter(topic => selectedIds.has(topic.id));
+  const selectedCount = selectedIds.size;
+  const visibleSelectedCount = searched.reduce((total, topic) => total + (selectedIds.has(topic.id) ? 1 : 0), 0);
+  const hiddenSelectedCount = selectedCount - visibleSelectedCount;
+  // 「恢复」只在已忽略的选题可见（当前筛选为已忽略，或所选里含已忽略项）时可用。
+  const restoreEnabled = filter === '忽略' || selectedTopics.some(topic => topic.status === '忽略');
+  const batchBusy = Boolean(batchAction) || Boolean(busy);
+  const batchDoneLabel = { collect: '已收藏', ignore: '已忽略', restore: '已恢复', delete: '已删除' };
+  const clearSelection = () => { setSelectedIds(new Set()); setSelectionAnchor(-1); };
+  const toggleSelection = (topicId, index, event) => {
+    const next = new Set(selectedIds);
+    const ranged = Boolean(event?.shiftKey) && selectionAnchor >= 0 && selectionAnchor < searched.length && index >= 0 && index < searched.length;
+    if (ranged) {
+      const shouldSelect = !selectedIds.has(topicId);
+      const [start, end] = selectionAnchor <= index ? [selectionAnchor, index] : [index, selectionAnchor];
+      for (let cursor = start; cursor <= end; cursor += 1) {
+        const topic = searched[cursor];
+        if (!topic) continue;
+        if (shouldSelect) next.add(topic.id); else next.delete(topic.id);
+      }
+    } else if (next.has(topicId)) next.delete(topicId);
+    else next.add(topicId);
+    setSelectedIds(next);
+    setSelectionAnchor(index);
+  };
+  const selectAllVisible = () => {
+    const next = new Set(selectedIds);
+    searched.forEach(topic => next.add(topic.id));
+    setSelectedIds(next);
+    setSelectionAnchor(searched.length - 1);
+  };
+  const escapeShouldSkip = target => target instanceof Element
+    && Boolean(target.closest('.topics-page, textarea, select, [contenteditable="true"], input:not([type="checkbox"]):not([type="radio"])'));
+  const handlePageKeyDown = event => {
+    if (event.key !== 'Escape') return;
+    // 输入框、弹窗与创作工作室里的 Esc 保持各自原有的语义。
+    if (event.target instanceof Element && event.target.closest('textarea, select, [contenteditable="true"], input:not([type="checkbox"]):not([type="radio"])')) return;
+    if (batchCompose || batchDeleteOpen || pendingDelete) return;
+    if (!selectedIds.size && !batchReport) return;
+    event.stopPropagation();
+    clearSelection();
+  };
+  // 焦点落在页面空白处时（事件不经过页面容器）仍可用 Esc 清除选择。
+  useEffect(() => {
+    if (!selectedCount) return undefined;
+    const onKeyDown = event => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if (escapeShouldSkip(event.target)) return;
+      if (document.querySelector('.modal-scrim, .confirm-scrim, .drawer-scrim')) return;
+      setSelectedIds(new Set());
+      setSelectionAnchor(-1);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [selectedCount]);
+  const normalizedFailures = failed => (Array.isArray(failed) ? failed : []).map(item => ({ id: String(item?.id ?? item?.topicId ?? '—'), reason: String(item?.reason ?? '未知原因') }));
+  const runBatch = async action => {
+    if (batchBusy || !selectedIds.size) return;
+    const ids = [...selectedIds];
+    setBatchAction(action);
+    setBatchReport(null);
+    try {
+      const result = await api('/topics/batch', { method: 'POST', body: { action, ids } });
+      const updated = Array.isArray(result?.updated) ? result.updated : [];
+      const failed = normalizedFailures(result?.failed);
+      setBatchReport({ kind: 'batch', action, succeeded: updated.length, failed, total: ids.length });
+      notify(failed.length ? `成功 ${updated.length} 个，失败 ${failed.length} 个` : `${batchDoneLabel[action]} ${updated.length} 个${action === 'collect' ? '选题' : ''}`, failed.length ? 'error' : 'success');
+      clearSelection();
+      await onRefresh();
+    } catch (error) { notify(error.message, 'error'); }
+    finally { setBatchAction(''); }
+  };
+  const confirmBatchDelete = async () => {
+    await runBatch('delete');
+    setBatchDeleteOpen(false);
+  };
+  const confirmBatchGenerate = async articleOptions => {
+    if (!batchCompose || batchAction) return;
+    const ids = [...batchCompose.ids];
+    setBatchAction('generate');
+    setBatchReport(null);
+    try {
+      const result = await api('/topics/batch/generate', { method: 'POST', body: { ids, articleOptions } });
+      const created = Array.isArray(result?.created) ? result.created : [];
+      const failed = normalizedFailures(result?.failed);
+      setBatchReport({ kind: 'generate', action: 'generate', succeeded: created.length, failed, total: ids.length });
+      notify(failed.length ? `成功 ${created.length} 个，失败 ${failed.length} 个` : `已创建 ${created.length} 个写作任务`, failed.length ? 'error' : 'success');
+      setBatchCompose(null);
+      clearSelection();
+      await onRefresh();
+    } catch (error) { notify(error.message, 'error'); }
+    finally { setBatchAction(''); }
+  };
   const updateTopic = async (id, action) => {
     if (pending) return;
     setPending(id);
@@ -513,26 +612,52 @@ function TopicsPage({ topics, filter, setFilter, onRun, onDiscover, busy, onRefr
     setPendingDelete(null);
     if (ok) notify('选题已删除');
   };
-  return <div className="topics-page">
+  return <div className="topics-page" onKeyDown={handlePageKeyDown}>
     <SectionTitle title="选题中心" subtitle="从真实热点与读者反馈出发，找到下一篇值得写的内容。" />
     <TopicResearch onDiscover={onDiscover} onComplete={onRefresh} busy={busy} onManagePlugins={()=>onNavigate('plugins')} />
     <div className="topic-collection-intro"><span><span className="topic-intro-dot" />你的灵感库</span><span>{topics.filter(topic=>topic.status!=='忽略').length} 个选题<span className="intro-divider">/</span>{topics.filter(topic=>topic.status==='已收藏').length} 个已收藏</span></div>
     <section className="topic-browser" aria-label="选题筛选">
       <div className="topic-toolbar"><div className="segmented">{filters.filter(item=>['全部','已收藏','忽略'].includes(item)||topics.some(topic=>topic.status===item)).map(item => <button key={item} aria-pressed={filter===item} className={filter === item ? 'selected' : ''} onClick={() => setFilter(item)}>{item === '忽略' ? '已忽略' : item}<span>{topics.filter(topic => item === '全部' ? topic.status !== '忽略' : topic.status === item).length}</span></button>)}</div><label className="inline-search"><Search size={15} /><input aria-label="搜索选题" value={localQuery} onChange={event => setLocalQuery(event.target.value)} placeholder="搜索标题、关键词或写作角度" /></label><select className="sort-select" aria-label="选题排序" value={sort} onChange={event => setSort(event.target.value)}><option value="score">匹配度优先</option><option value="title">按标题排序</option></select></div>
       {categories.length > 0 && <div className="topic-category-filters" aria-label="选题分类">{['全部分类',...categories].map(item=><button key={item} aria-pressed={activeCategory===item} onClick={()=>setCategory(item)}>{item}</button>)}</div>}
+      <div className="topic-selection-toolbar">
+        <button className="button secondary-button" aria-label="全选当前结果" disabled={!searched.length || batchBusy} onClick={selectAllVisible}>全选当前结果</button>
+        <button className="button secondary-button" aria-label="清除选择" disabled={!selectedCount || batchBusy} onClick={clearSelection}>清除选择</button>
+        <span className="topic-selection-count" aria-live="polite">已选 {selectedCount} / 共 {searched.length}</span>
+      </div>
     </section>
     <div className="topic-results-caption"><span>{filter==='已收藏' ? '留给下一次创作的灵感' : filter==='忽略' ? '暂时放下的选题' : '从一个好角度开始'}</span><small>{searched.length} 个结果</small></div>
-    <div className="topic-card-grid">{searched.map(topic=><TopicCard key={topic.id} topic={topic} busy={busy || Boolean(pending)} pending={pending===topic.id} onRun={onRun} onCollect={()=>updateTopic(topic.id,'collect')} onIgnore={()=>updateTopic(topic.id,'ignore')} onDelete={()=>setPendingDelete(topic)} />)}</div>
+    <div className="topic-card-grid">{searched.map((topic, index) => <TopicCard key={topic.id} topic={topic} busy={busy || Boolean(pending) || Boolean(batchAction)} pending={pending===topic.id} selected={selectedIds.has(topic.id)} onToggleSelect={event=>toggleSelection(topic.id,index,event)} onRun={onRun} onCollect={()=>updateTopic(topic.id,'collect')} onIgnore={()=>updateTopic(topic.id,'ignore')} onDelete={()=>setPendingDelete(topic)} />)}</div>
+    {(selectedCount > 0 || batchReport) && <div className="topic-batch-dock">
+    {selectedCount > 0 && <div className="topic-batch-bar" role="toolbar" aria-label="批量操作" aria-busy={Boolean(batchAction)}>
+      <div className="topic-batch-bar-summary"><strong>已选 {selectedCount} 个</strong><small>{hiddenSelectedCount > 0 ? `其中 ${hiddenSelectedCount} 个在当前筛选外` : selectedCount > 10 ? '批量生成最多 10 个' : '可批量收藏、忽略、恢复、生成文章或删除'}</small></div>
+      <div className="topic-batch-actions">
+        <button className="button secondary-button" aria-label="批量收藏选中的选题" aria-busy={batchAction==='collect'} disabled={batchBusy} onClick={()=>runBatch('collect')}>{batchAction==='collect' ? <LoaderCircle size={14} className="spin" /> : <CheckCheck size={14} />}收藏</button>
+        <button className="button secondary-button" aria-label="批量忽略选中的选题" aria-busy={batchAction==='ignore'} disabled={batchBusy} onClick={()=>runBatch('ignore')}>{batchAction==='ignore' ? <LoaderCircle size={14} className="spin" /> : <X size={14} />}忽略</button>
+        <button className="button secondary-button" aria-label="批量恢复选中的选题" aria-busy={batchAction==='restore'} disabled={batchBusy || !restoreEnabled} title={restoreEnabled ? undefined : '当前没有可恢复的已忽略选题'} onClick={()=>runBatch('restore')}>{batchAction==='restore' ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}恢复</button>
+        <button className="button primary-button" aria-label={`批量为选中的 ${selectedCount} 个选题生成文章`} aria-busy={batchAction==='generate'} disabled={batchBusy || selectedCount > 10} title={selectedCount > 10 ? '批量生成最多 10 个选题' : undefined} onClick={()=>{ if (!batchBusy) setBatchCompose({ ids: [...selectedIds], count: selectedCount }); }}>{batchAction==='generate' ? <LoaderCircle size={14} className="spin" /> : <WandSparkles size={14} />}生成文章</button>
+        <button className="button danger-button" aria-label="批量删除选中的选题" disabled={batchBusy} onClick={()=>setBatchDeleteOpen(true)}><Trash2 size={14} />删除</button>
+      </div>
+    </div>}
+    {batchReport && <div className="topic-batch-result" aria-live="polite">
+      <div className="topic-batch-result-head"><span className="topic-batch-result-summary">{batchReport.failed.length ? `成功 ${batchReport.succeeded} 个，失败 ${batchReport.failed.length} 个` : batchReport.kind === 'generate' ? `已创建 ${batchReport.succeeded} 个写作任务` : `${batchDoneLabel[batchReport.action]} ${batchReport.succeeded} 个${batchReport.action === 'collect' ? '选题' : ''}`}</span>{batchReport.kind === 'generate' && batchReport.succeeded > 0 && <button className="button secondary-button" aria-label="前往任务页查看写作任务" onClick={()=>onNavigate('tasks')}>查看任务<ChevronRight size={14} /></button>}<button className="icon-button" aria-label="关闭批量操作结果" onClick={()=>setBatchReport(null)}><X size={14} /></button></div>
+      {batchReport.failed.length > 0 && <details className="topic-batch-failures" open><summary>失败明细（{batchReport.failed.length}）<ChevronDown size={13} /></summary><ul>{batchReport.failed.map((item, index) => <li key={`${item.id}-${index}`}><code>{item.id}</code><span>{item.reason}</span></li>)}</ul></details>}
+    </div>}
+    </div>}
     {!searched.length && <div className="empty-state topic-empty"><div className="empty-icon"><Sparkles size={23} /></div><strong>{topics.length ? '暂时没有匹配的选题' : '下一篇好内容，从这里开始'}</strong><span>{topics.length ? '试试其他关键词或分类，也可以发现一批新选题。' : '点击发现新选题，结合账号定位寻找创作方向。'}</span><button className="button secondary-button" disabled={busy} onClick={()=>{if(topics.length){setLocalQuery('');setCategory('全部分类');setFilter('全部');}else onDiscover();}}>{topics.length?'重置筛选':'发现新选题'}</button></div>}
     <div className="topic-source-footer"><span><Sparkles size={13} />AI 建议供创作参考，采用前请核实来源与时效。</span><button className="text-action" onClick={() => onNavigate('plugins')}>管理选题来源<ChevronRight size={14} /></button></div>
     {pendingDelete && <ConfirmDialog title="删除这个选题？" description={`「${pendingDelete.title}」将从选题库中移除，该操作不可撤销。`} confirmLabel="删除选题" busy={deleting} onCancel={() => setPendingDelete(null)} onConfirm={confirmDelete} />}
+    {batchDeleteOpen && <ConfirmDialog title={`删除选中的 ${selectedCount} 个选题？`} description={<span>将删除 {selectedCount} 个选题，该操作不可撤销。{selectedTopics.length > 0 && <span className="batch-confirm-titles">涉及：{selectedTopics.slice(0, 5).map(topic => `「${topic.title}」`).join('、')}{selectedTopics.length > 5 ? ` 等 ${selectedTopics.length} 个` : ''}</span>}</span>} confirmLabel="删除选题" busy={batchAction === 'delete'} onCancel={() => setBatchDeleteOpen(false)} onConfirm={confirmBatchDelete} />}
+    {batchCompose && <ArticleCompose request={{ taskPrompt: `批量为 ${batchCompose.count} 个选题生成文章` }} title={`批量为 ${batchCompose.count} 个选题生成文章`} busy={batchAction === 'generate'} onClose={()=>{ if (batchAction !== 'generate') setBatchCompose(null); }} onConfirm={confirmBatchGenerate} />}
   </div>;
 }
 
-function TopicCard({topic, busy, pending, onRun, onCollect, onIgnore, onDelete}) {
+function TopicCard({topic, busy, pending, selected, onToggleSelect, onRun, onCollect, onIgnore, onDelete}) {
   const sources = topic.sources || [];
-  return <article className="topic-card">
-    <div className="topic-card-top"><span className="topic-category-label">{topic.category || '创作灵感'}</span><span className={`status-tag ${topic.status==='已收藏'?'tag-saved':'tag-muted'}`}>{topic.status}</span></div>
+  return <article className={`topic-card ${selected ? 'is-selected' : ''}`}>
+    <div className="topic-card-top"><div className="topic-card-leading">
+      {onToggleSelect && <label className="topic-card-select"><input type="checkbox" checked={Boolean(selected)} aria-label={`选择「${topic.title}」`} onClick={onToggleSelect} onChange={()=>{}} /></label>}
+      <span className="topic-category-label">{topic.category || '创作灵感'}</span>
+    </div><span className={`status-tag ${topic.status==='已收藏'?'tag-saved':'tag-muted'}`}>{topic.status}</span></div>
     <h2>{topic.title}</h2><p className="topic-card-summary">{topic.summary || '展开资料，进一步评估这个选题的创作价值。'}</p>
     <div className="topic-card-angle"><span><WandSparkles size={13} />写作切入点</span><p>{topic.angle || '从目标读者最关心的问题出发，结合具体案例展开。'}</p></div>
     <div className="topic-card-tags">{(topic.tags || []).slice(0,3).map(tag=><span key={tag}>#{tag}</span>)}<span className="topic-card-match" title="选题推荐评分，仅供参考">匹配度 <strong>{Number.isFinite(topic.score)?topic.score:'—'}</strong></span></div>

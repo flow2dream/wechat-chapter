@@ -1401,3 +1401,48 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 }
 .pill-scheduled { color: #3c6a75; background: #eef6f8; }
 .pill-scheduled i { background: #4f8b98; }
+
+/* —— 选题中心批量管理：多选 / 浮动操作栏 / 批量生成结果 —— */
+.topic-card-leading { min-width: 0; display: flex; align-items: center; gap: 9px; }
+.topic-card-select { flex: 0 0 auto; display: inline-flex; align-items: center; padding: 2px; cursor: pointer; }
+.topic-card-select input { width: 15px; height: 15px; margin: 0; accent-color: var(--green); cursor: pointer; }
+.topic-card.is-selected { border-color: var(--green); background: var(--paper); box-shadow: 0 0 0 2px var(--green-soft); }
+.topic-card.is-selected:hover { border-color: var(--green-dark); }
+.topic-selection-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 14px; margin-top: 14px; border-top: 1px solid var(--line); }
+.topic-selection-toolbar .button { height: 31px; padding: 0 12px; font-size: 12px; }
+.topic-selection-count { margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.topic-batch-dock { position: sticky; bottom: 12px; z-index: 22; width: 100%; max-width: 100%; box-sizing: border-box; margin-top: 18px; display: flex; flex-direction: column; gap: 10px; }
+.topic-batch-bar { width: 100%; max-width: 100%; box-sizing: border-box; padding: 12px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; color: var(--ink); border: 1px solid var(--line-strong); border-radius: 14px; background: var(--paper); box-shadow: 0 12px 30px #244c371f; }
+.topic-batch-bar-summary { min-width: 0; display: flex; flex-direction: column; gap: 2px; margin-right: auto; }
+.topic-batch-bar-summary strong { color: var(--ink); font-size: 13px; font-weight: 600; }
+.topic-batch-bar-summary small { color: var(--muted); font-size: 11px; line-height: 1.6; }
+.topic-batch-actions { min-width: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.topic-batch-actions .button { height: 33px; padding: 0 13px; font-size: 12px; }
+.topic-batch-actions .button:disabled { opacity: .56; }
+.topic-batch-result { padding: 12px 16px; display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+.topic-batch-result-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.topic-batch-result-head .button { height: 30px; padding: 0 11px; font-size: 12px; }
+.topic-batch-result-head .icon-button { margin-left: auto; width: 28px; height: 28px; }
+.topic-batch-result-summary { color: var(--muted); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+.topic-batch-failures { color: var(--muted); font-size: 12px; }
+.topic-batch-failures summary { width: fit-content; display: flex; align-items: center; gap: 5px; list-style: none; color: #9a5a56; cursor: pointer; }
+.topic-batch-failures summary::-webkit-details-marker { display: none; }
+.topic-batch-failures ul { max-height: 180px; margin: 9px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; list-style: none; overflow: auto; }
+.topic-batch-failures li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; min-width: 0; }
+.topic-batch-failures code { padding: 1px 5px; color: #63756a; background: var(--green-soft); border-radius: 4px; font-size: 11px; overflow-wrap: anywhere; }
+.topic-batch-failures span { min-width: 0; color: #8a6a66; line-height: 1.7; overflow-wrap: anywhere; }
+.batch-confirm-titles { display: block; margin-top: 6px; color: #6f7d74; font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .topic-batch-dock { bottom: 8px; }
+  .topic-batch-bar-summary { margin-right: 0; }
+}
+@media (max-width: 560px) {
+  .topic-batch-dock { bottom: 8px; }
+  .topic-batch-bar { padding: 10px 12px; gap: 8px; border-radius: 12px; }
+  .topic-batch-bar-summary { width: 100%; }
+  .topic-batch-actions { width: 100%; }
+  .topic-batch-actions .button { flex: 1 1 calc(50% - 4px); min-width: 0; padding: 0 8px; }
+  .topic-batch-result { padding: 10px 12px; }
+  .topic-batch-result-head .icon-button { margin-left: 0; }
+  .topic-selection-count { margin-left: 0; width: 100%; }
+}

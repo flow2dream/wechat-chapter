@@ -4,6 +4,7 @@ import {saveMedia,listMedia,readMedia} from './article-media.js';
 import {transformArticle,validateArticleOptions} from './article-pipeline.js';
 import { createTopicResearch } from './topic-research.js';
 import { configureRssFeeds, normalizeRssFeeds } from './topic-plugins/index.js';
+import { generateBatchTopics } from './topic-batch.js';
 import { createScheduler } from './scheduler.js';
 import { backupDatabase, exportBundle, exportFilename } from './backup.js';
 import express from 'express';
@@ -107,6 +108,78 @@ app.post('/api/topics/discover', (request,response)=>{
   try { return response.status(202).json({run:topicResearch.start(request.body)}); }
   catch(error){ return response.status(400).json({error:error.message}); }
 });
+const batchTopicLimit = 200;
+const batchGenerateLimit = 10;
+const batchActionLabels = { collect: '收藏', ignore: '忽略', restore: '恢复', delete: '删除' };
+
+// 批量接口共用的 ids 校验：数组、非空、有上限、每项是非空字符串。
+function batchTopicIds(rawIds, limit) {
+  if (!Array.isArray(rawIds) || rawIds.length === 0) throw new Error('请选择要批量操作的选题');
+  if (rawIds.length > limit) throw new Error(`一次最多处理 ${limit} 个选题`);
+  if (rawIds.some(id => typeof id !== 'string' || id.trim() === '')) throw new Error('选题 ID 无效');
+  return rawIds;
+}
+
+// 批量操作只写一条汇总审计，避免 200 条批量记录把审计流冲掉。
+function auditTopicBatch(action, detail) {
+  store.addAudit({ id: randomUUID(), action, actor: 'workspace-owner', targetId: 'batch', detail, createdAt: new Date().toISOString() });
+}
+
+app.post('/api/topics/batch', (request, response) => {
+  const action = String(request.body?.action ?? '');
+  let ids;
+  try { ids = batchTopicIds(request.body?.ids, batchTopicLimit); }
+  catch (error) { return response.status(400).json({ error: error.message }); }
+  if (!Object.hasOwn(batchActionLabels, action)) return response.status(400).json({ error: '不支持的批量操作' });
+
+  const updated = [];
+  const failed = [];
+  for (const id of ids) {
+    const topic = store.getTopic(id);
+    // 部分失败：不存在的 id 计入 failed，其余照常处理，整体仍返回 200。
+    if (!topic) { failed.push({ id, reason: '选题不存在' }); continue; }
+    if (action === 'delete') {
+      store.deleteTopic(topic.id);
+      updated.push(id);
+      continue;
+    }
+    if (action === 'collect') topic.status = '已收藏';
+    if (action === 'ignore') {
+      if (topic.status !== '忽略') topic.statusBeforeIgnore = topic.status || '待评估';
+      topic.status = '忽略';
+    }
+    if (action === 'restore') {
+      topic.status = topic.statusBeforeIgnore || '待评估';
+      delete topic.statusBeforeIgnore;
+    }
+    store.saveTopic(topic);
+    updated.push(id);
+  }
+
+  auditTopicBatch(`topic.batch_${action}`, `批量${batchActionLabels[action]} ${updated.length} 个选题`);
+  return response.json({ action, updated, failed });
+});
+
+app.post('/api/topics/batch/generate', async (request, response) => {
+  let ids;
+  try { ids = batchTopicIds(request.body?.ids, batchGenerateLimit); }
+  catch (error) { return response.status(400).json({ error: error.message }); }
+  let articleOptions;
+  try { articleOptions = validateArticleOptions(request.body?.articleOptions, plugins); }
+  catch (error) { return response.status(400).json({ error: error.message }); }
+
+  // 串行启动由 generateBatchTopics 保证（并有其行为级单测）：createTask 会立即占用模型网关。
+  const { created, failed } = await generateBatchTopics({
+    ids,
+    articleOptions,
+    getTopic: id => store.getTopic(id),
+    createTask: input => agent.createTask(input),
+  });
+
+  auditTopicBatch('topic.batch_generated', `批量创建 ${created.length} 个写作任务`);
+  return response.status(202).json({ created, failed });
+});
+
 app.post('/api/topics/:id/ignore', (request, response) => {
   const topic = store.getTopic(request.params.id);
   if (!topic) return response.status(404).json({ error: '选题不存在' });

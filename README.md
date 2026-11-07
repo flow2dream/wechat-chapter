@@ -41,7 +41,7 @@ npm start
 npm run dev:desktop
 ```
 
-构建 macOS 本地应用目录运行 `npm run build:desktop`；生成 DMG/ZIP 安装包运行 `npm run dist:mac`，产物在 `release/v0.2.17/`。桌面版会启动本地 API，数据默认保存在 Electron 的用户数据目录。开发环境可从项目根目录 `.env` 读取凭据；打包版首次打开后可在“公众号设置”里直接填写，或用原生文件选择器导入本机 `.env`。模型和公众号密钥通过 Electron `safeStorage` 加密在系统用户数据目录中，renderer 不会读取回密钥内容。应用图标源为 `scripts/create-mac-icon.swift`，macOS 可运行 `swift scripts/create-mac-icon.swift` 重新生成 `assets/app.icns`。
+构建 macOS 本地应用目录运行 `npm run build:desktop`；生成 DMG/ZIP 安装包运行 `npm run dist:mac`，产物在 `release/v0.2.18/`。桌面版会启动本地 API，数据默认保存在 Electron 的用户数据目录。开发环境可从项目根目录 `.env` 读取凭据；打包版首次打开后可在“公众号设置”里直接填写，或用原生文件选择器导入本机 `.env`。模型和公众号密钥通过 Electron `safeStorage` 加密在系统用户数据目录中，renderer 不会读取回密钥内容。应用图标源为 `scripts/create-mac-icon.swift`，macOS 可运行 `swift scripts/create-mac-icon.swift` 重新生成 `assets/app.icns`。
 
 公众号内容页支持选取 CSV、XLSX、XLS 导出文件导入。首个工作表/CSV 至少需要“文章标题”列；可选列包括作者、发布时间、文章链接、摘要，以及名称含阅读/分享/收藏/点赞/在看/送达的统计列。文件仅在本机解析，原始文件不上传或保存；文章和指标按账号、来源和采集时间记录。
 
@@ -56,6 +56,7 @@ npm run dev:desktop
 ## 当前能力
 
 - 从选题中心收藏、忽略选题，并让 Agent 生成公众号文章初稿。
+- 选题中心批量管理：可多选（含全选当前筛选结果）并批量收藏、忽略、恢复、删除，或按已选选题批量生成写作任务（单次最多 10 个）；部分失败时逐条列出原因。
 - 通过 RelayCore 模型生成可筛选、可收藏、可转文章的 AI 选题建议；建议明确标为待核实，不声称来自实时资讯。
 - 工作流、文章、公众号设置和审计事件持久化到 SQLite。
 - 查看任务的规划、选题、写作、质检和审批步骤。
@@ -103,9 +104,9 @@ npm run test:ui       # Electron GUI 检查：公众号统计与导航
 npm run test:ui:article  # Electron GUI 检查：图文创作工作室
 ```
 
-`npm test` 目前 228 条用例全绿。`scripts/e2e-api.mjs` 用 19 项断言走通主链路：健康检查 → RSS 抓取生成选题 → 文章增改 → 分页 → 导出/备份 → 创建任务（未配置模型必须明确失败）→ 审批非法状态 400/409 → 删除 → RSS 设置读写 → 调度器状态 → 草稿/封面未配置拒绝 → reconcile → 静态回退。脚本不联网：模型与 RSS 用本机假服务，公众号凭据留空走「未配置」分支，发布链路明确失败而不伪造成功。
+`npm test` 目前 247 条用例全绿。`scripts/e2e-api.mjs` 用 26 项断言走通主链路：健康检查 → RSS 抓取生成选题 → 文章增改 → 分页 → 导出/备份 → 创建任务（未配置模型必须明确失败）→ 审批非法状态 400/409 → 删除 → RSS 设置读写 → 调度器状态 → 草稿/封面未配置拒绝 → reconcile → 批量选题（收藏/忽略/恢复/删除、部分失败、参数校验、汇总审计、批量生成）→ 静态回退。脚本不联网：模型与 RSS 用本机假服务，公众号凭据留空走「未配置」分支，发布链路明确失败而不伪造成功。
 
-`npm run test:ui` 使用隔离的 Electron 页面和演示数据验证公众号统计界面：9 次快照、单次快照、空数据、指标切换、键盘查看快照、分页、失败重试，以及 390 / 1024 / 1440 宽度的布局；同时覆盖文章库分页与删除、编辑器封面与草稿区、unknown 横幅与重新查询、排期横幅与取消、设置页导出/备份/RSS/发布参数开关。测试不会读取正式数据库；截图输出到临时目录，也可通过 `UI_SCREENSHOT_DIR` 指定保存目录。GUI 检查在缺少显示会话或 Chromium 沙箱受限的环境（含 CI runner）中会打印原因并以 skip 语义退出 0，绝不伪报通过。
+`npm run test:ui` 使用隔离的 Electron 页面和演示数据验证公众号统计界面：9 次快照、单次快照、空数据、指标切换、键盘查看快照、分页、失败重试，以及 390 / 1024 / 1440 宽度的布局；同时覆盖文章库分页与删除、编辑器封面与草稿区、unknown 横幅与重新查询、排期横幅与取消、设置页导出/备份/RSS/发布参数开关，以及选题中心多选、全选当前筛选、浮动操作栏、批量收藏/删除/生成与三档宽度无横向溢出。测试不会读取正式数据库；截图输出到临时目录，也可通过 `UI_SCREENSHOT_DIR` 指定保存目录。GUI 检查在缺少显示会话或 Chromium 沙箱受限的环境（含 CI runner）中会打印原因并以 skip 语义退出 0，绝不伪报通过。
 
 CI 配置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：macOS runner + Node 22，依次跑 `npm ci` → `npm test` → `npm run build` → `node scripts/e2e-api.mjs`，GUI 检查单独一个作业，环境不满足时自动跳过。
 
@@ -144,10 +145,16 @@ CI 配置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：macOS runn
 
 选题中心现可选择「热点＋阅读分析」「阅读表现选题」或「RSS 订阅源选题」，插件中心的“选题生成”分组可控制启停。所有插件共享进度、引用校验、标题去重和历史记录。现有热搜流程已迁入 `server/topic-plugins/index.js`，后续新增生成器通过注册表接入，无需修改页面。开发接口、输入输出和权限边界见 [选题生成插件接口](docs/topic-generator-plugins.md)；RSS 订阅源的配置方式（设置表 `rss.feeds`、最多 20 条、单源失败只记 warning）见同一文档的「RSS 订阅源接入」一节。
 
+### 批量选题管理
+
+选题中心支持多选管理：勾选卡片左上角复选框，或用 Shift+点击按区间选择；「全选当前结果」只作用于当前筛选或搜索结果，切换筛选后已选项保留，操作栏会提示其中多少个在当前筛选之外。选中后出现浮动操作栏，可批量收藏、忽略、恢复、删除，或「生成文章」——批量生成复用图文创作工作室的样式与插件选项，一次最多 10 个选题，超出时按钮禁用。
+
+批量操作按选中集合逐条执行，返回成功与失败两部分：全部成功时提示「已收藏 N 个选题」等结果；部分失败时提示「成功 N 个，失败 M 个」，并在操作栏下展开失败明细（选题 ID 与原因），不影响未选中选题。删除仍是直接删除，不引入回收站；批量生成只创建写作任务，不改动选题生成链路。四类状态变更加一次批量生成各写一条汇总审计（`topic.batch_<action>`、`topic.batch_generated`，`targetId=batch`），接口为 `POST /api/topics/batch` 与 `POST /api/topics/batch/generate`。功能验证见 [批量选题验证记录](docs/verification-topic-batch.md)。
+
 ### 图文创作工作室
 
 文章生成前可选择六套排版样式、可替换的生成器与配图/润色/标题增强插件。编辑器支持素材上传、统一公众号预览、中文润色前后对比与恢复。可选图片服务在桌面设置中配置；无图片服务也可以上传配图。图片服务除 `b64_json` 外也接受返回 `url`（本机下载并校验 PNG/JPEG 与 8MB 上限），尺寸与张数用 `IMAGE_SIZE` / `IMAGE_COUNT` 控制。插件开发与执行规则见 [文章插件说明](docs/article-plugins.md)。界面验证：`node scripts/check-article-ui.cjs`。
 
 ## 发布工程
 
-打包、签名、公证与自动更新的现状与待办见 [发布清单](docs/release-checklist.md)。要点：当前只做 macOS；`npm run build:desktop` 产出 `release/v0.2.17/mac-arm64/稿序.app`，`npm run dist:mac` 才产出 DMG/ZIP；未配置 Developer ID 签名与公证（electron-builder 会自动套用本机钥匙串里的 Apple Development 证书，但那不可分发）；未实现自动更新。
+打包、签名、公证与自动更新的现状与待办见 [发布清单](docs/release-checklist.md)。要点：当前只做 macOS；`npm run build:desktop` 产出 `release/v0.2.18/mac-arm64/稿序.app`，`npm run dist:mac` 才产出 DMG/ZIP；未配置 Developer ID 签名与公证（electron-builder 会自动套用本机钥匙串里的 Apple Development 证书，但那不可分发）；未实现自动更新。

@@ -44,6 +44,8 @@ const pause = ms => new Promise(done => setTimeout(done, ms));
 // ── 假服务：模型 ────────────────────────────────────────────────────────────
 function startFakeModel() {
   const requests = [];
+  // 每次选题请求换一个标题：批量用例要建 3 个选题，标题重复会被选题生成链路去重。
+  let topicSequence = 0;
   const server = http.createServer((request, response) => {
     let body = '';
     request.on('data', chunk => { body += chunk; });
@@ -54,9 +56,10 @@ function startFakeModel() {
       requests.push({ path: request.url, system: system.slice(0, 40) });
       let output;
       if (system.includes('选题编辑')) {
+        topicSequence += 1;
         output = {
           topics: [{
-            title: 'RSS 延伸：把订阅信息整理成选题',
+            title: `RSS 延伸：把订阅信息整理成选题 #${topicSequence}`,
             category: '内容创作', summary: '从订阅条目出发，整理出可执行的内容方向。', angle: '先列出条目，再收敛成一个可写的角度。',
             tags: ['RSS', '选题'], score: 88, reasoningSummary: '依据订阅条目一与账号定位。',
             hotspotIds: ['rss-1'], articleIds: ['rss-1'], verificationNotes: '订阅内容本身未核实，发布前需确认。',
@@ -475,6 +478,203 @@ try {
     const page = await call('/');
     assert.equal(page.status, 200);
     assert.match(page.headers.get('content-type'), /text\/html/);
+  });
+
+  // ── 14. 批量选题：状态变更 / 部分失败 / 校验 / 删除 ─────────────────────
+  // 走真实 RSS 插件建 3 个选题（标题由假模型递增，避免被标题去重拦下）。
+  const batchIds = [];
+  const batchTopicMap = async () => Object.fromEntries((await call('/api/topics')).body.map(topic => [topic.id, topic]));
+
+  await check('批量 collect：建 3 个选题后一次收藏，列表状态变为已收藏', async () => {
+    // 第 10 节的用例把 RSS 订阅清空了，这里重新写入同一个假订阅源。
+    const feeds = await call('/api/settings/rss', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ feeds: [feed.url] }) });
+    assert.equal(feeds.status, 200);
+    for (let index = 0; index < 3; index += 1) {
+      const started = await call('/api/topics/discover', json({ pluginId: 'topic-rss', start: '2026-11-01', end: '2026-11-05' }));
+      assert.equal(started.status, 202);
+      const run = await waitForResearch(call, started.body.run.id);
+      assert.equal(run.status, 'succeeded', `第 ${index + 1} 个选题生成失败：${run?.error ?? '未知'}`);
+      assert.equal(run.topicIds.length, 1);
+      batchIds.push(run.topicIds[0]);
+    }
+    assert.equal(new Set(batchIds).size, 3, '3 个选题必须是不同记录');
+    const before = await batchTopicMap();
+    for (const id of batchIds) assert.equal(before[id]?.status, 'AI推荐');
+
+    const collected = await call('/api/topics/batch', json({ action: 'collect', ids: batchIds }));
+    assert.equal(collected.status, 200);
+    assert.equal(collected.body.action, 'collect');
+    assert.deepEqual(collected.body.updated, batchIds);
+    assert.deepEqual(collected.body.failed, []);
+
+    const after = await batchTopicMap();
+    for (const id of batchIds) assert.equal(after[id]?.status, '已收藏');
+  });
+
+  await check('批量 ignore 记住原状态，restore 后回到「已收藏」而不是「待评估」', async () => {
+    const ignored = await call('/api/topics/batch', json({ action: 'ignore', ids: batchIds }));
+    assert.equal(ignored.status, 200);
+    assert.deepEqual(ignored.body.updated, batchIds);
+    assert.deepEqual(ignored.body.failed, []);
+
+    const ignoredTopics = await batchTopicMap();
+    for (const id of batchIds) {
+      assert.equal(ignoredTopics[id].status, '忽略');
+      // statusBeforeIgnore 必须存的是忽略前的真实状态。
+      assert.equal(ignoredTopics[id].statusBeforeIgnore, '已收藏');
+    }
+
+    const restored = await call('/api/topics/batch', json({ action: 'restore', ids: batchIds }));
+    assert.equal(restored.status, 200);
+    assert.deepEqual(restored.body.updated, batchIds);
+
+    const restoredTopics = await batchTopicMap();
+    for (const id of batchIds) {
+      // 反推 statusBeforeIgnore 已存：恢复后是原状态「已收藏」，不是默认的「待评估」。
+      assert.equal(restoredTopics[id].status, '已收藏');
+      assert.equal(Object.hasOwn(restoredTopics[id], 'statusBeforeIgnore'), false, `${id} 的恢复标记应被删除`);
+    }
+  });
+
+  await check('批量部分失败：混入 1 个不存在 id 返回 updated=2 / failed=1 且其余照常生效', async () => {
+    const result = await call('/api/topics/batch', json({ action: 'ignore', ids: [batchIds[0], 'missing-batch-topic', batchIds[1]] }));
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.body.updated, [batchIds[0], batchIds[1]]);
+    assert.deepEqual(result.body.failed, [{ id: 'missing-batch-topic', reason: '选题不存在' }]);
+
+    const topics = await batchTopicMap();
+    assert.equal(topics[batchIds[0]].status, '忽略');
+    assert.equal(topics[batchIds[1]].status, '忽略');
+    assert.equal(topics[batchIds[2]].status, '已收藏', '未选中的选题不受影响');
+
+    // 复原，后面的 delete 断言仍从「已收藏」出发。
+    const restored = await call('/api/topics/batch', json({ action: 'restore', ids: [batchIds[0], batchIds[1]] }));
+    assert.equal(restored.status, 200);
+  });
+
+  await check('批量校验：ids=[] / 非数组 / 超 200 均 400 且不改数据', async () => {
+    const tooMany = Array.from({ length: 201 }, (_item, index) => `batch-id-${index}`);
+    const empty = await call('/api/topics/batch', json({ action: 'collect', ids: [] }));
+    assert.equal(empty.status, 400);
+    assert.match(empty.body.error, /选择/);
+
+    const notArray = await call('/api/topics/batch', json({ action: 'collect', ids: batchIds[0] }));
+    assert.equal(notArray.status, 400);
+    assert.match(notArray.body.error, /选择/);
+
+    const overLimit = await call('/api/topics/batch', json({ action: 'collect', ids: tooMany }));
+    assert.equal(overLimit.status, 400);
+    assert.match(overLimit.body.error, /200/);
+
+    const unknownAction = await call('/api/topics/batch', json({ action: 'archive', ids: batchIds }));
+    assert.equal(unknownAction.status, 400);
+    assert.match(unknownAction.body.error, /不支持/);
+
+    const topics = await batchTopicMap();
+    for (const id of batchIds) assert.equal(topics[id].status, '已收藏', '校验失败不得修改数据');
+  });
+
+  await check('批量操作各写一条汇总审计（targetId=batch，actor=workspace-owner）', async () => {
+    const audit = (await call('/api/audit')).body;
+    for (const action of ['collect', 'ignore', 'restore']) {
+      const events = audit.filter(item => item.action === `topic.batch_${action}`);
+      assert.ok(events.length >= 1, `缺少 topic.batch_${action} 审计`);
+      for (const event of events) {
+        assert.equal(event.targetId, 'batch');
+        assert.equal(event.actor, 'workspace-owner');
+        assert.match(event.detail, /^批量/);
+        assert.ok(Number.isFinite(Date.parse(event.createdAt)));
+      }
+    }
+    // 一条批量请求只对应一条审计：3 个选题的 ignore 不能膨胀成 3 条以上。
+    const ignoreEvents = audit.filter(item => item.action === 'topic.batch_ignore');
+    assert.equal(ignoreEvents.length, 2, 'ignore 被调用两次就必须只有两条汇总审计');
+  });
+
+  await check('批量 delete：列表不再包含，重复删除记为 failed 而不是 500', async () => {
+    const deleted = await call('/api/topics/batch', json({ action: 'delete', ids: batchIds }));
+    assert.equal(deleted.status, 200);
+    assert.deepEqual(deleted.body.updated, batchIds);
+    assert.deepEqual(deleted.body.failed, []);
+
+    const topics = await call('/api/topics');
+    assert.equal(topics.body.some(item => batchIds.includes(item.id)), false, '列表不得再包含已删除的选题');
+
+    const again = await call('/api/topics/batch', json({ action: 'delete', ids: batchIds }));
+    assert.equal(again.status, 200);
+    assert.deepEqual(again.body.updated, []);
+    assert.equal(again.body.failed.length, 3);
+    assert.ok(again.body.failed.every(item => item.reason === '选题不存在'));
+
+    const audit = (await call('/api/audit')).body;
+    // 审计按时间倒序返回：第一条 delete 审计是「批量删除 0 个」，用 detail 定位而不是下标。
+    const deleteEvents = audit.filter(item => item.action === 'topic.batch_delete');
+    assert.equal(deleteEvents.length, 2);
+    const removedEvent = deleteEvents.find(item => item.detail === '批量删除 3 个选题');
+    assert.ok(removedEvent, `批量删除审计缺少成功记录：${JSON.stringify(deleteEvents.map(item => item.detail))}`);
+    assert.equal(removedEvent.targetId, 'batch');
+    assert.equal(removedEvent.actor, 'workspace-owner');
+  });
+
+  // ── 15. 批量生成：上限 / 参数预校验 / 未配模型也照常建任务 ────────────────
+  await check('批量 generate：超限与非法参数 400 且零任务，未配模型仍建任务并落对 topicId', async () => {
+    // 独立数据目录：先用配好假模型的服务建 2 个选题，再换一个「未配置模型」的服务验证生成分支。
+    const sharedDataDir = mkdtempSync(join(tmpdir(), 'gaoxu-e2e-batch-'));
+    let seeded = null;
+    let bare = null;
+    try {
+      seeded = await startServer({ env: { DATA_DIR: sharedDataDir, MODEL_BASE_URL: model.base, MODEL_API_KEY: 'e2e-test-key', MODEL_NAME: 'e2e-fixture-model' } });
+      await seeded.call('/api/settings/rss', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ feeds: [feed.url] }) });
+      const ids = [];
+      for (let index = 0; index < 2; index += 1) {
+        const started = await seeded.call('/api/topics/discover', seeded.json({ pluginId: 'topic-rss', start: '2026-11-01', end: '2026-11-05' }));
+        assert.equal(started.status, 202);
+        const run = await waitForResearch(seeded.call, started.body.run.id);
+        assert.equal(run.status, 'succeeded', `批量生成用例的选题 ${index + 1} 生成失败：${run?.error ?? '未知'}`);
+        ids.push(run.topicIds[0]);
+      }
+      await seeded.stop();
+      seeded = null;
+      bare = await startServer({ env: { DATA_DIR: sharedDataDir } });
+
+      const eleven = Array.from({ length: 11 }, (_item, index) => `batch-generate-${index}`);
+      const overLimit = await bare.call('/api/topics/batch/generate', bare.json({ ids: eleven }));
+      assert.equal(overLimit.status, 400);
+      assert.match(overLimit.body.error, /10/);
+
+      const badOptions = await bare.call('/api/topics/batch/generate', bare.json({ ids, articleOptions: { styleId: 'not-a-style' } }));
+      assert.equal(badOptions.status, 400);
+      assert.match(badOptions.body.error, /文章样式不存在/);
+      assert.equal((await bare.call('/api/tasks')).body.length, 0, '参数非法时不得创建任何任务');
+
+      const invalidIds = await bare.call('/api/topics/batch/generate', bare.json({ ids: [] }));
+      assert.equal(invalidIds.status, 400);
+
+      const started = await bare.call('/api/topics/batch/generate', bare.json({ ids, articleOptions: { styleId: 'clean', generatorId: 'article-structured' } }));
+      assert.equal(started.status, 202);
+      assert.deepEqual(started.body.created.map(item => item.topicId), ids);
+      assert.deepEqual(started.body.failed, []);
+      for (const item of started.body.created) {
+        assert.equal(typeof item.workflowId, 'string');
+        assert.ok(item.workflowId.length > 0);
+        const workflow = await bare.call(`/api/tasks/${item.workflowId}`);
+        assert.equal(workflow.status, 200);
+        assert.equal(workflow.body.topicId, item.topicId, '任务必须绑定到对应选题');
+        assert.equal(workflow.body.inputSnapshot.topicId, item.topicId);
+        assert.equal(workflow.body.inputSnapshot.articleOptions.styleId, 'clean');
+      }
+
+      // 未配模型：任务在后台如实失败，不伪造文章；这里只确认工作流已经开始执行。
+      const failed = await waitForTask(bare.call, started.body.created[0].workflowId, item => item?.status === 'failed');
+      assert.equal(failed.status, 'failed');
+      assert.match(failed.steps.at(-1).detail, /尚未配置模型服务/);
+      assert.equal(failed.result, null);
+      assert.equal((await bare.call('/api/articles')).body.length, 0, '失败任务不得产出文章');
+    } finally {
+      if (seeded) await seeded.stop().catch(() => {});
+      if (bare) await bare.stop().catch(() => {});
+      rmSync(sharedDataDir, { recursive: true, force: true });
+    }
   });
 
   if (verbose) {

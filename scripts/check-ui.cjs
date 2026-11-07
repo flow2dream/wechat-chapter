@@ -24,6 +24,19 @@ const topicFixtures = [
  {id:'topic-c',title:'建立自己的每周复盘习惯',category:'效率工具',status:'已收藏',score:80,summary:'把零散经验变成下一周可执行的调整。',angle:'用一张清单梳理目标、行动和结果。',tags:['复盘'],sources:[]}
 ];
 const generatorFixtures=[{enabled:true,manifest:{id:'topic-hot-reading',name:'热点＋阅读分析',version:'1.0.0',type:'topic-generator',description:'结合热点与阅读表现生成选题'}},{enabled:true,manifest:{id:'topic-reading',name:'阅读表现选题',version:'1.0.0',type:'topic-generator',description:'仅分析近期阅读表现'}}];
+// ── 批量管理夹具控制：可重置状态；batchFailIds 让指定 id 稳定地走「部分失败」分支 ──
+const initialTopicStatuses = topicFixtures.map(item => item.status);
+const removedTopicIds = [];
+const batchFailIds = [];
+const batchRequests = [];
+const batchGenerateRequests = [];
+const resetTopicFixtures = () => {
+  removedTopicIds.length = 0;
+  batchFailIds.length = 0;
+  batchRequests.length = 0;
+  batchGenerateRequests.length = 0;
+  topicFixtures.forEach((item, index) => { item.status = initialTopicStatuses[index]; delete item.statusBeforeIgnore; });
+};
 let submittedPlugin='';
 let researchRequested=false;
 const researchFixture={id:'research-demo',status:'succeeded',createdAt:'2026-11-02T08:00:00Z',range:{start:'2026-10-24',end:'2026-11-02'},profile:'关注效率工具与实用写作',steps:['获取今日热搜','分析近期阅读','AI 综合生成','引用校验与标题去重'].map(label=>({label,status:'succeeded',startedAt:'2026-11-02T08:00:00Z',finishedAt:'2026-11-02T08:00:02Z'})),hotspots:[{id:'hot-demo',title:'AI 工具如何进入日常工作（测试热点）',rank:1,heat:'100',url:'https://www.baidu.com/',fetchedAt:'2026-11-02T08:00:00Z'}],articles:[{id:'a',title:'用 AI 整理会议记录（测试样本）',mode:'区间日数据合计',metric:'阅读次数',value:350,days:3}],articleCount:1,topicIds:['topic-a'],warnings:[],rejected:[],model:'演示模型'};
@@ -72,10 +85,13 @@ const server = http.createServer((req,res)=>{
   else if(url.pathname==='/api/articles') data=articleFixtures.filter(a=>!deletedArticles.includes(a.id));
   else if(url.pathname==='/api/overview') data={stats:{topics:0,articles:0,pendingApproval:0,published:0},model:{configured:false}};
   else if(url.pathname==='/api/settings/account') data=account;
-  else if(url.pathname==='/api/topics') data=topicFixtures;
+  else if(url.pathname==='/api/topics') data=topicFixtures.filter(item=>!removedTopicIds.includes(item.id));
   else if(url.pathname==='/api/topics/generators') data=generatorFixtures;
   else if(url.pathname==='/api/topics/research') data=researchRequested?[researchFixture]:[];
   else if(url.pathname==='/api/topics/discover') {readBody().then(body=>{submittedPlugin=JSON.parse(body).pluginId;researchFixture.plugin=generatorFixtures.find(item=>item.manifest.id===submittedPlugin).manifest;if(submittedPlugin==='topic-reading'){researchFixture.hotspots=[];researchFixture.steps=researchFixture.steps.filter(step=>step.label!=='获取今日热搜');}researchRequested=true;res.setHeader('Content-Type','application/json');res.end(JSON.stringify({run:researchFixture}));});return;}
+  // 批量管理：按契约返回 {action,updated,failed} / {created,failed}，并记录请求体供断言。
+  else if(url.pathname==='/api/topics/batch/generate'){readBody().then(body=>{const payload=JSON.parse(body||'{}');batchGenerateRequests.push(payload);const created=(payload.ids||[]).map(id=>topicFixtures.find(item=>item.id===id)).filter(Boolean).map(topic=>({topicId:topic.id,workflowId:`batch-task-${topic.id}`,title:topic.title}));res.setHeader('Content-Type','application/json');res.end(JSON.stringify({created,failed:[]}));});return;}
+  else if(url.pathname==='/api/topics/batch'){readBody().then(body=>{const payload=JSON.parse(body||'{}');batchRequests.push(payload);const updated=[];const failed=[];for(const id of payload.ids||[]){const startIndex=topicFixtures.findIndex(item=>item.id===id);if(startIndex<0||batchFailIds.includes(id)){failed.push({id,reason:'选题不存在'});continue;}const topic=topicFixtures[startIndex];if(payload.action==='delete'){removedTopicIds.push(id);updated.push(id);continue;}if(payload.action==='ignore'){if(topic.status!=='忽略')topic.statusBeforeIgnore=topic.status||'待评估';topic.status='忽略';}else if(payload.action==='restore'){topic.status=topic.statusBeforeIgnore||'待评估';delete topic.statusBeforeIgnore;}else if(payload.action==='collect')topic.status='已收藏';updated.push(id);}res.setHeader('Content-Type','application/json');res.end(JSON.stringify({action:payload.action,updated,failed}));});return;}
   else if(url.pathname.startsWith('/api/topics/') && req.method==='POST') {
     const parts=url.pathname.split('/');const topic=topicFixtures.find(item=>item.id===parts[3]);
     topic.status=parts[4]==='collect'?'已收藏':'忽略';data=topic;
@@ -223,6 +239,113 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
   assert.equal(await run("document.documentElement.scrollWidth<=innerWidth"),true);
   await shot('topics-mobile.png');
 
+  // ── 选题中心批量管理：多选 / 浮动操作栏 / 全选 / 清除 / 批量生成 / 三档宽度 ──
+  // 同一路径只改 hash 属于同文档导航，不会重新挂载 React；用变化的 query 强制真实加载。
+  let topicsReloadCount = 0;
+  const relaunchTopics = async (width = 1440, height = 1100, wait = 550) => {
+    win.setContentSize(width, height); await pause(150);
+    resetTopicFixtures();
+    topicsReloadCount += 1;
+    await win.loadURL(`http://127.0.0.1:${server.address().port}/?batch=${topicsReloadCount}#topics`);
+    await pause(wait);
+  };
+  await relaunchTopics();
+  assert.equal(await run("document.querySelectorAll('.topic-card-select input[type=checkbox]').length"),3,'每个选题卡片都要有多选复选框');
+  assert.equal(await run("document.querySelectorAll('.topic-batch-bar').length"),0,'未选择时不应显示浮动操作栏');
+  await run("document.querySelectorAll('.topic-card-select input[type=checkbox]')[0].click()");await pause(150);
+  assert.equal(await run("document.querySelectorAll('.topic-card.is-selected').length"),1,'卡片选中后需高亮');
+  assert.ok(await run("Boolean(document.querySelector('.topic-batch-bar[role=toolbar][aria-label=\"批量操作\"]'))"),'选中后需出现浮动操作栏');
+  assert.equal(await run("document.querySelector('.topic-selection-count').textContent.trim()"),'已选 1 / 共 3');
+  await run("document.querySelector('[aria-label=\"全选当前结果\"]').click()");await pause(150);
+  assert.equal(await run("document.querySelectorAll('.topic-card.is-selected').length"),3,'全选当前结果应选中全部可见卡片');
+  assert.equal(await run("document.querySelector('.topic-selection-count').textContent.trim()"),'已选 3 / 共 3');
+  assert.ok(await run("document.querySelector('.topic-batch-bar').textContent.includes('已选 3 个')"),'操作栏需显示已选数量');
+  await run("document.querySelector('[aria-label=\"清除选择\"]').click()");await pause(150);
+  assert.equal(await run("document.querySelector('.topic-selection-count').textContent.trim()"),'已选 0 / 共 3');
+  assert.equal(await run("document.querySelectorAll('.topic-batch-bar').length"),0,'清除选择后操作栏消失');
+  assert.equal(await run("document.querySelectorAll('.topic-card.is-selected').length"),0);
+
+  // 「全选当前结果」必须只作用于当前筛选结果：先选 1 个，再切到只剩 1 条的筛选，
+  // 全选后总数应为 2 而不是 3（筛选外的 topic-c 不能被选中）。
+  await relaunchTopics();
+  await run("document.querySelectorAll('.topic-card-select input[type=checkbox]')[0].click()");await pause(150);
+  await run("[...document.querySelectorAll('.topic-category-filters button')].find(button=>button.textContent==='内容创作').click()");await pause(200);
+  assert.equal(await run("document.querySelectorAll('.topic-card').length"),1,'分类筛选后只应剩 1 张卡片');
+  assert.equal(await run("document.querySelector('.topic-selection-count').textContent.trim()"),'已选 1 / 共 1','筛选外的已选项不计入「共」');
+  await run("document.querySelector('[aria-label=\"全选当前结果\"]').click()");await pause(200);
+  assert.equal(await run("document.querySelector('.topic-selection-count').textContent.trim()"),'已选 2 / 共 1','全选不得越过筛选边界选中第 3 个选题');
+  await run("[...document.querySelectorAll('.topic-category-filters button')].find(button=>button.textContent==='全部分类').click()");await pause(200);
+  assert.equal(await run("document.querySelector('.topic-selection-count').textContent.trim()"),'已选 2 / 共 3');
+  await run("[...document.querySelectorAll('.topic-category-filters button')].find(button=>button.textContent==='内容创作').click()");await pause(200);
+  assert.ok(await run("document.querySelector('.topic-batch-bar').textContent.includes('其中 1 个在当前筛选外')"),'操作栏需提示筛选外的已选项数量');
+  await relaunchTopics();
+
+  // 批量收藏：请求体 + 结果文案 + 操作完成后清空选择
+  await run("[...document.querySelectorAll('.topic-card-select input')].slice(0,2).forEach(input=>input.click())");await pause(150);
+  assert.equal(await run("document.querySelector('.topic-selection-count').textContent.trim()"),'已选 2 / 共 3');
+  await run("document.querySelector('[aria-label=\"批量收藏选中的选题\"]').click()");await pause(550);
+  assert.equal(batchRequests.at(-1)?.action,'collect');
+  assert.equal(batchRequests.at(-1)?.ids.length,2);
+  assert.equal(await run("document.querySelector('.topic-batch-result-summary').textContent.trim()"),'已收藏 2 个选题');
+  assert.equal(await run("document.querySelectorAll('.topic-batch-bar').length"),0,'批量操作成功后清空选择');
+
+  // 部分失败：注入一个必失败的 id，结果区与 toast 都要给出成功/失败数量与原因
+  batchFailIds.push('topic-c');
+  await run("document.querySelector('[aria-label=\"全选当前结果\"]').click()");await pause(150);
+  await run("document.querySelector('[aria-label=\"批量忽略选中的选题\"]').click()");await pause(600);
+  assert.equal(await run("document.querySelector('.topic-batch-result-summary').textContent.trim()"),'成功 2 个，失败 1 个','部分失败需在结果区说明');
+  assert.ok(await run("document.querySelector('.topic-batch-failures').textContent.includes('topic-c')"),'失败明细需列出选题 id');
+  assert.ok(await run("document.querySelector('.topic-batch-failures').textContent.includes('选题不存在')"),'失败明细需列出失败原因');
+  assert.ok(await run("document.querySelector('.toast').textContent.includes('成功 2 个，失败 1 个')"),'toast 需同步部分失败结果');
+  batchFailIds.length = 0;
+
+  // 批量删除：二次确认 → 确认后列表移除
+  await relaunchTopics();
+  await run("[...document.querySelectorAll('.topic-card-select input')].slice(0,2).forEach(input=>input.click())");await pause(150);
+  await run("document.querySelector('[aria-label=\"批量删除选中的选题\"]').click()");await pause(200);
+  assert.ok(await run("Boolean(document.querySelector('.confirm-dialog'))"),'批量删除需二次确认');
+  assert.ok(await run("document.querySelector('.confirm-dialog').textContent.includes('将删除 2 个选题，该操作不可撤销')"),'确认文案需说明不可撤销');
+  await run("document.querySelector('.confirm-actions [aria-label=\"取消\"]').click()");await pause(150);
+  assert.equal(await run("document.querySelectorAll('.confirm-dialog').length"),0,'取消后确认框应关闭');
+  assert.equal(await run("document.querySelectorAll('.topic-card').length"),3,'取消删除不得移除选题');
+  await run("document.querySelector('[aria-label=\"批量删除选中的选题\"]').click()");await pause(200);
+  await run("document.querySelector('.confirm-actions [aria-label=\"删除选题\"]').click()");await pause(600);
+  assert.equal(batchRequests.at(-1)?.action,'delete');
+  assert.equal(await run("document.querySelector('.topic-batch-result-summary').textContent.trim()"),'已删除 2 个','删除结果需显示删除数量');
+  assert.equal(await run("document.querySelectorAll('.topic-card').length"),1,'删除后只应剩下 1 个选题');
+
+  // 批量生成：复用创作工作室，标题体现批量数量，提交 ids + articleOptions
+  await relaunchTopics();
+  await run("[...document.querySelectorAll('.topic-card-select input')].slice(0,2).forEach(input=>input.click())");await pause(150);
+  await run("document.querySelector('[aria-label^=\"批量为选中的\"]').click()");await pause(600);
+  assert.ok(await run("Boolean(document.querySelector('.studio-modal[aria-label=\"批量为 2 个选题生成文章\"]'))"),'批量生成需复用创作工作室并显示批量标题');
+  assert.ok(await run("document.querySelector('.studio-modal').textContent.includes('批量为 2 个选题生成文章')"),'创作工作室头部需显示批量标题');
+  await run("[...document.querySelectorAll('.studio-modal .editor-footer button')].find(button=>button.textContent.includes('开始生成文章')).click()");await pause(700);
+  assert.equal(batchGenerateRequests.at(-1)?.ids?.length,2,'批量生成需提交所选 ids');
+  assert.equal(batchGenerateRequests.at(-1)?.articleOptions?.styleId,'clean','批量生成需提交 articleOptions');
+  assert.equal(await run("document.querySelector('.topic-batch-result-summary').textContent.trim()"),'已创建 2 个写作任务');
+  assert.ok(await run("Boolean(document.querySelector('[aria-label=\"前往任务页查看写作任务\"]'))"),'批量生成成功后可跳转任务页');
+
+  // 三档宽度：操作栏与卡片都必须落在视口内，且文档无横向溢出
+  for (const [width,height] of [[390,844],[1024,680],[1440,1100]]) {
+    await relaunchTopics(width, height);
+    await run("document.querySelector('[aria-label=\"全选当前结果\"]').click()");await pause(220);
+    const layout = await run(`(() => {
+      const box = node => { const rect = node.getBoundingClientRect(); return { left: rect.left, right: rect.right, scrollWidth: node.scrollWidth }; };
+      const bar = document.querySelector('.topic-batch-bar');
+      return { inner: innerWidth, documentScrollWidth: document.documentElement.scrollWidth, bar: bar ? box(bar) : null, cards: [...document.querySelectorAll('.topic-card')].map(box) };
+    })()`);
+    assert.ok(layout.bar, `${width}: 全选后必须显示操作栏`);
+    assert.ok(layout.documentScrollWidth <= layout.inner, `${width}: 文档横向溢出 ${layout.documentScrollWidth} > ${layout.inner}`);
+    assert.ok(layout.bar.scrollWidth <= layout.inner && layout.bar.left >= -1 && layout.bar.right <= layout.inner + 1, `${width}: 操作栏越界 ${JSON.stringify(layout.bar)}`);
+    assert.equal(layout.cards.length,3,`${width}: 三个选题都应渲染`);
+    layout.cards.forEach((card, index) => {
+      assert.ok(card.scrollWidth <= layout.inner && card.left >= -1 && card.right <= layout.inner + 1, `${width}: 第 ${index + 1} 张选题卡片越界 ${JSON.stringify(card)}`);
+    });
+    await shot(`topics-batch-${width}.png`);
+  }
+  win.setContentSize(1440,1100);
+
   // ── 新增界面：文章库分页 + 删除确认 + 封面/草稿 + Agent 恢复/排期 + 设置页新区块 ──
   win.setContentSize(1440,1100);
   const noOverflow = async label => {
@@ -286,5 +409,6 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
 
   assert.deepEqual(errors,[]);console.log(`Screenshots: ${out}`);console.log('UI PASS: chart 9/1/0 points, metric switching, reading sort across pages and page reset, pagination, fixed settings, 390/1024/1440 layouts, error retry, no console errors');
   console.log('新功能 UI PASS: 文章库分页(20/页, 共 26 篇 2 页) + 每行删除确认、编辑器封面区(2 项素材)与草稿删除、unknown 恢复横幅/按钮、排期横幅+取消排期、审批定时控件(未选时间禁用)、调度器状态条、设置页导出/备份/RSS 回填/2 个发布参数开关，均在 390/1024/1440 三档无溢出');
+  console.log(`选题批量管理 UI PASS: 3 个 fixture 的复选框可点选 → 浮动操作栏(role=toolbar)、全选当前结果/清除选择与「已选 N / 共 M」计数、批量收藏请求体(ids=2)、部分失败结果区+toast(成功 2/失败 1 含 id 与原因)、批量删除二次确认(取消保留 3 个→确认剩 1 个)、批量生成创作工作室标题「批量为 2 个选题生成文章」与请求体(ids+articleOptions)、390/1024/1440 三档操作栏与卡片 scrollWidth<=innerWidth 且文档无横向溢出，全程无 console error`);
  } catch(error){console.error(error);process.exitCode=1;}finally{win.destroy();server.close();app.exit(process.exitCode||0);}
 })();
