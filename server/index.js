@@ -3,7 +3,8 @@ import {renderArticle} from './article-renderer.js';
 import {saveMedia,listMedia,readMedia} from './article-media.js';
 import {transformArticle,validateArticleOptions} from './article-pipeline.js';
 import { createTopicResearch } from './topic-research.js';
-import { configureRssFeeds, normalizeRssFeeds } from './topic-plugins/index.js';
+import { normalizeRssFeeds } from './topic-plugins/index.js';
+import { hotPlatforms, normalizeHotPlatformIds, defaultHotPlatformIds } from './hot-sources.js';
 import { generateBatchTopics } from './topic-batch.js';
 import { createScheduler } from './scheduler.js';
 import { backupDatabase, exportBundle, exportFilename } from './backup.js';
@@ -450,6 +451,22 @@ app.put('/api/settings/account', (request, response) => {
 });
 
 app.get('/api/audit', (_request, response) => response.json(store.audit().slice(0, 100)));
+
+app.get('/api/settings/hot-platforms', (_request, response) => response.json({
+  platforms: hotPlatforms,
+  selected: normalizeHotPlatformIds(store.getSetting('hot.platforms', defaultHotPlatformIds)),
+  defaults: defaultHotPlatformIds,
+}));
+app.put('/api/settings/hot-platforms', (request, response) => {
+  try {
+    const selected = normalizeHotPlatformIds(request.body?.platforms ?? [], { strict: true });
+    store.saveSetting('hot.platforms', selected);
+    store.addAudit({ id: randomUUID(), action: 'hot.platforms_updated', actor: 'workspace-owner', targetId: 'hot-platforms', detail: selected.join(','), createdAt: new Date().toISOString() });
+    return response.json({ platforms: hotPlatforms, selected, defaults: defaultHotPlatformIds });
+  } catch (error) {
+    return response.status(400).json({ error: error.message });
+  }
+});
 
 app.get('/api/settings/rss', (_request, response) => response.json({ feeds: normalizeRssFeeds(store.getSetting('rss.feeds', [])) }));
 app.put('/api/settings/rss', (request, response) => {

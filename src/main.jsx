@@ -969,6 +969,10 @@ function SettingsPage({ account, onSave, desktopSupported, desktopConfig, onSave
   const [rssBusy, setRssBusy] = useState(false);
   const [rssError, setRssError] = useState('');
   const [rssLoaded, setRssLoaded] = useState(false);
+  const [hotPlatforms, setHotPlatforms] = useState([]);
+  const [hotSelected, setHotSelected] = useState([]);
+  const [hotBusy, setHotBusy] = useState(false);
+  const [hotError, setHotError] = useState('');
   useEffect(() => {
     setName(account?.name ?? '稿序实验室'); setType(account?.type ?? '服务号'); setProfile(account?.profile ?? '');
     setNeedOpenComment(Boolean(account?.needOpenComment)); setOnlyFansCanComment(Boolean(account?.onlyFansCanComment));
@@ -981,6 +985,24 @@ function SettingsPage({ account, onSave, desktopSupported, desktopConfig, onSave
       .finally(() => { if (!stopped) setRssLoaded(true); });
     return () => { stopped = true; };
   }, []);
+  useEffect(() => {
+    let stopped = false;
+    api('/settings/hot-platforms')
+      .then(result => { if (!stopped) { setHotPlatforms(result?.platforms ?? []); setHotSelected(result?.selected ?? []); setHotError(''); } })
+      .catch(error => { if (!stopped) setHotError(error.message); });
+    return () => { stopped = true; };
+  }, []);
+  const toggleHotPlatform = id => setHotSelected(current => current.includes(id) ? current.filter(item => item !== id) : [...current, id]);
+  const saveHotPlatforms = async () => {
+    if (!hotSelected.length) { setHotError('至少选择一个热搜平台'); return; }
+    setHotBusy(true); setHotError('');
+    try {
+      const result = await api('/settings/hot-platforms', { method: 'PUT', body: { platforms: hotSelected } });
+      setHotSelected(result?.selected ?? hotSelected);
+      notify?.('热搜平台已保存');
+    } catch (error) { setHotError(error.message); notify?.(error.message, 'error'); }
+    finally { setHotBusy(false); }
+  };
   const saveRss = async () => {
     setRssBusy(true); setRssError('');
     try {
@@ -1000,6 +1022,7 @@ function SettingsPage({ account, onSave, desktopSupported, desktopConfig, onSave
   return <><SectionTitle eyebrow="账号与偏好 / SETTINGS" title="公众号设置" subtitle="配置模型、公众号接口与发布确认策略。" /><div className="settings-layout"><div className="settings-main">
     <section className="settings-section"><div className="settings-heading"><div><h2>公众号账号</h2><p>账号信息用于生成更符合定位的选题和文章。</p></div><span className={`account-state ${account?.publisherReady ? 'is-connected' : ''}`}><i />{account?.publisherReady ? '发布接口就绪' : '发布接口未配置'}</span></div><div className="form-grid"><label className="form-field"><span>账号名称</span><input value={name} onChange={event => setName(event.target.value)} /></label><label className="form-field"><span>账号类型</span><select value={type} onChange={event => setType(event.target.value)}><option>服务号</option><option>订阅号</option></select></label><label className="form-field full-field"><span>账号定位</span><textarea value={profile} onChange={event => setProfile(event.target.value)} rows={3} placeholder="填写账号定位" /></label></div><div className="settings-save"><span>账号定位保存在本地数据库。</span><button className="button primary-button" onClick={() => onSave({ name, type, profile, needOpenComment: needOpenComment ? 1 : 0, onlyFansCanComment: onlyFansCanComment ? 1 : 0 })}><Check size={15} />保存账号设置</button></div></section>
     <section className="settings-section"><div className="settings-heading"><div><h2>发布参数</h2><p>创建公众号草稿时使用的评论开关，保存后对新草稿生效。</p></div></div><div className="form-grid"><div className="form-field"><span>留言评论</span><div className="settings-toggle-row"><Toggle checked={needOpenComment} onChange={setNeedOpenComment} label="创建草稿时开放留言评论" /><span className="settings-toggle-note">{needOpenComment ? '新草稿开放留言' : '新草稿关闭留言'}</span></div></div><div className="form-field"><span>仅粉丝可评论</span><div className="settings-toggle-row"><Toggle checked={onlyFansCanComment} onChange={setOnlyFansCanComment} disabled={!needOpenComment} label="仅粉丝可评论" /><span className="settings-toggle-note">{needOpenComment ? (onlyFansCanComment ? '仅关注者可留言' : '所有读者可留言') : '需先开放留言'}</span></div></div></div><div className="settings-save"><span>评论参数随草稿一起提交到公众号接口。</span><button className="button primary-button" onClick={savePublishParams}><Check size={15} />保存发布参数</button></div></section>
+    <section className="settings-section"><div className="settings-heading"><div><h2>热搜平台</h2><p>「热点＋阅读分析」会聚合所选平台的热搜；至少保留一个。</p></div><TrendingUp size={17} /></div><div className="settings-toggle-row" style={{flexWrap:'wrap',gap:'10px'}}>{hotPlatforms.map(platform => <label key={platform.id} className="desktop-clear-secret" title={platform.description}><input type="checkbox" aria-label={`启用 ${platform.name}`} checked={hotSelected.includes(platform.id)} disabled={hotBusy} onChange={() => toggleHotPlatform(platform.id)} />{platform.name}</label>)}</div>{!hotPlatforms.length && !hotError && <p className="settings-data-note">正在读取平台列表…</p>}{hotError && <div className="wechat-error" role="alert"><CircleHelp size={14} /><span>{hotError}</span></div>}<div className="settings-save"><span>{hotSelected.length ? `已选 ${hotSelected.length} 个平台` : '尚未选择平台'}</span><button className="button primary-button" onClick={saveHotPlatforms} disabled={hotBusy}>{hotBusy ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}保存平台</button></div></section>
     <section className="settings-section"><div className="settings-heading"><div><h2>RSS 订阅源</h2><p>选题分析会读取这些订阅源；每行一个地址，留空表示不使用 RSS。</p></div><Rss size={17} /></div><label className="form-field"><span>订阅源地址 · 每行一个</span><textarea aria-label="RSS 订阅源地址" rows={5} value={rssFeeds} disabled={rssBusy} onChange={event => setRssFeeds(event.target.value)} placeholder={'https://example.com/feed.xml\nhttps://example.org/rss'} /></label>{rssError && <div className="wechat-error" role="alert"><CircleHelp size={14} /><span>{rssError}</span></div>}<div className="settings-save"><span>{rssLoaded ? `当前 ${rssFeeds.split('\n').map(line => line.trim()).filter(Boolean).length} 个订阅源` : '正在读取订阅源…'}</span><button className="button primary-button" onClick={saveRss} disabled={rssBusy}>{rssBusy ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}保存订阅源</button></div></section>
     <section className="settings-section"><div className="settings-heading"><div><h2>数据</h2><p>导出工作区 JSON 或备份 SQLite 数据库；文件会下载到本机。</p></div><DatabaseBackup size={17} /></div><div className="settings-data-actions"><a className="button secondary-button" href="/api/export" download aria-label="导出工作区 JSON"><Download size={14} />导出 JSON</a><a className="button secondary-button" href="/api/backup" download aria-label="备份 SQLite 数据库"><DatabaseBackup size={14} />备份 SQLite</a></div><p className="settings-data-note">备份包含全部文章、选题与任务记录，请妥善保存。</p></section>
     <DesktopConfigForm supported={desktopSupported} config={desktopConfig} busy={desktopConfigBusy} onSave={onSaveDesktopConfig} onImport={onImportDesktopConfig} />

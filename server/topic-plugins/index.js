@@ -1,4 +1,5 @@
-import {analyzeReading,fetchHotBoard} from '../topic-research-data.js';
+import {analyzeReading} from '../topic-research-data.js';
+import {fetchMultiPlatformHotspots,normalizeHotPlatformIds,hotPlatforms,defaultHotPlatformIds} from '../hot-sources.js';
 
 const rssMaxFeeds = 20;
 const rssMaxItems = 30;
@@ -92,12 +93,18 @@ async function fetchFeedItems(feed,{fetchImpl,timeoutMs=rssTimeoutMs}={}) {
 }
 
 let configuredFeedReader = null;
+// 热搜平台选择同样只有一个真源：设置页写入 store，插件通过注册的读取器取用。
+let configuredPlatformReader = null;
 /** 宿主在注册插件前注入订阅源读取器（设置不存在时不返回订阅源）。 */
 export function configureRssFeeds(reader) {
   configuredFeedReader = typeof reader === 'function' ? reader : null;
 }
 
-export function createTopicPlugins({hotSource=fetchHotBoard,fetchImpl=fetch,store=null,readFeeds=null}={}) {
+export function configureHotPlatforms(reader) {
+  configuredPlatformReader = typeof reader === 'function' ? reader : null;
+}
+
+export function createTopicPlugins({hotSource=null,fetchImpl=fetch,store=null,readFeeds=null,readPlatforms=null,hotspotFetcher=fetchMultiPlatformHotspots}={}) {
   const readingStep={id:'reading',label:'分析近期阅读'};
   const modelStep={id:'generate',label:'AI 综合生成'};
   const rssFeeds=()=>{
@@ -107,12 +114,32 @@ export function createTopicPlugins({hotSource=fetchHotBoard,fetchImpl=fetch,stor
     if(store&&typeof store.getSetting==='function')return normalizeRssFeeds(store.getSetting('rss.feeds',[]));
     return [];
   };
+  const hotPlatformIds=()=>{
+    if(typeof readPlatforms==='function')return normalizeHotPlatformIds(readPlatforms());
+    if(configuredPlatformReader)return normalizeHotPlatformIds(configuredPlatformReader());
+    if(store&&typeof store.getSetting==='function')return normalizeHotPlatformIds(store.getSetting('hot.platforms',defaultHotPlatformIds));
+    return [...defaultHotPlatformIds];
+  };
   return [
     {
-      manifest:{id:'topic-hot-reading',name:'热点＋阅读分析',version:'1.0.0',apiVersion:'1',type:'topic-generator',description:'结合百度热搜、近期阅读表现与账号定位生成选题。',permissions:['network:top.baidu.com','wechat.metrics.read','model.generate'],actions:['generate'],events:['topic.discovered'],configSchema:{},topicGeneration:{steps:[{id:'hotspots',label:'获取今日热搜'},readingStep,modelStep],requiresHotspots:true,requiresArticles:false}},
+      manifest:{id:'topic-hot-reading',name:'热点＋阅读分析',version:'1.1.0',apiVersion:'1',type:'topic-generator',description:'聚合微博、抖音等平台热搜，结合近期阅读表现与账号定位生成选题。',permissions:['network:weibo.com','network:douyin.com','network:top.baidu.com','wechat.metrics.read','model.generate'],actions:['generate'],events:['topic.discovered'],configSchema:{},topicGeneration:{steps:[{id:'hotspots',label:'聚合多平台热搜'},readingStep,modelStep],requiresHotspots:true,requiresArticles:false}},
       execute:async(_action,input,context)=>{
         let hotspots=[];
-        await context.step('hotspots',async()=>{hotspots=await hotSource();context.setEvidence({hotspots});});
+        await context.step('hotspots',async()=>{
+          const platforms=hotPlatformIds();
+          const names=platforms.map(id=>hotPlatforms.find(item=>item.id===id)?.name??id).join('、');
+          context.setEvidence({platforms,platformNames:names});
+          // 显式注入的 hotSource 优先（测试与自定义场景）；否则走多平台聚合。
+          if(typeof hotSource==='function'){
+            hotspots=await hotSource();
+            context.setEvidence({hotspots});
+            return;
+          }
+          const result=await hotspotFetcher(platforms,{fetchImpl});
+          hotspots=result.hotspots;
+          const warnings=result.warnings.map(item=>item.message);
+          context.setEvidence({hotspots,platformNames:names,warnings});
+        });
         return generateFromReading(input,context,hotspots,false);
       },
     },
