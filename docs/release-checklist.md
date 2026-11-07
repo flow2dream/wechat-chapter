@@ -2,7 +2,7 @@
 
 本文件记录「稿序」桌面版的打包、签名、公证与自动更新现状与待办。范围限定为 macOS 本地单用户 MVP：**不做** Windows / Linux 打包、**不做**多租户、插件沙箱与插件市场。
 
-版本：`0.2.17`（`package.json` 的 `version` 与 `build.directories.output` 两处同步）。
+版本：`0.2.18`（`package.json` 的 `version` 与 `build.directories.output` 两处同步）。
 
 ## 1. 打包
 
@@ -18,22 +18,22 @@
 | `build.mac.icon` | `assets/app.icns`（源脚本 `scripts/create-mac-icon.swift`） |
 | `build.mac.target` | `dmg`、`zip` |
 | `build.mac.category` | `public.app-category.productivity` |
-| 输出目录 | `release/v0.2.17/` |
+| 输出目录 | `release/v0.2.18/` |
 
 `asarUnpack` 与 `files` 都保留 `server/**`：服务端代码与 `node:sqlite` 原生模块必须在 asar 之外才能被 Node 子进程加载。测试文件通过 `!**/*.test.js` 排除，避免把用例打进安装包。
 
 ### 命令
 
 ```bash
-npm run build:desktop   # vite build + electron-builder --mac dir → release/v0.2.17/mac-arm64/稿序.app
-npm run dist:mac        # vite build + electron-builder --mac dmg zip → release/v0.2.17/*.dmg / *.zip
+npm run build:desktop   # vite build + electron-builder --mac dir → release/v0.2.18/mac-arm64/稿序.app
+npm run dist:mac        # vite build + electron-builder --mac dmg zip → release/v0.2.18/*.dmg / *.zip
 ```
 
 `--mac dir` 只产出可运行的 `.app` 目录，不打 DMG/ZIP，用于本地快速验证；`dist:mac` 才产出可分发的安装包与增量更新用的 blockmap。
 
 ### 打包前检查
 
-1. `npm test` 全绿（当前 228 条）。
+1. `npm test` 全绿（当前 249 条）。
 2. `npm run build` 通过，`dist/` 为最新产物——`electron-builder` 直接拷 `dist/`，不会再跑一次 vite。
 3. `node scripts/e2e-api.mjs` 全通过（真实 server 进程 + 临时 DATA_DIR，不联网）。
 4. `package.json` 的 `version` 与 `build.directories.output` 版本号一致，`package-lock.json` 根 `version` 同步。
@@ -231,3 +231,51 @@ npx electron-builder --mac dir --config.electronDist=node_modules/electron/dist
 - [ ] Windows / Linux 打包（本版本明确不做）
 - [ ] 多租户与登录权限、第三方插件沙箱、插件市场（本版本明确不做）
 - [ ] 打包机预置 Electron 与 app-builder 缓存，避免依赖网络（工程化改进）
+- [ ] 在非沙箱终端产出 DMG（`hdiutil` 在受限会话被禁，ZIP 已可用）
+- [ ] 取得 Developer ID 后重签名并公证（当前仅 Apple Development，产物不可分发）
+## 8. 本次实测（0.2.18）
+
+结论先行：`.app` 与 **ZIP 已产出并可用**；**DMG 无法在当前环境生成**（`hdiutil` 被禁）；签名仍为 ad-hoc，不可分发。
+
+| 项 | 结果 |
+| --- | --- |
+| `npm test` | **通过**，249/249（0 fail / 0 skipped） |
+| `npm run build` | **通过**，`dist/assets/index-CnlodG0K.js` 453.69 kB、`index-6M7nmXZ3.css` 109.56 kB |
+| `.app` | **已生成** `release/v0.2.18/mac-arm64/稿序.app`（355 MB，arm64，`CFBundleShortVersionString=0.2.18`） |
+| ZIP | **已生成并校验** `release/v0.2.18-dist/稿序-0.2.18-arm64-mac.zip`（119 MB，5390 文件，含 `_CodeSignature`） |
+| DMG | **未生成**，`dmgbuild` 内 `hdiutil create` 被拒（见下） |
+| 签名 | ad-hoc（`codesign --force --deep --sign -`），`codesign --verify --deep --strict` **退出码 0**；`Identifier=cn.api.relaycore.wechat-publisher`，`TeamIdentifier=not set` |
+| 公证 | 未做（无 Developer ID） |
+| 启动验证 | 进程驻留至超时（`EXIT=124`），**登录崩溃已修复**（见下） |
+
+### 缓存变量部分生效（修正 0.2.17 的结论）
+
+0.2.17 记录称「`ELECTRON_BUILDER_CACHE` 在该路径不生效」。本次实测：它**对 builder toolset 生效**，对 Electron 二进制下载不生效。
+`app-builder-lib/out/util/electronGet.js` 的 `downloadBuilderToolset()` 调用 `getCacheDirectory({ allowEnvVarOverride: true })`，因此指向工作区可写目录后，`7zip` 与 `dmgbuild` 的下载/解压成功落到 `.cache/electron-builder/`。
+需要绝对路径，且 `path.parse(env).root` 非空才采用。
+
+```bash
+ELECTRON_BUILDER_CACHE="$PWD/.cache/electron-builder" \
+CSC_IDENTITY_AUTO_DISCOVERY=false \
+npx electron-builder --mac dmg zip --prepackaged "release/v0.2.18/mac-arm64/稿序.app" \
+  --config.directories.output=release/v0.2.18-dist
+```
+
+### DMG 失败：hdiutil 被沙箱禁止
+
+```
+hdiutil: create failed - 操作不被允许
+dmgbuild process failed 1
+```
+
+独立复现（最小用例）：`hdiutil create -size 5m -fs HFS+ -volname probe probe.dmg` → `HDIUTIL_EXIT=1`，同样报「操作不被允许」。即当前会话不能创建任何磁盘映像，与 electron-builder、证书、网络都无关。ZIP 目标不受影响（不调用 hdiutil），已成功。
+
+要在本机产出 DMG，需在**有完整磁盘权限的终端**（非受限沙箱）里执行同一命令；`--mac dmg` 在那边应当直接可用。
+
+### 顺带修复：钥匙串不可用导致应用无法启动
+
+0.2.18 之前的 `loadDesktopConfig()` 在 `safeStorage.isEncryptionAvailable()` 为假时直接 `throw`，`whenReady().catch` 弹错误框并 `app.quit()`——用户连设置页都进不去。同理解密失败（换签名后旧配置解不开）也会中断启动。
+
+改为降级：抽出具名函数 `mergeSavedDesktopConfig()`（`electron/desktop-config.mjs`），三种失败情形（钥匙串不可用 / 无法解密 / 格式无效）都只产生 `warning` 并继续启动，警告通过 `desktop:config:get` 的 `warning` 字段传到设置页顶部；另加 `encryptionAvailable` 字段，为 false 时提示「当前无法加密保存新凭据」。**保存**路径仍严格拒绝（不能明文落盘）。
+
+新增 2 条单测覆盖四种降级分支与字段合并白名单。启动日志复验：不再出现 `Desktop startup failed: 系统安全存储不可用`。

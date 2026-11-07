@@ -1,3 +1,38 @@
+const desktopConfigKeys = ['imageBaseUrl', 'imageModel', 'imageApiKey', 'modelBaseUrl', 'modelName', 'modelApiKey', 'wechatAppId', 'wechatAppSecret', 'wechatThumbMediaId'];
+
+/**
+ * 合并已保存的桌面配置。
+ *
+ * 关键约定：读取失败不得阻止应用启动。钥匙串不可用、配置文件损坏或由另一份签名
+ * 写入而无法解密时，降级为「使用环境变量配置 + 警告」，让用户仍能进设置页修复；
+ * 只有在保存时（需要真正加密）才拒绝并明确报错。
+ */
+export function mergeSavedDesktopConfig(base, { encrypted, encryptionAvailable, decryptString } = {}) {
+  if (!encrypted) return { config: { ...base }, warning: '' };
+  if (!encryptionAvailable) {
+    return {
+      config: { ...base },
+      warning: '系统安全存储（钥匙串）当前不可用，已跳过本机保存的接口配置，本次启动使用环境变量或空配置。解锁钥匙串后重启应用即可恢复；期间保存的配置需要重新填写。',
+    };
+  }
+  let saved;
+  try { saved = JSON.parse(decryptString(encrypted)); }
+  catch {
+    return {
+      config: { ...base },
+      warning: '已保存的桌面配置无法解密（可能是更换应用签名或配置损坏），已跳过；请在设置页重新保存接口配置。',
+    };
+  }
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+    return { config: { ...base }, warning: '已保存的桌面配置格式无效，已跳过；请在设置页重新保存接口配置。' };
+  }
+  const config = { ...base };
+  for (const key of desktopConfigKeys) {
+    if (typeof saved[key] === 'string') config[key] = saved[key];
+  }
+  return { config, warning: '' };
+}
+
 function boundedString(value, field, maxLength, fallback) {
   if (value === undefined) return fallback;
   if (typeof value !== 'string') throw new Error(`${field} must be a string`);

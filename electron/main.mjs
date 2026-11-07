@@ -6,7 +6,7 @@ import { app, BrowserWindow, WebContentsView, dialog, ipcMain, safeStorage, sess
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { parseWechatSpreadsheet } from './wechat-csv.mjs';
 import { filterWechatItemsByDays, normalizeCollectionDays, uniqueWechatMetrics, wechatMetricPeriod } from './wechat-collection.mjs';
-import { validateDesktopConfig } from './desktop-config.mjs';
+import { validateDesktopConfig, mergeSavedDesktopConfig } from './desktop-config.mjs';
 import {
   extractWechatArticleTitle,
   extractWechatDateLabel,
@@ -37,6 +37,8 @@ let shuttingDown = false;
 let wechatVisible = false;
 let requestedBounds = null;
 let desktopConfig = null;
+// 已保存配置未能加载时的降级原因；非空时设置页会提示用户去修复。
+let desktopConfigWarning = '';
 let wechatLoadError = '';
 let wechatCollectionActive = false;
 let wechatLoginNavigator;
@@ -336,16 +338,17 @@ async function loadDesktopConfig() {
     wechatAppSecret: process.env.WECHAT_APP_SECRET ?? '',
     wechatThumbMediaId: process.env.WECHAT_THUMB_MEDIA_ID ?? '',
   };
-  let encrypted;
+  let encrypted = null;
   try { encrypted = await readFile(desktopConfigPath()); }
-  catch (error) { if (error.code === 'ENOENT') return; throw error; }
-  if (!safeStorage.isEncryptionAvailable()) throw new Error('系统安全存储不可用，无法读取已保存的桌面配置');
-  let saved;
-  try { saved = JSON.parse(safeStorage.decryptString(encrypted)); }
-  catch { throw new Error('桌面配置无法解密，请重新保存接口配置'); }
-  for (const key of ['imageBaseUrl', 'imageModel', 'imageApiKey', 'modelBaseUrl', 'modelName', 'modelApiKey', 'wechatAppId', 'wechatAppSecret', 'wechatThumbMediaId']) {
-    if (typeof saved[key] === 'string') desktopConfig[key] = saved[key];
-  }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  // 读取失败只降级为警告：钥匙串不可用或配置无法解密时，应用仍须能启动让用户修复。
+  const merged = mergeSavedDesktopConfig(desktopConfig, {
+    encrypted,
+    encryptionAvailable: safeStorage.isEncryptionAvailable(),
+    decryptString: value => safeStorage.decryptString(value),
+  });
+  desktopConfig = merged.config;
+  desktopConfigWarning = merged.warning;
   applyDesktopConfigToEnvironment();
 }
 
@@ -372,6 +375,8 @@ function publicDesktopConfig() {
     wechatAppId: desktopConfig.wechatAppId,
     wechatAppSecretConfigured: Boolean(desktopConfig.wechatAppSecret),
     wechatThumbMediaIdConfigured: Boolean(desktopConfig.wechatThumbMediaId),
+    encryptionAvailable: safeStorage.isEncryptionAvailable(),
+    warning: desktopConfigWarning,
   };
 }
 
