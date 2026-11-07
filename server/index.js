@@ -3,26 +3,61 @@ import {renderArticle} from './article-renderer.js';
 import {saveMedia,listMedia,readMedia} from './article-media.js';
 import {transformArticle,validateArticleOptions} from './article-pipeline.js';
 import { createTopicResearch } from './topic-research.js';
+import { configureRssFeeds, normalizeRssFeeds } from './topic-plugins/index.js';
+import { createScheduler } from './scheduler.js';
+import { backupDatabase, exportBundle, exportFilename } from './backup.js';
 import express from 'express';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { store } from './store.js';
 import { createBuiltInPlugins } from './plugin-registry.js';
-import { createAgentService } from './agent.js';
+import { createAgentService, recoverInterruptedWorkflows } from './agent.js';
 import { ModelGateway } from './model-gateway.js';
 import { WechatPublisher } from './wechat-publisher.js';
 import { validateWechatSyncPayload } from './wechat-sync.js';
 
 const app = express();
-const wechatPublisher = new WechatPublisher();
-const plugins = createBuiltInPlugins({ publisher: wechatPublisher });
+const wechatPublisher = new WechatPublisher({ store });
+const plugins = createBuiltInPlugins({ publisher: wechatPublisher, store });
 for (const plugin of plugins.list()) {
   plugins.setEnabled(plugin.manifest.id, store.getSetting(`plugin:${plugin.manifest.id}`, plugin.enabled));
 }
 const modelGateway = new ModelGateway();
 const topicResearch = createTopicResearch({store,modelGateway,registry:plugins});
 const agent = createAgentService({ registry: plugins, store, modelGateway });
+
+// 排期发布：复用审批通过后的发布流程（agent.publishApproved 一旦由发布链路提供即自动改走它）。
+function schedulingPublisher() {
+  return async (workflow, { recovered = false } = {}) => {
+    const current = store.getWorkflow(workflow.id);
+    if (!current || current.status !== 'scheduled') return;
+    const scheduledAt = current.publication?.scheduledAt ?? null;
+    const at = new Date().toISOString();
+    // 回到待审批再走一遍已导出的发布流程，避免重复实现提交/核对逻辑。
+    current.status = 'awaiting_approval';
+    current.publication = { ...(current.publication ?? {}), status: 'awaiting_approval', scheduledAt };
+    current.steps.push({ id: randomUUID(), at, name: recovered ? '补发已到期排期' : '排期到期', status: 'completed', detail: recovered
+      ? `应用停机期间错过排期（计划 ${scheduledAt}），已立即补发。`
+      : `排期到期（计划 ${scheduledAt}），开始发布。` });
+    store.saveWorkflow(current);
+    store.addAudit({ id: randomUUID(), action: recovered ? 'publication.schedule_recovered' : 'publication.schedule_started', actor: 'scheduler', targetId: current.id, detail: scheduledAt ?? '', createdAt: at });
+    try {
+      if (typeof agent.publishApproved === 'function') return await agent.publishApproved(current.id);
+      return await agent.approveTask(current.id, 'approve');
+    } catch (error) {
+      // 发布流程本身抛出时把任务放回排期，下一次 tick 会重试而不是停在待审批。
+      const retry = store.getWorkflow(current.id);
+      if (retry && retry.status === 'awaiting_approval') {
+        retry.status = 'scheduled';
+        retry.publication = { ...(retry.publication ?? {}), status: 'scheduled', scheduledAt };
+        store.saveWorkflow(retry);
+      }
+      throw error;
+    }
+  };
+}
+const scheduler = createScheduler({ store, publishDue: schedulingPublisher(), intervalMs: Number(process.env.SCHEDULER_INTERVAL_MS ?? 30_000) });
 const here = dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT ?? 3001);
 const host = process.env.HOST ?? '127.0.0.1';
@@ -87,8 +122,22 @@ app.post('/api/topics/:id/collect', (request, response) => {
   store.addAudit({ id: randomUUID(), action: 'topic.collected', actor: 'workspace-owner', targetId: topic.id, detail: topic.title, createdAt: new Date().toISOString() });
   return response.json(topic);
 });
+app.delete('/api/topics/:id', (request, response) => {
+  const topic = store.getTopic(request.params.id);
+  if (!topic) return response.status(404).json({ error: '选题不存在' });
+  store.deleteTopic(topic.id);
+  store.addAudit({ id: randomUUID(), action: 'topic.deleted', actor: 'workspace-owner', targetId: topic.id, detail: topic.title, createdAt: new Date().toISOString() });
+  return response.json({ ok: true });
+});
 
 app.get('/api/articles', (_request, response) => response.json(store.articles()));
+app.get('/api/articles/page', (request, response) => {
+  const limit = Math.min(100, Math.max(1, Number.parseInt(request.query.limit, 10) || 20));
+  const offset = Math.max(0, Number.parseInt(request.query.offset, 10) || 0);
+  const query = String(request.query.q ?? '').trim().slice(0, 200);
+  const status = String(request.query.status ?? '').trim().slice(0, 40);
+  return response.json(store.articlePage({ limit, offset, query, status }));
+});
 app.post('/api/articles', (request, response) => {
   const title = String(request.body.title ?? '').trim().slice(0, 64);
   const article = store.saveArticle({
@@ -103,6 +152,13 @@ app.get('/api/articles/:id', (request, response) => {
   const article = store.getArticle(request.params.id);
   return article ? response.json(article) : response.status(404).json({ error: '文章不存在' });
 });
+app.delete('/api/articles/:id', (request, response) => {
+  const article = store.getArticle(request.params.id);
+  if (!article) return response.status(404).json({ error: '文章不存在' });
+  store.deleteArticle(article.id);
+  store.addAudit({ id: randomUUID(), action: 'article.deleted', actor: 'workspace-owner', targetId: article.id, detail: article.title, createdAt: new Date().toISOString() });
+  return response.json({ ok: true });
+});
 
 app.get('/api/wechat/content', (request, response) => {
   const limit = Math.min(500, Math.max(1, Number.parseInt(request.query.limit, 10) || 100));
@@ -113,6 +169,62 @@ app.get('/api/wechat/content', (request, response) => {
   return response.json({ items: store.wechatContents({ accountId, pageType, query, limit, offset }), limit, offset });
 });
 app.get('/api/wechat/daily', (_request, response) => response.json(store.wechatDailyAnalytics()));
+
+function draftRecords() {
+  return store.workflows()
+    .filter(workflow => workflow.publication?.draftId)
+    .map(workflow => ({
+      mediaId: workflow.publication.draftId,
+      title: workflow.publication.title ?? store.getArticle(workflow.result?.articleId)?.title ?? workflow.prompt ?? '',
+      articleId: workflow.result?.articleId ?? null,
+      workflowId: workflow.id,
+      createdAt: workflow.publication.createdAt ?? workflow.createdAt,
+      status: workflow.publication.status ?? 'unknown',
+    }))
+    .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
+}
+
+app.get('/api/wechat/drafts', (_request, response) => {
+  response.json({ items: draftRecords(), configured: wechatPublisher.configured });
+});
+
+app.get('/api/wechat/covers', (_request, response) => {
+  response.json({ items: store.getSetting('wechat.covers', []) });
+});
+
+app.post('/api/wechat/cover', express.raw({ type: ['image/png', 'image/jpeg'], limit: '8mb' }), async (request, response) => {
+  if (!wechatPublisher.configured) return response.status(400).json({ error: '公众号接口未配置；请设置 WECHAT_APP_ID 和 WECHAT_APP_SECRET' });
+  if (!Buffer.isBuffer(request.body) || request.body.length === 0) return response.status(400).json({ error: '请上传 PNG 或 JPEG 封面图片' });
+  try {
+    const uploaded = await wechatPublisher.execute('uploadCover', { buffer: request.body });
+    const cover = { mediaId: uploaded.mediaId, url: uploaded.url, name: String(request.query.name ?? '').slice(0, 100), createdAt: new Date().toISOString() };
+    const covers = [...store.getSetting('wechat.covers', []).filter(item => item.mediaId !== cover.mediaId), cover].slice(-50);
+    store.saveSetting('wechat.covers', covers);
+    store.addAudit({ id: randomUUID(), action: 'wechat.cover_uploaded', actor: 'workspace-owner', targetId: cover.mediaId, detail: cover.name, createdAt: cover.createdAt });
+    return response.status(201).json({ mediaId: cover.mediaId, url: cover.url, name: cover.name });
+  } catch (error) {
+    return response.status(400).json({ error: error.message });
+  }
+});
+
+app.delete('/api/wechat/drafts/:mediaId', async (request, response) => {
+  if (!wechatPublisher.configured) return response.status(400).json({ error: '公众号接口未配置，无法删除草稿；请设置 WECHAT_APP_ID 和 WECHAT_APP_SECRET' });
+  const mediaId = String(request.params.mediaId ?? '').trim();
+  if (!mediaId) return response.status(400).json({ error: '缺少草稿 media_id' });
+  try {
+    await wechatPublisher.execute('deleteDraft', { mediaId });
+  } catch (error) {
+    return response.status(502).json({ error: error.message });
+  }
+  const now = new Date().toISOString();
+  for (const workflow of store.workflows()) {
+    if (workflow.publication?.draftId !== mediaId) continue;
+    workflow.publication = { ...workflow.publication, status: 'deleted', deletedAt: now };
+    store.saveWorkflow(workflow);
+    store.addAudit({ id: randomUUID(), action: 'wechat.draft_deleted', actor: 'workspace-owner', targetId: workflow.id, detail: mediaId, createdAt: now });
+  }
+  return response.json({ ok: true });
+});
 
 app.get('/api/wechat/sync-runs', (request, response) => {
   const limit = Math.min(200, Math.max(1, Number.parseInt(request.query.limit, 10) || 50));
@@ -171,14 +283,60 @@ app.post('/api/tasks/:id/replay', async (request, response) => {
     return response.status(404).json({ error: error.message });
   }
 });
+app.post('/api/tasks/:id/reconcile', async (request, response) => {
+  const result = await agent.reconcileTask(request.params.id);
+  return response.status(result.httpStatus).json(result.body);
+});
 app.post('/api/tasks/:id/approval', async (request, response) => {
+  const decision = request.body.decision === 'reject' ? 'reject' : 'approve';
+  const rawScheduledAt = request.body.scheduledAt;
+  // 只有未来的合法时间才进入排期；空值、过去或非法时间保持原有的立即发布行为。
+  const scheduledAt = typeof rawScheduledAt === 'string' && rawScheduledAt.trim() ? rawScheduledAt.trim() : '';
+  if (decision === 'approve' && scheduledAt) {
+    const at = Date.parse(scheduledAt);
+    if (!Number.isFinite(at)) return response.status(400).json({ error: '定时发布时间格式无效，请使用 ISO 时间' });
+    if (at > Date.now()) {
+      const workflow = store.getWorkflow(request.params.id);
+      if (!workflow || workflow.status !== 'awaiting_approval') return response.status(409).json({ error: '任务当前不在待审批状态' });
+      const iso = new Date(at).toISOString();
+      workflow.status = 'scheduled';
+      workflow.scheduledAt = iso;
+      workflow.publication = { ...(workflow.publication ?? {}), status: 'scheduled', scheduledAt: iso };
+      workflow.approvals = workflow.approvals ?? [];
+      workflow.approvals.push({ id: randomUUID(), decision: 'schedule', actor: 'workspace-owner', at: new Date().toISOString(), scheduledAt: iso });
+      workflow.steps.push({ id: randomUUID(), at: new Date().toISOString(), name: '已排期', status: 'waiting', detail: `已排期至 ${iso}，到期后由定时发布服务提交公众号发布。` });
+      store.saveWorkflow(workflow);
+      store.addAudit({ id: randomUUID(), action: 'publication.scheduled', actor: 'workspace-owner', targetId: workflow.id, detail: iso, createdAt: new Date().toISOString() });
+      const saved = store.getWorkflow(workflow.id);
+      // 契约要求返回 {workflow}；前端审批回调直接使用整个响应体，因此同时展开任务字段。
+      return response.json({ ...saved, workflow: saved });
+    }
+  }
   try {
-    const workflow = await agent.approveTask(request.params.id, request.body.decision === 'reject' ? 'reject' : 'approve');
+    const workflow = await agent.approveTask(request.params.id, decision);
     return response.json(workflow);
   } catch (error) {
     return response.status(409).json({ error: error.message });
   }
 });
+
+app.post('/api/tasks/:id/schedule/cancel', (request, response) => {
+  const workflow = store.getWorkflow(request.params.id);
+  if (!workflow) return response.status(404).json({ error: '任务不存在' });
+  if (workflow.status !== 'scheduled') return response.status(400).json({ error: `任务当前状态为「${workflow.status}」，只有已排期的任务可以取消排期` });
+  const at = new Date().toISOString();
+  const previous = workflow.publication?.scheduledAt ?? workflow.scheduledAt ?? null;
+  workflow.status = 'awaiting_approval';
+  delete workflow.scheduledAt;
+  workflow.publication = { ...(workflow.publication ?? {}), status: 'awaiting_approval' };
+  delete workflow.publication.scheduledAt;
+  workflow.steps.push({ id: randomUUID(), at, name: '取消排期', status: 'completed', detail: `已取消原定 ${previous ?? '未记录'} 的定时发布，任务回到待审批。` });
+  store.saveWorkflow(workflow);
+  store.addAudit({ id: randomUUID(), action: 'publication.schedule_cancelled', actor: 'workspace-owner', targetId: workflow.id, detail: previous ?? '', createdAt: at });
+  return response.json({ workflow: store.getWorkflow(workflow.id) });
+});
+
+app.get('/api/scheduler', (_request, response) => response.json(scheduler.status()));
 
 app.get('/api/plugins', (_request, response) => response.json(plugins.list()));
 app.patch('/api/plugins/:id', (request, response) => {
@@ -203,11 +361,14 @@ app.get('/api/settings/account', (_request, response) => response.json({
 }));
 app.put('/api/settings/account', (request, response) => {
   const current = store.getSetting('account', { name: '稿序实验室', type: '服务号' });
+  const flag = (value, fallback) => (value === 0 || value === 1 || value === '0' || value === '1' ? Number(value) : fallback);
   const account = {
     ...current,
     name: String(request.body.name ?? current.name).slice(0, 80),
     type: ['服务号', '订阅号'].includes(request.body.type) ? request.body.type : current.type,
     profile: String(request.body.profile ?? '').slice(0, 500),
+    needOpenComment: flag(request.body.needOpenComment, current.needOpenComment ?? 0),
+    onlyFansCanComment: flag(request.body.onlyFansCanComment, current.onlyFansCanComment ?? 0),
     releaseApprovalRequired: true,
   };
   store.saveSetting('account', account);
@@ -216,6 +377,43 @@ app.put('/api/settings/account', (request, response) => {
 });
 
 app.get('/api/audit', (_request, response) => response.json(store.audit().slice(0, 100)));
+
+app.get('/api/settings/rss', (_request, response) => response.json({ feeds: normalizeRssFeeds(store.getSetting('rss.feeds', [])) }));
+app.put('/api/settings/rss', (request, response) => {
+  try {
+    const feeds = normalizeRssFeeds(request.body?.feeds ?? [], { strict: true });
+    store.saveSetting('rss.feeds', feeds);
+    store.addAudit({ id: randomUUID(), action: 'rss.feeds_updated', actor: 'workspace-owner', targetId: 'rss', detail: `${feeds.length} 个订阅源`, createdAt: new Date().toISOString() });
+    return response.json({ feeds });
+  } catch (error) {
+    return response.status(400).json({ error: error.message });
+  }
+});
+
+app.get('/api/export', (_request, response) => {
+  try {
+    const bundle = exportBundle(store);
+    response.set('Content-Type', 'application/json; charset=utf-8');
+    response.set('Content-Disposition', `attachment; filename="${exportFilename(new Date(bundle.exportedAt))}"`);
+    return response.send(JSON.stringify(bundle, null, 2));
+  } catch (error) {
+    return response.status(500).json({ error: `导出失败：${error.message}` });
+  }
+});
+
+app.get('/api/backup', (_request, response) => {
+  let backup;
+  try {
+    backup = backupDatabase(store);
+  } catch (error) {
+    return response.status(500).json({ error: `备份失败：${error.message}` });
+  }
+  // 临时副本在响应发完之后删除，避免把用户数据留在系统临时目录。
+  response.set('Content-Type', 'application/octet-stream');
+  response.set('Content-Disposition', `attachment; filename="${backup.filename}"`);
+  response.set('Content-Length', String(backup.bytes));
+  return response.send(backup.buffer).once('finish', () => { backup.cleanup?.(); }).once('close', () => { backup.cleanup?.(); });
+});
 
 app.use(express.static(resolve(here, '../dist')));
 app.get('/{*path}', (request, response, next) => {
@@ -227,4 +425,8 @@ app.use((error, _request, response, _next) => {
   response.status(500).json({ error: '服务器内部错误' });
 });
 
+// A restart cannot resume in-flight tasks, so mark them failed before accepting requests.
+recoverInterruptedWorkflows({ store });
 app.listen(port, host, () => console.log(`Publisher API listening on http://${host}:${port}`));
+// 启动立即 tick 一次：停机期间错过的排期在这里补发。SCHEDULER_DISABLED=1 供测试关闭。
+if (process.env.SCHEDULER_DISABLED !== '1') scheduler.start();

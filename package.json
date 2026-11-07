@@ -1,6 +1,6 @@
 {
   "name": "wechat-agent-publisher",
-  "version": "0.2.16",
+  "version": "0.2.17",
   "private": true,
   "type": "module",
   "scripts": {
@@ -15,7 +15,9 @@
     "dist:mac": "npm run build && electron-builder --mac dmg zip",
     "start": "node --env-file-if-exists=.env server/index.js",
     "test": "node --test server/*.test.js electron/*.test.js",
-    "test:ui": "npm run build && electron scripts/check-ui.cjs"
+    "test:ui": "npm run build && node scripts/check-ui.cjs",
+    "test:ui:article": "npm run build && node scripts/check-article-ui.cjs",
+    "test:e2e": "node scripts/e2e-api.mjs"
   },
   "dependencies": {
     "@e965/xlsx": "^0.20.3",
@@ -66,7 +68,7 @@
       ]
     },
     "directories": {
-      "output": "release/v0.2.16"
+      "output": "release/v0.2.17"
     }
   },
   "allowScripts": {

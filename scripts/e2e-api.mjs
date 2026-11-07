@@ -1,0 +1,500 @@
+#!/usr/bin/env node
+/**
+ * API 端到端验证：用真实 server 进程 + 临时 DATA_DIR + 随机端口跑一遍主链路。
+ *
+ * 外部依赖边界（不联网）：
+ * - 模型服务：通过既有环境变量 MODEL_BASE_URL / MODEL_API_KEY / MODEL_NAME 注入本机假模型
+ *   （OpenAI 兼容 /chat/completions，返回普通 JSON —— model-stream 支持非 SSE 响应）。
+ * - 公众号接口：WECHAT_APP_ID/SECRET 保持为空，走「未配置」分支；发布链路必须明确失败，
+ *   绝不伪造成功。真实公众号 API 不在本脚本覆盖范围（见 docs/verification-2026-11-07.md）。
+ * - RSS 订阅源：本机假 RSS 服务，验证 topic-rss 插件的真实抓取 → 选题落库路径。
+ * - 调度器：SCHEDULER_DISABLED=1 固定为关闭态，保证断言可重复；调度器的行为由
+ *   server/scheduler.test.js 与 server/platform-api.test.js 覆盖。
+ *
+ * 用法：node scripts/e2e-api.mjs [--verbose]
+ * 退出码：任一断言失败 → 1；全部通过 → 0。
+ */
+import http from 'node:http';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const verbose = process.argv.includes('--verbose');
+
+const results = [];
+function record(name, status, detail = '') {
+  results.push({ name, status, detail });
+  if (status === 'passed') console.log(`PASS ${name}`);
+  else console.log(`FAIL ${name}${detail ? ` — ${detail}` : ''}`);
+}
+async function check(name, work) {
+  try {
+    await work();
+    record(name, 'passed');
+  } catch (error) {
+    record(name, 'failed', String(error?.message ?? error).split('\n')[0]);
+  }
+}
+const pause = ms => new Promise(done => setTimeout(done, ms));
+
+// ── 假服务：模型 ────────────────────────────────────────────────────────────
+function startFakeModel() {
+  const requests = [];
+  const server = http.createServer((request, response) => {
+    let body = '';
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      let payload = {};
+      try { payload = JSON.parse(body || '{}'); } catch { /* 非 JSON 请求体直接忽略 */ }
+      const system = payload.messages?.[0]?.content ?? '';
+      requests.push({ path: request.url, system: system.slice(0, 40) });
+      let output;
+      if (system.includes('选题编辑')) {
+        output = {
+          topics: [{
+            title: 'RSS 延伸：把订阅信息整理成选题',
+            category: '内容创作', summary: '从订阅条目出发，整理出可执行的内容方向。', angle: '先列出条目，再收敛成一个可写的角度。',
+            tags: ['RSS', '选题'], score: 88, reasoningSummary: '依据订阅条目一与账号定位。',
+            hotspotIds: ['rss-1'], articleIds: ['rss-1'], verificationNotes: '订阅内容本身未核实，发布前需确认。',
+          }],
+        };
+      } else if (system.includes('outline 字符串数组')) {
+        output = { outline: ['从订阅问题开始', '给出可执行步骤'], imageBriefs: [], reasoningSummary: '先场景后方法。' };
+      } else if (system.includes('微信公众号编辑')) {
+        output = { title: '端到端验证文章', digest: '端到端验证摘要', content: '## 从问题开始\n\n这一段用于端到端验证。', reasoningSummary: '按背景与实践组织。' };
+      } else {
+        response.writeHead(400, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ error: { message: 'unexpected prompt' } }));
+        return;
+      }
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({ choices: [{ index: 0, finish_reason: 'stop', message: { content: JSON.stringify(output) } }] }));
+    });
+  });
+  return new Promise(done => server.listen(0, '127.0.0.1', () => done({ server, requests, base: `http://127.0.0.1:${server.address().port}` })));
+}
+
+// ── 假服务：RSS 订阅源 ──────────────────────────────────────────────────────
+const RSS_FEED = `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0"><channel><title>端到端测试源</title><link>https://example.com/</link>
+  <item><title>订阅条目一</title><link>https://example.com/posts/1</link><pubDate>Mon, 02 Nov 2026 01:00:00 GMT</pubDate><description>条目一的摘要。</description></item>
+  <item><title>订阅条目二</title><link>https://example.com/posts/2</link><pubDate>Tue, 03 Nov 2026 01:00:00 GMT</pubDate><description>条目二的摘要。</description></item>
+</channel></rss>`;
+
+function startFakeFeed() {
+  const server = http.createServer((request, response) => {
+    if (request.url === '/feed.xml') {
+      response.setHeader('Content-Type', 'application/rss+xml; charset=utf-8');
+      response.end(RSS_FEED);
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  return new Promise(done => server.listen(0, '127.0.0.1', () => done({ server, url: `http://127.0.0.1:${server.address().port}/feed.xml` })));
+}
+
+async function freePort() {
+  const probe = http.createServer();
+  await new Promise(done => probe.listen(0, '127.0.0.1', done));
+  const port = probe.address().port;
+  await new Promise(done => probe.close(done));
+  return port;
+}
+
+// ── 真实服务进程 ────────────────────────────────────────────────────────────
+async function startServer({ env = {} } = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'gaoxu-e2e-'));
+  const port = await freePort();
+  const child = spawn(process.execPath, ['server/index.js'], {
+    cwd: projectRoot,
+    env: {
+      ...process.env,
+      DATA_DIR: dataDir,
+      PORT: String(port),
+      HOST: '127.0.0.1',
+      WECHAT_APP_ID: '',
+      WECHAT_APP_SECRET: '',
+      WECHAT_THUMB_MEDIA_ID: '',
+      MODEL_BASE_URL: '',
+      MODEL_API_KEY: '',
+      MODEL_NAME: '',
+      SCHEDULER_DISABLED: '1',
+      ...env,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let logs = '';
+  child.stdout.on('data', chunk => { logs += chunk; });
+  child.stderr.on('data', chunk => { logs += chunk; });
+  const base = `http://127.0.0.1:${port}`;
+  const call = async (path, options = {}) => {
+    const response = await fetch(base + path, options);
+    // 二进制响应（SQLite 备份）必须按字节读，按文本解码会把内容改坏。
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const text = bytes.toString('utf8');
+    let body;
+    try { body = JSON.parse(text); } catch { body = text; }
+    return { status: response.status, body, headers: response.headers, bytes };
+  };
+  const json = body => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  for (let index = 0; index < 120; index += 1) {
+    try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* 仍在启动 */ }
+    await pause(100);
+  }
+  return {
+    dataDir, port, base, call, json,
+    logs: () => logs,
+    async stop() {
+      child.kill();
+      await new Promise(done => { child.once('exit', done); setTimeout(done, 3000); });
+      rmSync(dataDir, { recursive: true, force: true });
+    },
+  };
+}
+
+async function waitForTask(call, id, predicate, { attempts = 150, delay = 100 } = {}) {
+  let workflow = null;
+  for (let index = 0; index < attempts; index += 1) {
+    workflow = (await call(`/api/tasks/${id}`)).body;
+    if (predicate(workflow)) return workflow;
+    await pause(delay);
+  }
+  return workflow;
+}
+
+async function waitForResearch(call, runId, { attempts = 150, delay = 100 } = {}) {
+  let run = null;
+  for (let index = 0; index < attempts; index += 1) {
+    const runs = (await call('/api/topics/research')).body;
+    run = Array.isArray(runs) ? runs.find(item => item.id === runId) : null;
+    if (run && run.status !== 'running') return run;
+    await pause(delay);
+  }
+  return run;
+}
+
+const backupTempDirs = () => readdirSync(tmpdir()).filter(name => name.startsWith('gaoxu-backup-'));
+
+// ════════════════════════════════════════════════════════════════════════════
+let server = null;
+let model = null;
+let feed = null;
+try {
+  model = await startFakeModel();
+  feed = await startFakeFeed();
+  server = await startServer({
+    env: {
+      MODEL_BASE_URL: model.base,
+      MODEL_API_KEY: 'e2e-test-key',
+      MODEL_NAME: 'e2e-fixture-model',
+    },
+  });
+  const { call, json } = server;
+  console.log(`# e2e-api: ${server.base}（临时数据目录 ${server.dataDir}，假模型 ${model.base}）`);
+
+  // ── 1. health ────────────────────────────────────────────────────────────
+  await check('GET /api/health 返回 ok', async () => {
+    const health = await call('/api/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.body.ok, true);
+    assert.equal(health.body.service, 'publisher-api');
+    assert.ok(Number.isFinite(Date.parse(health.body.time)));
+  });
+
+  await check('GET /api/overview 报告模型已注入、公众号未配置', async () => {
+    const overview = await call('/api/overview');
+    assert.equal(overview.status, 200);
+    assert.equal(overview.body.model.configured, true);
+    assert.equal(overview.body.account.connected, false);
+    assert.equal(overview.body.plugins.length > 0, true);
+  });
+
+  // ── 2. 新建选题（经 RSS 插件真实抓取 → 引用校验 → 落库）─────────────────
+  let createdTopicId = '';
+  await check('PUT /api/settings/rss 写入订阅源并可读回', async () => {
+    const saved = await call('/api/settings/rss', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ feeds: [feed.url, feed.url, 'http://second.example.com/feed'] }) });
+    assert.equal(saved.status, 200);
+    assert.deepEqual(saved.body.feeds, [feed.url, 'http://second.example.com/feed']);
+    const read = await call('/api/settings/rss');
+    assert.deepEqual(read.body.feeds, saved.body.feeds);
+  });
+
+  await check('POST /api/topics/discover 用 RSS 插件生成并落库选题', async () => {
+    const started = await call('/api/topics/discover', json({ pluginId: 'topic-rss', start: '2026-11-01', end: '2026-11-05' }));
+    assert.equal(started.status, 202);
+    assert.ok(started.body.run?.id);
+    const run = await waitForResearch(call, started.body.run.id);
+    assert.equal(run.status, 'succeeded', `选题研究失败：${run?.error ?? '未知'}`);
+    assert.ok(run.hotspots.length >= 2, 'RSS 条目应作为热点证据入库');
+    assert.equal(run.warnings.some(text => text.includes('second.example.com')), true, '不可达订阅源需记录警告');
+    assert.equal(run.topicIds.length, 1);
+    createdTopicId = run.topicIds[0];
+    const topics = await call('/api/topics');
+    const topic = topics.body.find(item => item.id === createdTopicId);
+    assert.ok(topic, '选题必须写入选题库');
+    assert.match(topic.sources[0].label, /^RSS · /);
+    assert.equal(model.requests.some(item => item.system.length > 0), true);
+  });
+
+  // ── 3. 新建文章 + 4. 更新文章 ────────────────────────────────────────────
+  let createdArticleId = '';
+  await check('POST /api/articles 新建草稿文章', async () => {
+    const created = await call('/api/articles', json({ title: '端到端文章', author: '验证员', digest: '初始摘要', content: '## 初始\n\n初始正文。' }));
+    assert.equal(created.status, 201);
+    assert.equal(created.body.status, '草稿');
+    assert.equal(created.body.title, '端到端文章');
+    createdArticleId = created.body.id;
+    assert.ok(createdArticleId);
+  });
+
+  await check('PUT /api/articles/:id 只更新白名单字段', async () => {
+    const updated = await call(`/api/articles/${createdArticleId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: '端到端文章（已更新）', content: '## 更新\n\n更新后的正文。', cover: 'cover-media-e2e', status: '待审核', id: 'hijack-id', createdAt: '1999-01-01T00:00:00.000Z' }) });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.body.title, '端到端文章（已更新）');
+    assert.equal(updated.body.cover, 'cover-media-e2e');
+    assert.equal(updated.body.status, '待审核');
+    assert.equal(updated.body.id, createdArticleId, 'id 不可被请求体覆盖');
+    assert.notEqual(updated.body.createdAt, '1999-01-01T00:00:00.000Z');
+    const missing = await call('/api/articles/not-exist', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'x' }) });
+    assert.equal(missing.status, 404);
+    assert.match(missing.body.error, /文章不存在/);
+  });
+
+  // ── 5. 分页查询 ──────────────────────────────────────────────────────────
+  await check('GET /api/articles/page 分页/过滤/计数正确且数组接口保持不变', async () => {
+    for (let index = 0; index < 4; index += 1) {
+      await call('/api/articles', json({ title: `分页文章 ${index}`, author: '验证员', digest: '摘要', content: '正文' }));
+    }
+    const all = await call('/api/articles');
+    assert.ok(Array.isArray(all.body), '既有数组接口必须保持原样');
+    const total = all.body.length;
+
+    const first = await call('/api/articles/page?limit=2&offset=0');
+    assert.equal(first.status, 200);
+    assert.equal(first.body.total, total);
+    assert.equal(first.body.limit, 2);
+    assert.equal(first.body.offset, 0);
+    assert.equal(first.body.items.length, 2);
+
+    const second = await call('/api/articles/page?limit=2&offset=2');
+    assert.equal(second.body.items.length, 2);
+    const ids = new Set([...first.body.items, ...second.body.items].map(item => item.id));
+    assert.equal(ids.size, 4, '分页不得重复返回同一条记录');
+
+    const byStatus = await call('/api/articles/page?status=待审核');
+    assert.equal(byStatus.body.total, 1);
+    assert.equal(byStatus.body.items[0].id, createdArticleId);
+
+    const byQuery = await call('/api/articles/page?q=已更新');
+    assert.equal(byQuery.body.total, 1);
+
+    const clamped = await call('/api/articles/page?limit=9999&offset=-3');
+    assert.equal(clamped.body.limit, 100);
+    assert.equal(clamped.body.offset, 0);
+
+    const empty = await call('/api/articles/page?q=完全不存在的关键词');
+    assert.deepEqual(empty.body, { items: [], total: 0, limit: 20, offset: 0 });
+  });
+
+  // ── 6. 导出 JSON ─────────────────────────────────────────────────────────
+  await check('GET /api/export 下载完整 JSON 备份包', async () => {
+    const exported = await call('/api/export');
+    assert.equal(exported.status, 200);
+    assert.match(exported.headers.get('content-type'), /application\/json/);
+    assert.match(exported.headers.get('content-disposition'), /^attachment; filename="gaoxu-export-\d{4}-\d{2}-\d{2}\.json"$/);
+    assert.deepEqual(Object.keys(exported.body).sort(), ['articles', 'exportedAt', 'settings', 'topicResearch', 'topics', 'version', 'wechatContents', 'workflows']);
+    assert.equal(exported.body.version, '1');
+    assert.equal(exported.body.articles.some(item => item.id === createdArticleId), true);
+    assert.equal(exported.body.topics.some(item => item.id === createdTopicId), true);
+    assert.equal(exported.body.settings['rss.feeds'].length, 2);
+  });
+
+  // ── 7. 备份 SQLite ───────────────────────────────────────────────────────
+  await check('GET /api/backup 下载可读 SQLite 副本且清理临时目录', async () => {
+    const before = backupTempDirs();
+    const backup = await call('/api/backup');
+    assert.equal(backup.status, 200);
+    assert.equal(backup.headers.get('content-type'), 'application/octet-stream');
+    assert.match(backup.headers.get('content-disposition'), /^attachment; filename="gaoxu-backup-\d{4}-\d{2}-\d{2}\.sqlite"$/);
+    assert.equal(backup.bytes.subarray(0, 15).toString('latin1'), 'SQLite format 3');
+    assert.equal(Number(backup.headers.get('content-length')), backup.bytes.length);
+    await pause(150);
+    assert.deepEqual(backupTempDirs(), before, '响应结束后必须删除临时副本目录');
+  });
+
+  // ── 8. 创建任务（注入假模型 → 真实生成；公众号未配置必须明确失败）────────
+  let taskId = '';
+  await check('POST /api/tasks 生成文章并把公众号未配置如实落在步骤里', async () => {
+    const task = await call('/api/tasks', json({ prompt: '写一篇关于内容工作流的文章', articleOptions: { styleId: 'clean', generatorId: 'article-structured', enhancerIds: [], mediaIds: [] } }));
+    assert.equal(task.status, 202);
+    taskId = task.body.workflow.id;
+    const workflow = await waitForTask(call, taskId, item => ['draft_ready', 'failed', 'awaiting_approval', 'succeeded'].includes(item?.status));
+    assert.equal(workflow.status, 'draft_ready', `任务状态异常：${workflow.status}；步骤：${JSON.stringify(workflow.steps?.slice(-2))}`);
+    assert.equal(workflow.publication, null, '公众号未配置时不得伪造草稿');
+    const draftStep = workflow.steps.find(step => step.name === '创建公众号草稿');
+    assert.ok(draftStep, '必须有「创建公众号草稿」步骤');
+    assert.equal(draftStep.status, 'waiting');
+    assert.match(draftStep.detail, /公众号接口未配置/);
+    assert.ok(workflow.result?.articleId);
+    const article = await call(`/api/articles/${workflow.result.articleId}`);
+    assert.equal(article.status, 200);
+    assert.equal(article.body.title, '端到端验证文章');
+  });
+
+  // ── 8b. 未配置模型时必须明确失败（不伪造成功）───────────────────────────
+  await check('未配置模型时创建任务明确失败并说明原因', async () => {
+    const bare = await startServer();
+    try {
+      const task = await bare.call('/api/tasks', bare.json({ prompt: '没有模型也要跑一次' }));
+      assert.equal(task.status, 202);
+      const workflow = await waitForTask(bare.call, task.body.workflow.id, item => item?.status === 'failed');
+      assert.equal(workflow.status, 'failed');
+      const last = workflow.steps.at(-1);
+      assert.equal(last.name, '任务失败');
+      assert.match(last.detail, /尚未配置模型服务/);
+      assert.equal(workflow.result, null);
+      assert.equal(workflow.publication, null);
+      const articles = await bare.call('/api/articles');
+      assert.equal(articles.body.length, 0, '失败任务不得产出文章');
+    } finally {
+      await bare.stop();
+    }
+  });
+
+  // ── 9. 审批非法状态 → 400/409 ────────────────────────────────────────────
+  await check('审批/排期在非法状态下返回 400 或 409', async () => {
+    const invalid = await call(`/api/tasks/${taskId}/approval`, json({ decision: 'approve', scheduledAt: '不是时间' }));
+    assert.equal(invalid.status, 400);
+    assert.match(invalid.body.error, /定时发布时间格式无效/);
+
+    const past = await call(`/api/tasks/${taskId}/approval`, json({ decision: 'approve', scheduledAt: '2020-01-01T00:00:00.000Z' }));
+    assert.equal(past.status, 409, '非待审批状态的任务不能被审批（过去时间走立即发布路径）');
+    assert.match(past.body.error, /待审批/);
+
+    const future = await call(`/api/tasks/${taskId}/approval`, json({ decision: 'approve', scheduledAt: new Date(Date.now() + 6 * 3600_000).toISOString() }));
+    assert.equal(future.status, 409);
+    assert.match(future.body.error, /待审批/);
+
+    const cancel = await call(`/api/tasks/${taskId}/schedule/cancel`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(cancel.status, 400);
+    assert.match(cancel.body.error, /只有已排期/);
+
+    const missing = await call('/api/tasks/does-not-exist/approval', json({ decision: 'approve' }));
+    assert.equal(missing.status, 409);
+    assert.match(missing.body.error, /待审批/);
+  });
+
+  // ── 10. RSS 设置读写（含校验失败不落库）─────────────────────────────────
+  await check('RSS 设置：非法地址被拒绝且不覆盖已有配置', async () => {
+    const bad = await call('/api/settings/rss', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ feeds: ['ftp://example.com/feed'] }) });
+    assert.equal(bad.status, 400);
+    assert.match(bad.body.error, /http/);
+    const current = await call('/api/settings/rss');
+    assert.equal(current.body.feeds.length, 2, '校验失败不得写入');
+
+    const tooMany = await call('/api/settings/rss', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ feeds: Array.from({ length: 21 }, (_item, index) => `https://f${index}.example.com/rss`) }) });
+    assert.equal(tooMany.status, 400);
+    assert.match(tooMany.body.error, /最多 20/);
+
+    const cleared = await call('/api/settings/rss', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ feeds: [] }) });
+    assert.equal(cleared.status, 200);
+    assert.deepEqual(cleared.body.feeds, []);
+  });
+
+  // ── 11. 调度器状态 ───────────────────────────────────────────────────────
+  await check('GET /api/scheduler 返回结构化状态', async () => {
+    const scheduler = await call('/api/scheduler');
+    assert.equal(scheduler.status, 200);
+    assert.deepEqual(Object.keys(scheduler.body).sort(), ['lastTickAt', 'nextDueAt', 'running']);
+    assert.equal(scheduler.body.running, false, 'SCHEDULER_DISABLED=1 时必须关闭');
+    assert.equal(scheduler.body.lastTickAt, null);
+    assert.equal(scheduler.body.nextDueAt, null);
+  });
+
+  // ── 12. 删除文章 / 删除选题 ──────────────────────────────────────────────
+  await check('DELETE /api/articles/:id 删除并写审计', async () => {
+    const removed = await call(`/api/articles/${createdArticleId}`, { method: 'DELETE' });
+    assert.equal(removed.status, 200);
+    assert.deepEqual(removed.body, { ok: true });
+    const gone = await call(`/api/articles/${createdArticleId}`);
+    assert.equal(gone.status, 404);
+    const again = await call(`/api/articles/${createdArticleId}`, { method: 'DELETE' });
+    assert.equal(again.status, 404);
+    const audit = await call('/api/audit');
+    assert.equal(audit.body.some(item => item.action === 'article.deleted' && item.targetId === createdArticleId), true);
+  });
+
+  await check('DELETE /api/topics/:id 删除并写审计', async () => {
+    const removed = await call(`/api/topics/${createdTopicId}`, { method: 'DELETE' });
+    assert.equal(removed.status, 200);
+    assert.deepEqual(removed.body, { ok: true });
+    const topics = await call('/api/topics');
+    assert.equal(topics.body.some(item => item.id === createdTopicId), false);
+    const again = await call(`/api/topics/${createdTopicId}`, { method: 'DELETE' });
+    assert.equal(again.status, 404);
+    assert.match(again.body.error, /选题不存在/);
+    const audit = await call('/api/audit');
+    assert.equal(audit.body.some(item => item.action === 'topic.deleted' && item.targetId === createdTopicId), true);
+  });
+
+  // ── 13. 公众号未配置相关的边界（不得伪造成功）────────────────────────────
+  await check('公众号未配置时草稿/封面接口明确拒绝', async () => {
+    const drafts = await call('/api/wechat/drafts');
+    assert.equal(drafts.status, 200);
+    assert.equal(drafts.body.configured, false);
+    assert.deepEqual(drafts.body.items, []);
+
+    const covers = await call('/api/wechat/covers');
+    assert.deepEqual(covers.body, { items: [] });
+
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j9ZkAAAAASUVORK5CYII=', 'base64');
+    const cover = await fetch(`${server.base}/api/wechat/cover?name=e2e`, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: png });
+    assert.equal(cover.status, 400);
+    assert.match((await cover.json()).error, /公众号接口未配置/);
+
+    const remove = await call('/api/wechat/drafts/any-media-id', { method: 'DELETE' });
+    assert.equal(remove.status, 400);
+    assert.match(remove.body.error, /公众号接口未配置/);
+  });
+
+  await check('reconcile 在不可核对状态返回 400', async () => {
+    const reconcile = await call(`/api/tasks/${taskId}/reconcile`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(reconcile.status, 400);
+    assert.match(reconcile.body.error, /draft_ready/);
+    const missing = await call('/api/tasks/does-not-exist/reconcile', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(missing.status, 404);
+  });
+
+  await check('静态前端与未知 API 路径互不干扰', async () => {
+    const unknownApi = await call('/api/no-such-endpoint');
+    assert.equal(unknownApi.status, 404);
+    const page = await call('/');
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get('content-type'), /text\/html/);
+  });
+
+  if (verbose) {
+    console.log(`\n# 假模型收到 ${model.requests.length} 次请求`);
+    console.log(`# 服务端日志：\n${server.logs().trim() || '（无输出）'}`);
+  }
+} catch (error) {
+  record('e2e 启动/收尾', 'failed', String(error?.message ?? error));
+  console.error(error);
+} finally {
+  if (server) await server.stop().catch(() => {});
+  feed?.server?.close();
+  model?.server?.close();
+}
+
+const passed = results.filter(item => item.status === 'passed').length;
+const failed = results.filter(item => item.status === 'failed').length;
+console.log(`\n# 汇总：${results.length} 项断言，${passed} 通过，${failed} 失败`);
+if (failed > 0) {
+  console.log('# 失败清单：');
+  for (const item of results.filter(entry => entry.status === 'failed')) console.log(`#   - ${item.name}: ${item.detail}`);
+  process.exitCode = 1;
+}

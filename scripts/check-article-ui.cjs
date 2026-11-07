@@ -1,3 +1,7 @@
+// 环境适配放在最前面：受限环境下 Chromium 会直接 FATAL 退出，本脚本随后
+// 以 skip 语义退出 0（见 electron-check-runner.cjs）。父进程会在这里终止。
+require('./electron-check-runner.cjs')(__filename);
+
 const {app,BrowserWindow}=require('electron');
 const {spawn}=require('node:child_process');
 const http=require('node:http');
@@ -41,6 +45,16 @@ const mock=http.createServer((req,res)=>{let body='';req.on('data',c=>body+=c);r
   await click('中文润色','.studio-tool-row button');await pause(500);assert.ok(await run("document.querySelector('.studio-comparison').textContent.includes('从最熟悉')"));
   await shot('article-revision-desktop.png');
   await click('恢复这次修改前的内容');assert.equal(await run("document.querySelector('.article-editor-text').value.includes('从最熟悉')"),false);
+  // 三档宽度：编辑器新增区块（封面区、草稿区）都必须可见且不横向溢出。
+  for(const [width,height] of [[390,844],[1024,680],[1440,1100]]){
+   win.setContentSize(width,height);await pause(220);
+   assert.equal(await run('document.documentElement.scrollWidth<=innerWidth'),true,`文章编辑器 @${width} 出现横向溢出`);
+   assert.ok(await run("Boolean(document.querySelector('.editor-cover'))"),`文章编辑器 @${width} 缺封面区`);
+   assert.ok(await run("Boolean(document.querySelector('.editor-cover-actions [aria-label=\"刷新已有封面列表\"]'))"),`文章编辑器 @${width} 缺封面列表入口`);
+   assert.ok(await run(`(()=>{const box=document.querySelector('.editor-cover').getBoundingClientRect();return box.left>=-1&&box.right<=innerWidth+1})()`),`封面区 @${width} 超出视口`);
+   await shot(`article-editor-${width}.png`);
+  }
+  win.setContentSize(1440,1100);
   await click('预览','.editor-top-actions button');await pause(300);assert.equal(await run("document.querySelectorAll('.studio-render img').length"),1);await shot('article-preview-desktop.png');
   assert.deepEqual(errors,[]);
   console.log('ARTICLE UI PASS: six styles, mobile layout, upload, selected plugin generation, persisted draft, image preview, polish comparison and restore. Screenshots: '+dir);

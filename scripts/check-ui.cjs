@@ -1,3 +1,7 @@
+// 环境适配放在最前面：受限环境下 Chromium 会直接 FATAL 退出，本脚本随后
+// 以 skip 语义退出 0（见 electron-check-runner.cjs）。父进程会在这里终止。
+require('./electron-check-runner.cjs')(__filename);
+
 const { app, BrowserWindow } = require('electron');
 const http = require('node:http');
 const fs = require('node:fs');
@@ -23,19 +27,60 @@ const generatorFixtures=[{enabled:true,manifest:{id:'topic-hot-reading',name:'�
 let submittedPlugin='';
 let researchRequested=false;
 const researchFixture={id:'research-demo',status:'succeeded',createdAt:'2026-11-02T08:00:00Z',range:{start:'2026-10-24',end:'2026-11-02'},profile:'关注效率工具与实用写作',steps:['获取今日热搜','分析近期阅读','AI 综合生成','引用校验与标题去重'].map(label=>({label,status:'succeeded',startedAt:'2026-11-02T08:00:00Z',finishedAt:'2026-11-02T08:00:02Z'})),hotspots:[{id:'hot-demo',title:'AI 工具如何进入日常工作（测试热点）',rank:1,heat:'100',url:'https://www.baidu.com/',fetchedAt:'2026-11-02T08:00:00Z'}],articles:[{id:'a',title:'用 AI 整理会议记录（测试样本）',mode:'区间日数据合计',metric:'阅读次数',value:350,days:3}],articleCount:1,topicIds:['topic-a'],warnings:[],rejected:[],model:'演示模型'};
+// ── 新增功能夹具（排期 / 恢复 / 封面 / 草稿 / 分页 / 导出 / RSS / 删除）──────
+// 26 篇文章用于触发 20/页的分页；其中两篇带封面，便于校验封面区。
+const articleFixtures = Array.from({length:26},(_,i)=>({
+  id:`article-${i}`, title: i===0?'带封面与草稿的文章':`文章 ${i}`, author:'内容研究室',
+  digest:`摘要 ${i}`, content:'## 正文\n\n段落。'.repeat(3), status: i%3===0?'待审核':i%3===1?'草稿':'已发布',
+  cover: i===0?'cover-media-1':'', draftId: i===0?'draft-article-0':'',
+  createdAt:`2026-10-${String(28-i%20).padStart(2,'0')}T02:00:00Z`, updatedAt:`2026-10-${String(28-i%20).padStart(2,'0')}T02:00:00Z`,
+}));
+const taskFixtures = [
+  {id:'task-unknown',kind:'content_request',prompt:'发布结果未知的任务',status:'unknown',steps:[{id:'s1',name:'提交正式发布',status:'waiting',at:'2026-11-07T02:00:00Z',detail:'提交结果不确定'}],approvals:[],createdAt:'2026-11-07T02:00:00Z',updatedAt:'2026-11-07T02:00:00Z',result:{articleId:'article-0'},publication:{draftId:'draft-unknown',status:'unknown'},inputSnapshot:{},scheduledAt:null},
+  {id:'task-scheduled',kind:'content_request',prompt:'已排期的任务',status:'scheduled',steps:[{id:'s2',name:'已排期',status:'waiting',at:'2026-11-07T02:00:00Z',detail:'已排期'}],approvals:[],createdAt:'2026-11-07T02:00:00Z',updatedAt:'2026-11-07T02:00:00Z',result:{articleId:'article-0'},publication:{draftId:'draft-scheduled',status:'scheduled',scheduledAt:'2099-01-01T02:30:00.000Z'},scheduledAt:'2099-01-01T02:30:00.000Z',inputSnapshot:{}},
+  {id:'task-approval',kind:'content_request',prompt:'等待审批的任务',status:'awaiting_approval',steps:[{id:'s3',name:'创建公众号草稿',status:'completed',at:'2026-11-07T02:00:00Z',detail:'已创建'}],approvals:[],createdAt:'2026-11-07T02:00:00Z',updatedAt:'2026-11-07T02:00:00Z',result:{articleId:'article-0'},publication:{draftId:'draft-approval',status:'awaiting_approval'},inputSnapshot:{}},
+];
+const coverFixtures = [
+  {mediaId:'cover-media-1',name:'封面一.png',url:'',createdAt:'2026-11-07T02:00:00Z'},
+  {mediaId:'cover-media-2',name:'封面二.png',url:'',createdAt:'2026-11-07T02:00:00Z'},
+];
+let rssFixture = ['https://example.com/feed.xml'];
+let deletedArticles = [];
+let schedulerFixture = {running:true,lastTickAt:'2026-11-07T02:00:00Z',nextDueAt:'2099-01-01T02:30:00.000Z'};
+
 const server = http.createServer((req,res)=>{
  res.setHeader('Cache-Control','no-store'); const url = new URL(req.url,'http://localhost'); let data;
+ const readBody = () => new Promise(done => { let body=''; req.on('data',chunk=>body+=chunk); req.on('end',()=>done(body)); });
  if(url.pathname.startsWith('/api/')) {
-  if(url.pathname==='/api/overview') data={stats:{topics:0,articles:0,pendingApproval:0,published:0},model:{configured:false}};
+  // 新增：分页 / 导出 / 备份 / RSS / 调度器 / 封面 / 草稿 / 删除
+  // 文章编辑器依赖的接口：样式/插件选项、预览渲染、素材库
+  if(url.pathname==='/api/article-options') data={styles:[{id:'clean',name:'简洁排版'},{id:'magazine',name:'杂志图文'}],sample:'## 排版示例\n\n示例正文。',plugins:[{enabled:true,manifest:{id:'article-structured',name:'结构化图文生成',version:'1.0.0',type:'article-generator',description:'先规划再成文',permissions:[],actions:['generate']}}]};
+  else if(url.pathname==='/api/article-preview'){data={html:'<h2>排版示例</h2><p>示例正文。</p>'};}
+  else if(url.pathname==='/api/media') data=[];
+  else if(url.pathname==='/api/export'){res.setHeader('Content-Type','application/json');res.setHeader('Content-Disposition','attachment; filename="gaoxu-export-2026-11-07.json"');res.end(JSON.stringify({version:'1',articles:[],topics:[]}));return;}
+  else if(url.pathname==='/api/backup'){res.setHeader('Content-Type','application/octet-stream');res.setHeader('Content-Disposition','attachment; filename="gaoxu-backup-2026-11-07.sqlite"');res.end(Buffer.from('SQLite format 3\0'));return;}
+  else if(url.pathname==='/api/articles/page'){const limit=Number(url.searchParams.get('limit')??20);const offset=Number(url.searchParams.get('offset')??0);const q=(url.searchParams.get('q')??'').toLowerCase();const status=url.searchParams.get('status')??'';let list=articleFixtures.filter(a=>!deletedArticles.includes(a.id));if(status&&status!=='全部')list=list.filter(a=>a.status===status);if(q)list=list.filter(a=>`${a.title} ${a.author}`.toLowerCase().includes(q));res.setHeader('Content-Type','application/json');res.end(JSON.stringify({items:list.slice(offset,offset+limit),total:list.length,limit,offset}));return;}
+  else if(url.pathname==='/api/scheduler') data=schedulerFixture;
+  else if(url.pathname==='/api/settings/rss' && req.method==='GET') data={feeds:rssFixture};
+  else if(url.pathname==='/api/settings/rss' && req.method==='PUT'){readBody().then(body=>{rssFixture=(JSON.parse(body).feeds??[]).filter(Boolean);res.setHeader('Content-Type','application/json');res.end(JSON.stringify({feeds:rssFixture}));});return;}
+  else if(url.pathname==='/api/wechat/covers') data={items:coverFixtures};
+  else if(url.pathname==='/api/wechat/drafts') data={items:[{mediaId:'draft-unknown',title:'草稿',articleId:'article-0',workflowId:'task-unknown',createdAt:'2026-11-07T02:00:00Z',status:'unknown'}],configured:false};
+  else if(url.pathname.startsWith('/api/articles/') && req.method==='DELETE'){const id=url.pathname.split('/')[3];deletedArticles.push(id);res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ok:true}));return;}
+  else if(url.pathname.startsWith('/api/tasks/') && (url.pathname.endsWith('/reconcile')||url.pathname.endsWith('/schedule/cancel'))){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({workflow:taskFixtures[0]}));return;}
+  else if(url.pathname.startsWith('/api/tasks/')) data=taskFixtures.find(item=>item.id===url.pathname.split('/')[3])??taskFixtures[0];
+  else if(url.pathname==='/api/tasks') data=taskFixtures;
+  else if(url.pathname==='/api/articles') data=articleFixtures.filter(a=>!deletedArticles.includes(a.id));
+  else if(url.pathname==='/api/overview') data={stats:{topics:0,articles:0,pendingApproval:0,published:0},model:{configured:false}};
   else if(url.pathname==='/api/settings/account') data=account;
   else if(url.pathname==='/api/topics') data=topicFixtures;
   else if(url.pathname==='/api/topics/generators') data=generatorFixtures;
   else if(url.pathname==='/api/topics/research') data=researchRequested?[researchFixture]:[];
-  else if(url.pathname==='/api/topics/discover') {let body='';req.on('data',chunk=>body+=chunk);req.on('end',()=>{submittedPlugin=JSON.parse(body).pluginId;researchFixture.plugin=generatorFixtures.find(item=>item.manifest.id===submittedPlugin).manifest;if(submittedPlugin==='topic-reading'){researchFixture.hotspots=[];researchFixture.steps=researchFixture.steps.filter(step=>step.label!=='获取今日热搜');}researchRequested=true;res.setHeader('Content-Type','application/json');res.end(JSON.stringify({run:researchFixture}));});return;}
+  else if(url.pathname==='/api/topics/discover') {readBody().then(body=>{submittedPlugin=JSON.parse(body).pluginId;researchFixture.plugin=generatorFixtures.find(item=>item.manifest.id===submittedPlugin).manifest;if(submittedPlugin==='topic-reading'){researchFixture.hotspots=[];researchFixture.steps=researchFixture.steps.filter(step=>step.label!=='获取今日热搜');}researchRequested=true;res.setHeader('Content-Type','application/json');res.end(JSON.stringify({run:researchFixture}));});return;}
   else if(url.pathname.startsWith('/api/topics/') && req.method==='POST') {
     const parts=url.pathname.split('/');const topic=topicFixtures.find(item=>item.id===parts[3]);
     topic.status=parts[4]==='collect'?'已收藏':'忽略';data=topic;
   }
+  else if(url.pathname==='/api/plugins') data=generatorFixtures.map(item=>({...item,manifest:{...item.manifest,type:'topic-generator',permissions:[],actions:['generate']}}));
   else if(url.pathname==='/api/wechat/content') data={items:mode==='empty'?[]:items};
   else if(url.pathname==='/api/wechat/daily') {
     if(mode==='error'){res.writeHead(500);res.end('{}');return;}
@@ -177,6 +222,69 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
   win.setContentSize(390,844);await pause(200);
   assert.equal(await run("document.documentElement.scrollWidth<=innerWidth"),true);
   await shot('topics-mobile.png');
+
+  // ── 新增界面：文章库分页 + 删除确认 + 封面/草稿 + Agent 恢复/排期 + 设置页新区块 ──
+  win.setContentSize(1440,1100);
+  const noOverflow = async label => {
+    assert.equal(await run('document.documentElement.scrollWidth<=innerWidth'),true,`${label} 出现横向溢出`);
+  };
+  const fullWidthInside = async (selector,label) => {
+    assert.ok(await run(`(()=>{const node=document.querySelector(${JSON.stringify(selector)});if(!node)return false;const box=node.getBoundingClientRect();return box.left>=0&&box.right<=innerWidth+1})()`),`${label} 超出视口`);
+  };
+
+  // ① 文章库：分页条 + 20/页 + 每行删除入口
+  await win.loadURL(`http://127.0.0.1:${server.address().port}/#articles`);await pause(600);
+  assert.equal(await run("document.querySelectorAll('.article-table tbody tr').length"),20,'文章库第一页应为 20 行');
+  assert.ok(await run("document.querySelector('[aria-label=\"文章分页\"]').textContent.includes('共 26 篇 · 第 1 / 2 页')"),'分页信息应显示 26 篇 / 2 页');
+  assert.equal(await run("document.querySelectorAll('.article-row-actions [aria-label^=\"删除文章\"]').length"),20,'每行都要有删除入口');
+  await run("document.querySelector('.article-row-actions [aria-label^=\"删除文章\"]').click()");await pause(200);
+  assert.ok(await run("Boolean(document.querySelector('.confirm-dialog[aria-label=\"删除这篇文章？\"]'))"),'删除需二次确认');
+  await run("document.querySelector('.confirm-actions [aria-label=\"取消\"]').click()");await pause(150);
+  assert.equal(await run("document.querySelectorAll('.confirm-dialog').length"),0,'取消后确认框应关闭');
+
+  // ② 文章编辑器：封面区 + 公众号草稿区
+  await run("document.querySelector('.article-cell').click()");await pause(400);
+  assert.ok(await run("Boolean(document.querySelector('.editor-cover'))"),'文章编辑器需有封面区');
+  assert.ok(await run("document.querySelector('.editor-cover').textContent.includes('上传新封面')"),'封面区应有上传入口');
+  assert.equal(await run("document.querySelectorAll('.editor-cover-grid [aria-label^=\"选择封面\"]').length"),2,'已有封面列表应渲染 2 项');
+  assert.ok(await run("Boolean(document.querySelector('.editor-draft [aria-label=\"删除公众号草稿\"]'))"),'草稿区需有删除草稿入口');
+  await run("document.querySelector('[aria-label=\"关闭\"]').click()");await pause(200);
+
+  // ③ Agent 任务：unknown 恢复 + 排期横幅 + 审批排期控件
+  await win.loadURL(`http://127.0.0.1:${server.address().port}/#tasks`);await pause(600);
+  assert.ok(await run("Boolean(document.querySelector('.workflow-unknown-banner'))"),'unknown 任务需显示结果未知横幅');
+  assert.ok(await run("Boolean(document.querySelector('.reconcile-actions [aria-label=\"重新查询发布状态\"]'))"),'unknown 任务需有重新查询按钮');
+  assert.ok(await run("Boolean(document.querySelector('.publication-summary [aria-label^=\"删除公众号草稿\"]'))"),'任务详情需有删除草稿入口');
+  await run("[...document.querySelectorAll('.task-inbox-item')].find(b=>b.textContent.includes('已排期')).click()");await pause(300);
+  assert.ok(await run("Boolean(document.querySelector('.schedule-banner'))"),'scheduled 任务需显示排期横幅');
+  assert.ok(await run("Boolean(document.querySelector('.schedule-banner [aria-label=\"取消排期\"]'))"),'排期横幅需有取消排期按钮');
+  await run("[...document.querySelectorAll('.task-inbox-item')].find(b=>b.textContent.includes('等待审批')).click()");await pause(300);
+  assert.ok(await run("Boolean(document.querySelector('input[type=datetime-local][aria-label=\"定时发布时间\"]'))"),'审批栏需有定时时间输入');
+  assert.ok(await run("Boolean(document.querySelector('.approval-actions [aria-label=\"立即发布\"]'))"),'审批栏需有立即发布按钮');
+  assert.equal(await run("document.querySelector('.approval-actions [aria-label=\"定时发布\"]').disabled"),true,'未选时间时定时发布应禁用');
+  assert.ok(await run("Boolean(document.querySelector('.scheduler-strip'))"),'任务页需显示调度器状态条');
+
+  // ④ 设置页：数据 / RSS / 发布参数
+  await win.loadURL(`http://127.0.0.1:${server.address().port}/#settings`);await pause(600);
+  assert.ok(await run("Boolean(document.querySelector('a[aria-label=\"导出工作区 JSON\"][href=\"/api/export\"]'))"),'设置页需有导出入口');
+  assert.ok(await run("Boolean(document.querySelector('a[aria-label=\"备份 SQLite 数据库\"][href=\"/api/backup\"]'))"),'设置页需有备份入口');
+  assert.ok(await run("document.querySelector('[aria-label=\"RSS 订阅源地址\"]').value.includes('example.com/feed.xml')"),'RSS 输入框应回填已保存订阅源');
+  assert.equal(await run("document.querySelectorAll('[role=\"switch\"], button[role=\"switch\"], .toggle').length>=2"),true,'发布参数需有 2 个开关');
+
+  // ⑤ 三档宽度：新增区块都必须可见且不溢出
+  for (const [width,height] of [[390,844],[1024,680],[1440,1100]]) {
+    win.setContentSize(width,height);await pause(250);
+    for (const route of ['articles','tasks','settings']) {
+      await win.loadURL(`http://127.0.0.1:${server.address().port}/#${route}`);await pause(450);
+      await noOverflow(`${route} @${width}`);
+      if (route==='articles') await fullWidthInside('.content-pagination','文章分页条');
+      if (route==='settings') await fullWidthInside('.settings-section','设置区块');
+      await shot(`${route}-${width}.png`);
+    }
+  }
+  win.setContentSize(1440,1100);
+
   assert.deepEqual(errors,[]);console.log(`Screenshots: ${out}`);console.log('UI PASS: chart 9/1/0 points, metric switching, reading sort across pages and page reset, pagination, fixed settings, 390/1024/1440 layouts, error retry, no console errors');
+  console.log('新功能 UI PASS: 文章库分页(20/页, 共 26 篇 2 页) + 每行删除确认、编辑器封面区(2 项素材)与草稿删除、unknown 恢复横幅/按钮、排期横幅+取消排期、审批定时控件(未选时间禁用)、调度器状态条、设置页导出/备份/RSS 回填/2 个发布参数开关，均在 390/1024/1440 三档无溢出');
  } catch(error){console.error(error);process.exitCode=1;}finally{win.destroy();server.close();app.exit(process.exitCode||0);}
 })();

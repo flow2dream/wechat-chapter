@@ -18,6 +18,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS workflows (id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS audit_events (id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS operation_keys (key TEXT PRIMARY KEY, scope TEXT NOT NULL, result TEXT NOT NULL, created_at TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS wechat_contents (
     id TEXT PRIMARY KEY,
     identity_key TEXT NOT NULL UNIQUE,
@@ -96,10 +97,29 @@ export const store = {
     db.prepare('INSERT INTO topics (id, data, created_at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data').run(topic.id, JSON.stringify(topic), topic.createdAt ?? new Date().toISOString());
     return topic;
   },
+  deleteTopic(id) {
+    return db.prepare('DELETE FROM topics WHERE id = ?').run(id).changes > 0;
+  },
   articles: () => rows('articles'),
+  articlePage({ limit = 20, offset = 0, query = '', status = '' } = {}) {
+    const safeLimit = Math.max(1, Math.min(100, Number.parseInt(limit, 10) || 20));
+    const safeOffset = Math.max(0, Number.parseInt(offset, 10) || 0);
+    const keyword = String(query ?? '').trim().toLowerCase();
+    const wanted = String(status ?? '').trim();
+    const filtered = rows('articles').filter(article => {
+      if (wanted && wanted !== '全部' && wanted !== 'all' && article.status !== wanted) return false;
+      if (!keyword) return true;
+      return [article.title, article.digest, article.author, article.content]
+        .some(value => typeof value === 'string' && value.toLowerCase().includes(keyword));
+    });
+    return { items: filtered.slice(safeOffset, safeOffset + safeLimit), total: filtered.length, limit: safeLimit, offset: safeOffset };
+  },
   getArticle(id) {
     const row = db.prepare('SELECT data FROM articles WHERE id = ?').get(id);
     return row ? JSON.parse(row.data) : null;
+  },
+  deleteArticle(id) {
+    return db.prepare('DELETE FROM articles WHERE id = ?').run(id).changes > 0;
   },
   saveArticle(article) {
     const now = new Date().toISOString();
@@ -110,6 +130,14 @@ export const store = {
     return next;
   },
   workflows: () => rows('workflows'),
+  scheduledWorkflows(nowIso = new Date().toISOString()) {
+    const cutoff = Number.isFinite(Date.parse(nowIso)) ? new Date(Date.parse(nowIso)).toISOString() : new Date().toISOString();
+    return db.prepare(`SELECT data FROM workflows
+      WHERE json_extract(data, '$.status') = 'scheduled'
+        AND json_extract(data, '$.publication.scheduledAt') IS NOT NULL
+        AND json_extract(data, '$.publication.scheduledAt') <= ?
+      ORDER BY json_extract(data, '$.publication.scheduledAt') ASC`).all(cutoff).map(row => JSON.parse(row.data));
+  },
   getWorkflow(id) {
     const row = db.prepare('SELECT data FROM workflows WHERE id = ?').get(id);
     return row ? JSON.parse(row.data) : null;
@@ -133,6 +161,29 @@ export const store = {
     const now = new Date().toISOString();
     db.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').run(key, JSON.stringify(value), now);
     return value;
+  },
+  settings() {
+    const result = {};
+    for (const row of db.prepare('SELECT key, value FROM settings ORDER BY key').all()) {
+      try { result[row.key] = JSON.parse(row.value); } catch { result[row.key] = row.value; }
+    }
+    return result;
+  },
+  databaseFile: dbPath,
+  vacuumInto(targetPath) {
+    if (typeof targetPath !== 'string' || !targetPath) throw new Error('备份目标路径无效');
+    db.prepare('VACUUM INTO ?').run(targetPath);
+    return targetPath;
+  },
+  getIdempotent(key) {
+    const row = db.prepare('SELECT key, scope, result, created_at FROM operation_keys WHERE key = ?').get(key);
+    return row ? { key: row.key, scope: row.scope, result: JSON.parse(row.result), createdAt: row.created_at } : null;
+  },
+  saveIdempotent(key, scope, result) {
+    const record = { key, scope, result, createdAt: new Date().toISOString() };
+    db.prepare('INSERT INTO operation_keys (key, scope, result, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO NOTHING')
+      .run(key, scope, JSON.stringify(result), record.createdAt);
+    return record;
   },
   wechatContents({ accountId = '', pageType = '', query = '', limit = 100, offset = 0 } = {}) {
     const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));

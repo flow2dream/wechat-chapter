@@ -2,6 +2,35 @@ import {validateArticleOptions,generateWithPlugins} from './article-pipeline.js'
 import { randomUUID } from 'node:crypto';
 
 const visibleReason = topic => `依据「${topic.title}」的选题摘要和账号定位，采用「${topic.angle}」作为文章切入点，并围绕背景、实践和边界组织正文。`;
+const runningWorkflowStatuses = ['planning', 'collecting', 'drafting', 'validating', 'publishing', 'reconciling'];
+const reconcilableStatuses = ['publishing', 'reconciling', 'unknown'];
+const publishableStatuses = ['awaiting_approval', 'publishing', 'reconciling'];
+const interruptNotice = '应用重启，任务已中断，请复制参数重新运行';
+
+// A workflow that was mid-run when the process died cannot resume: its in-memory
+// continuation is gone. Mark it failed up front so the UI stops showing a live task.
+export function recoverInterruptedWorkflows({ store, at = new Date().toISOString() } = {}) {
+  const recovered = [];
+  for (const workflow of store.workflows()) {
+    if (!runningWorkflowStatuses.includes(workflow.status)) continue;
+    for (const step of workflow.steps ?? []) {
+      if (step.status !== 'running') continue;
+      step.status = 'failed';
+      step.detail = `${step.detail ?? ''}（失败：${interruptNotice}）`;
+      step.updatedAt = at;
+    }
+    workflow.status = 'failed';
+    workflow.steps = workflow.steps ?? [];
+    workflow.steps.push({ id: randomUUID(), at, name: '应用重启', status: 'failed', detail: interruptNotice });
+    store.saveWorkflow(workflow);
+    store.addAudit({
+      id: randomUUID(), action: 'workflow.interrupted', actor: 'agent', targetId: workflow.id,
+      detail: interruptNotice, createdAt: at,
+    });
+    recovered.push(workflow.id);
+  }
+  return recovered;
+}
 
 export function createAgentService({ registry, store, modelGateway }) {
   function persistStep(workflow, step) {
@@ -102,7 +131,7 @@ export function createAgentService({ registry, store, modelGateway }) {
       const draftKey = randomUUID();
       const draftStep = beginStep(workflow, '创建公众号草稿', '正在请求微信公众号接口创建草稿。', { articleId: article.id, adapter: 'wechat-publisher' });
       try {
-        const draft = await registry.invoke('wechat-publisher', 'createDraft', { article }, { now: new Date().toISOString(), workflowId: id, idempotencyKey: draftKey });
+        const draft = await registry.invoke('wechat-publisher', 'createDraft', { article }, { now: new Date().toISOString(), workflowId: id, idempotencyKey: draftKey, idempotent: true });
         workflow.status = 'awaiting_approval';
         workflow.publication = { draftId: draft.draftId, status: 'awaiting_approval', draftIdempotencyKey: draftKey, publishIdempotencyKey: null };
         store.saveArticle({ ...article, status: '待审核' });
@@ -152,6 +181,40 @@ export function createAgentService({ registry, store, modelGateway }) {
     });
   }
 
+  // Approval has already been decided when this runs: it never appends an approvals
+  // record, so an automated scheduled release cannot fabricate human approval.
+  async function publishFlow(workflow, { actor = 'workspace-owner', at = new Date().toISOString(), detailPrefix = '' } = {}) {
+    const id = workflow.id;
+    workflow.status = 'publishing';
+    workflow.publication.publishIdempotencyKey ??= randomUUID();
+    store.saveWorkflow(workflow);
+    persistStep(workflow, { name: '审批通过', status: 'completed', detail: detailPrefix ? `${detailPrefix}，正在提交发布动作。` : '审批决定已记录，正在提交发布动作。' });
+    const idempotencyKey = workflow.publication.publishIdempotencyKey;
+    const publishStep = beginStep(workflow, '提交正式发布', '正在调用微信公众号接口。', { draftId: workflow.publication.draftId, idempotencyKey });
+    try {
+      const result = await registry.invoke('wechat-publisher', 'submitPublish', { draftId: workflow.publication.draftId }, { now: at, workflowId: id, idempotencyKey, idempotent: true });
+      workflow.status = 'reconciling';
+      workflow.publication = { ...workflow.publication, publicationId: result.publicationId, status: result.status };
+      updateStep(workflow, publishStep.id, { status: 'completed', detail: `微信公众号已受理 ${result.publicationId}。`, output: result });
+      const status = await registry.invoke('wechat-publisher', 'queryPublishStatus', { publicationId: result.publicationId }, { now: new Date().toISOString(), workflowId: id, idempotencyKey: randomUUID() });
+      workflow.status = status.status === 'succeeded' ? 'succeeded' : 'unknown';
+      workflow.publication.status = status.status;
+      if (workflow.status === 'succeeded' && workflow.result?.articleId) {
+        const article = store.getArticle(workflow.result.articleId);
+        if (article) store.saveArticle({ ...article, status: '已发布' });
+      }
+      persistStep(workflow, { name: '核对发布状态', status: workflow.status === 'succeeded' ? 'completed' : 'waiting', detail: workflow.status === 'succeeded' ? '微信公众号状态查询确认发布完成。' : '发布结果还不能确定，将等待下一次查询。', output: status });
+    } catch (error) {
+      workflow.status = 'unknown';
+      workflow.publication.status = 'unknown';
+      updateStep(workflow, publishStep.id, { status: 'waiting', detail: `提交结果不确定：${error.message}。请先查询状态，避免重复发布。` });
+      persistStep(workflow, { name: '发布结果待确认', status: 'waiting', detail: '微信公众号未返回确定结果；当前不会自动重复提交。' });
+    }
+    store.saveWorkflow(workflow);
+    store.addAudit({ id: randomUUID(), action: 'publication.approve', actor, targetId: id, detail: detailPrefix ? `${detailPrefix}：${workflow.publication.status}` : workflow.publication.status, createdAt: at });
+    return store.getWorkflow(id);
+  }
+
   async function approveTask(id, decision) {
     const workflow = store.getWorkflow(id);
     if (!workflow || workflow.status !== 'awaiting_approval') throw new Error('任务当前不在待审批状态');
@@ -165,37 +228,73 @@ export function createAgentService({ registry, store, modelGateway }) {
         if (article) store.saveArticle({ ...article, status: '退回修改' });
       }
       persistStep(workflow, { name: '审批未通过', status: 'completed', detail: '文章已退回，未提交正式发布。' });
-    } else {
-      workflow.status = 'publishing';
-      workflow.publication.publishIdempotencyKey ??= randomUUID();
       store.saveWorkflow(workflow);
-      persistStep(workflow, { name: '审批通过', status: 'completed', detail: '审批决定已记录，正在提交发布动作。' });
-      const idempotencyKey = workflow.publication.publishIdempotencyKey;
-      const publishStep = beginStep(workflow, '提交正式发布', '正在调用微信公众号接口。', { draftId: workflow.publication.draftId, idempotencyKey });
-      try {
-        const result = await registry.invoke('wechat-publisher', 'submitPublish', { draftId: workflow.publication.draftId }, { now: approval.at, workflowId: id, idempotencyKey });
-        workflow.status = 'reconciling';
-        workflow.publication = { ...workflow.publication, publicationId: result.publicationId, status: result.status };
-        updateStep(workflow, publishStep.id, { status: 'completed', detail: `微信公众号已受理 ${result.publicationId}。`, output: result });
-        const status = await registry.invoke('wechat-publisher', 'queryPublishStatus', { publicationId: result.publicationId }, { now: new Date().toISOString(), workflowId: id, idempotencyKey: randomUUID() });
-        workflow.status = status.status === 'succeeded' ? 'succeeded' : 'unknown';
-        workflow.publication.status = status.status;
-        if (workflow.status === 'succeeded' && workflow.result?.articleId) {
-          const article = store.getArticle(workflow.result.articleId);
-          if (article) store.saveArticle({ ...article, status: '已发布' });
-        }
-        persistStep(workflow, { name: '核对发布状态', status: workflow.status === 'succeeded' ? 'completed' : 'waiting', detail: workflow.status === 'succeeded' ? '微信公众号状态查询确认发布完成。' : '发布结果还不能确定，将等待下一次查询。', output: status });
-      } catch (error) {
-        workflow.status = 'unknown';
-        workflow.publication.status = 'unknown';
-        updateStep(workflow, publishStep.id, { status: 'waiting', detail: `提交结果不确定：${error.message}。请先查询状态，避免重复发布。` });
-        persistStep(workflow, { name: '发布结果待确认', status: 'waiting', detail: '微信公众号未返回确定结果；当前不会自动重复提交。' });
-      }
+      store.addAudit({ id: randomUUID(), action: 'publication.reject', actor: approval.actor, targetId: id, detail: workflow.publication.status, createdAt: approval.at });
+      return store.getWorkflow(id);
     }
-    store.saveWorkflow(workflow);
-    store.addAudit({ id: randomUUID(), action: `publication.${decision}`, actor: approval.actor, targetId: id, detail: workflow.publication.status, createdAt: approval.at });
-    return store.getWorkflow(id);
+    return publishFlow(workflow, { actor: approval.actor, at: approval.at });
   }
 
-  return { createTask, approveTask, replayTask };
+  // Scheduled release entry point: the scheduler already waited for the due time, so this
+  // must not record a human approval or grow workflow.approvals on every retry.
+  async function publishApproved(id) {
+    const workflow = store.getWorkflow(id);
+    if (!workflow) throw new Error('任务不存在');
+    if (!publishableStatuses.includes(workflow.status)) throw new Error(`任务当前状态为「${workflow.status}」，只有待审批、发布中或核对中的任务可以执行排期发布`);
+    if (!workflow.publication?.draftId) throw new Error('任务没有可发布的公众号草稿');
+    return publishFlow(workflow, { actor: 'scheduler', detailPrefix: '排期自动发布' });
+  }
+
+  async function reconcileTask(id) {
+    const workflow = store.getWorkflow(id);
+    if (!workflow) return { httpStatus: 404, body: { error: '任务不存在' } };
+    if (!reconcilableStatuses.includes(workflow.status)) {
+      return { httpStatus: 400, body: { error: `任务当前状态为「${workflow.status}」，只有发布中、核对中或发布结果未知的任务可以核对发布状态` } };
+    }
+    const publication = workflow.publication ?? null;
+    if (!publication?.publicationId) {
+      if (publication?.draftId) {
+        // The draft still exists in WeChat; re-submitting automatically could publish twice.
+        workflow.reconcileHint = {
+          message: '草稿仍在，可人工重新提交发布',
+          draftId: publication.draftId,
+          at: new Date().toISOString(),
+        };
+        store.saveWorkflow(workflow);
+        return { httpStatus: 409, body: { error: '草稿仍在，可人工重新提交发布', workflow: store.getWorkflow(id) } };
+      }
+      return { httpStatus: 400, body: { error: `任务当前状态为「${workflow.status}」，但没有可核对的发布记录` } };
+    }
+    const at = new Date().toISOString();
+    let status;
+    try {
+      status = await registry.invoke('wechat-publisher', 'queryPublishStatus', { publicationId: publication.publicationId }, { now: at, workflowId: id, idempotencyKey: randomUUID() });
+    } catch (error) {
+      workflow.status = 'unknown';
+      workflow.publication = { ...publication, status: 'unknown', checkedAt: at };
+      store.saveWorkflow(workflow);
+      persistStep(workflow, { name: '核对发布状态', status: 'waiting', detail: `公众号状态查询失败：${error.message}；当前不会自动重复提交。` });
+      store.addAudit({ id: randomUUID(), action: 'publication.reconciled', actor: 'workspace-owner', targetId: id, detail: `查询失败：${error.message}`, createdAt: at });
+      return { httpStatus: 502, body: { error: `查询发布状态失败：${error.message}`, workflow: store.getWorkflow(id) } };
+    }
+    const nextStatus = status.status === 'succeeded' || status.status === 'failed' ? status.status : 'unknown';
+    workflow.status = nextStatus;
+    workflow.publication = { ...publication, status: status.status, checkedAt: at };
+    delete workflow.reconcileHint;
+    persistStep(workflow, {
+      name: '核对发布状态',
+      status: nextStatus === 'succeeded' ? 'completed' : nextStatus === 'failed' ? 'failed' : 'waiting',
+      detail: nextStatus === 'succeeded' ? '公众号状态查询确认发布完成。' : nextStatus === 'failed' ? `公众号确认发布失败：${status.failReason ?? '未返回原因'}。` : '发布结果仍不能确定，可稍后再次核对。',
+      output: status,
+    });
+    if (nextStatus === 'succeeded' && workflow.result?.articleId) {
+      const article = store.getArticle(workflow.result.articleId);
+      if (article && article.status !== '已发布') store.saveArticle({ ...article, status: '已发布' });
+    }
+    store.saveWorkflow(workflow);
+    store.addAudit({ id: randomUUID(), action: 'publication.reconciled', actor: 'workspace-owner', targetId: id, detail: status.status, createdAt: at });
+    return { httpStatus: 200, body: { workflow: store.getWorkflow(id) } };
+  }
+
+  return { createTask, approveTask, replayTask, reconcileTask, publishApproved };
 }

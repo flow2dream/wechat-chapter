@@ -21,7 +21,10 @@ test('disabled, unknown and non-generator plugins cannot start research',()=>{
  assert.throws(()=>ctx.service.start({...range,pluginId:'topic-reading'}),/unavailable/);
  assert.throws(()=>ctx.service.start({...range,pluginId:'unknown'}),/unavailable/);
  assert.throws(()=>ctx.service.start({...range,pluginId:'content-quality'}),/不是/);
- ctx.registry.setEnabled('topic-hot-reading',false);assert.throws(()=>ctx.service.start(range),/没有启用/);assert.equal(ctx.runs.size,0);
+ ctx.registry.setEnabled('topic-reading',false);
+ // 新增的 RSS 生成器默认启用，这里要停用全部生成器才能验证“没有启用”的分支。
+ for(const item of ctx.registry.list().filter(entry=>entry.manifest.type==='topic-generator'))ctx.registry.setEnabled(item.manifest.id,false);
+ assert.throws(()=>ctx.service.start(range),/没有启用/);assert.equal(ctx.runs.size,0);
 });
 test('reading-only plugin fails transparently when it has no reading samples',async()=>{
  const ctx=setup();ctx.store.wechatResearchSnapshots=()=>[];const run=ctx.service.start({...range,pluginId:'topic-reading'});const result=await wait(ctx.runs,run.id);

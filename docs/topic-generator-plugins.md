@@ -6,7 +6,51 @@
 
 - `topic-hot-reading`：热点＋阅读分析，使用百度官方热搜及本机阅读记录。
 - `topic-reading`：阅读表现选题，仅使用本机阅读记录，不请求热榜。样本为空会明确失败。
+- `topic-rss`：RSS / Atom 订阅源选题，读取用户配置的订阅源条目，结合本机阅读记录生成选题。见下文「RSS 订阅源接入」。
 - 旧 `topic-radar` 仍负责向文章工作流提供现有选题资料，不是生成器。
+
+## RSS 订阅源接入（topic-rss）
+
+### 配置
+
+订阅源存在设置表 `rss.feeds`（字符串数组），只有一个真源。读写走设置页或 API：
+
+```bash
+# 读取（返回已规范化、已去重的地址）
+curl http://localhost:3001/api/settings/rss
+
+# 写入
+curl -X PUT http://localhost:3001/api/settings/rss \
+  -H 'Content-Type: application/json' \
+  -d '{"feeds":["https://example.com/feed.xml","https://another.example.com/atom"]}'
+```
+
+规则（设置页与插件共用 `normalizeRssFeeds()`）：
+
+- 只接受 `http` / `https`，其它协议在严格模式下报错 `RSS 订阅地址必须使用 http 或 https`。
+- 空字符串、非字符串、无法解析的地址在严格模式下报错；非严格模式下静默丢弃。
+- 按 `URL.href` 去重（末尾斜杠等规范化差异会被折叠）。
+- 上限 20 条，超出时严格模式报 `RSS 订阅源最多 20 条`，非严格模式截断到前 20 条。
+
+插件读取订阅源的优先级：宿主注入的 `readFeeds` > 注册表传入的设置读取器 > 注册表回传的 `store.getSetting('rss.feeds', [])`。三者都没有时返回空数组，插件直接失败并提示「未配置 RSS 订阅源，请在设置中填写」。
+
+### 执行流程
+
+`manifest.topicGeneration.steps` 为三步，宿主按声明顺序校验：
+
+1. `feeds`：依次抓取每个订阅源（`User-Agent: GaoxuTopicBot/1.0`，`Accept` 同时声明 RSS/Atom，10 秒超时）。单个源失败只记入 `warnings` 不中断；全部失败或合并后没有可用条目时才失败。条目按 `url || title` 去重，最多 30 条，`platform` 记为 `RSS`，`rank`/`heat` 留空，保留 `publishedAt` 与摘要。
+2. `reading`：与其它生成器共用 `analyzeReading()`，样本最多 40 篇。**RSS 条目同时作为可引用的文章证据**（`mode: 'RSS 订阅条目'`，`metric: '订阅来源'`，`value: 0`），因此新装工作区还没有公众号阅读数据时，`requiresArticles: true` 的引用校验依然能通过。
+3. `generate`：调用宿主 `context.generateTopics`，`requiresHotspots: false`，允许不引用热点。
+
+解析器为项目内自写的 RSS 2.0 / Atom 解析，不引入第三方依赖：`item` 与 `entry` 都映射到 `{title, url, publishedAt, description}`；缺链接的条目跳过；实体（含数字实体）解码；摘要保留纯文本。不解析任意外部脚本、不执行订阅源内容。
+
+抓取是**本机直连**：订阅源地址会从用户机器直接请求，本机代理设置不参与；订阅源提供方能看到本机出口 IP。条目只作为模型输入，不发往订阅源之外的第三方，但**选中生成器时条目标题与摘要会随提示发往已配置的模型服务**。
+
+### 与写插件的差异
+
+- `permissions` 声明 `network:rss-feeds`；这是声明而非沙箱，插件与服务端同进程运行。
+- 订阅源 URL 由用户提供，属于可信输入；插件不做域名白名单，也不拦截内网地址（本地单用户 MVP 的已知边界）。
+- 历史记录同样保存插件 ID/名称/版本；`rss.feeds` 变更不会改写过去任务的输入快照。
 
 ## 开发接入
 

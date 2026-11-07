@@ -2,8 +2,17 @@ import { createArticlePlugins } from './article-plugins/index.js';
 import { createTopicPlugins } from './topic-plugins/index.js';
 import { WechatPublisher } from './wechat-publisher.js';
 
+// Only externally visible side effects are deduplicated: repeated approvals must not
+// create a second draft or submit the same article twice.
+const idempotentActions = new Set(['createDraft', 'submitPublish']);
+
 export class PluginRegistry {
   #plugins = new Map();
+  #store;
+
+  constructor({ store = null } = {}) {
+    this.#store = store;
+  }
 
   register(plugin) {
     if (!plugin?.manifest?.id || !plugin.manifest.apiVersion || typeof plugin.execute !== 'function') {
@@ -38,12 +47,20 @@ export class PluginRegistry {
   async invoke(id, action, input, context) {
     const plugin = this.get(id);
     if (!plugin.manifest.actions.includes(action)) throw new Error(`Action not declared: ${action}`);
-    return plugin.execute(action, input, context);
+    const key = context?.idempotencyKey;
+    const caching = context?.idempotent === true && typeof key === 'string' && key !== '' && idempotentActions.has(action) && Boolean(this.#store);
+    if (caching) {
+      const cached = this.#store.getIdempotent(key);
+      if (cached) return cached.result;
+    }
+    const result = await plugin.execute(action, input, context);
+    if (caching && result !== undefined) this.#store.saveIdempotent(key, `${id}:${action}`, result);
+    return result;
   }
 }
 
-export function createBuiltInPlugins({ publisher = new WechatPublisher(), hotSource } = {}) {
-  const registry = new PluginRegistry();
+export function createBuiltInPlugins({ publisher = new WechatPublisher(), hotSource, store = null } = {}) {
+  const registry = new PluginRegistry({ store });
   registry.register({
     manifest: {
       id: 'topic-radar', name: '选题雷达', version: '1.0.0', apiVersion: '1', type: 'source',
@@ -63,7 +80,7 @@ export function createBuiltInPlugins({ publisher = new WechatPublisher(), hotSou
       description: '通过微信公众号官方接口创建草稿、发布并查询状态',
       configured: publisher.configured && Boolean(publisher.thumbMediaId),
       permissions: ['content.read', 'wechat.draft.write', 'wechat.publish', 'secret.read:wechat'],
-      actions: ['validate', 'createDraft', 'submitPublish', 'queryPublishStatus'],
+      actions: ['validate', 'createDraft', 'submitPublish', 'queryPublishStatus', 'listDrafts', 'deleteDraft', 'uploadCover'],
       events: ['publication.status_changed'], configSchema: { appId: { type: 'string', secret: false } },
     },
     execute: async (action, input, context) => publisher.execute(action, input, context),
@@ -82,7 +99,7 @@ export function createBuiltInPlugins({ publisher = new WechatPublisher(), hotSou
       ],
     }),
   });
-  for (const plugin of createTopicPlugins({hotSource})) registry.register(plugin);
+  for (const plugin of createTopicPlugins({hotSource, store})) registry.register(plugin);
   for (const plugin of createArticlePlugins()) registry.register(plugin);
   return registry;
 }

@@ -4,3 +4,4 @@ release/
 data/
 .env
 .DS_Store
+.agent-teams/

@@ -1,0 +1,349 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { WechatPublisher } from './wechat-publisher.js';
+import { createAgentService, recoverInterruptedWorkflows } from './agent.js';
+
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j9ZkAAAAASUVORK5CYII=', 'base64');
+const jpeg = Buffer.concat([Buffer.from([255, 216, 255]), Buffer.from('jpeg-fixture-body')]);
+const article = { title: '标题', author: '作者', digest: '摘要', content: '## 正文\n\n内容。' };
+
+/** fetchImpl 只负责把请求映射成响应；断言在外面做。 */
+function publisherWith(handler, options = {}) {
+  const requests = [];
+  const publisher = new WechatPublisher({
+    appId: 'id', appSecret: 'secret', thumbMediaId: 'thumb',
+    store: { getSetting: () => ({}) },
+    fetchImpl: async (url, requestOptions = {}) => {
+      requests.push({ url: String(url), options: requestOptions });
+      return handler(new URL(String(url)), requestOptions);
+    },
+    ...options,
+  });
+  return { publisher, requests };
+}
+const ok = payload => ({ ok: true, status: 200, json: async () => payload });
+const fail = (payload, status = 200) => ({ ok: status < 400, status, json: async () => payload });
+
+test('validate requires credentials before touching the network', async () => {
+  const bare = new WechatPublisher({ appId: '', appSecret: '' });
+  await assert.rejects(bare.execute('validate', {}), /公众号接口未配置/);
+  const { publisher, requests } = publisherWith(() => ok({ access_token: 't', expires_in: 7200 }));
+  assert.deepEqual(await publisher.execute('validate', {}), { valid: true, mode: 'live' });
+  assert.equal(requests.length, 1);
+});
+
+test('access_token failures surface the WeChat error message', async () => {
+  const { publisher } = publisherWith(() => ok({ errcode: 40125, errmsg: 'invalid appsecret' }));
+  await assert.rejects(publisher.execute('validate', {}), /invalid appsecret/);
+  const http = publisherWith(() => fail({}, 500));
+  await assert.rejects(http.publisher.execute('validate', {}), /获取公众号 access_token 失败（HTTP 500）/);
+  // 缺 access_token 字段也是失败
+  const empty = publisherWith(() => ok({ expires_in: 7200 }));
+  await assert.rejects(empty.publisher.execute('validate', {}), /获取公众号 access_token 失败/);
+});
+
+test('access_token is cached until it nears expiry', async () => {
+  let tokenCalls = 0;
+  const { publisher } = publisherWith(url => {
+    if (url.pathname.endsWith('/token')) { tokenCalls += 1; return ok({ access_token: `t-${tokenCalls}`, expires_in: 7200 }); }
+    return ok({ errcode: 0 });
+  });
+  await publisher.execute('deleteDraft', { mediaId: 'd1' });
+  await publisher.execute('deleteDraft', { mediaId: 'd2' });
+  assert.equal(tokenCalls, 1, '有效期内复用同一个 token');
+
+  // expires_in 很短：每次都重新取
+  tokenCalls = 0;
+  const shortLived = publisherWith(url => {
+    if (url.pathname.endsWith('/token')) { tokenCalls += 1; return ok({ access_token: `t-${tokenCalls}`, expires_in: 1 }); }
+    return ok({ errcode: 0 });
+  });
+  await shortLived.publisher.execute('deleteDraft', { mediaId: 'd1' });
+  await shortLived.publisher.execute('deleteDraft', { mediaId: 'd2' });
+  assert.equal(tokenCalls, 2, 'expires_in 过短时不得复用');
+});
+
+test('createDraft rejects missing covers and propagates WeChat errors', async () => {
+  const noCover = new WechatPublisher({ appId: 'id', appSecret: 'secret', thumbMediaId: '', fetchImpl: async () => ok({ access_token: 't' }) });
+  await assert.rejects(noCover.execute('createDraft', { article }), /缺少草稿封面素材 ID/);
+
+  const { publisher } = publisherWith(url => {
+    if (url.pathname.endsWith('/token')) return ok({ access_token: 't' });
+    return ok({ errcode: 40007, errmsg: 'invalid media_id' });
+  });
+  await assert.rejects(publisher.execute('createDraft', { article }), /invalid media_id/);
+
+  // 返回成功但没有 media_id
+  const noMedia = publisherWith(url => {
+    if (url.pathname.endsWith('/token')) return ok({ access_token: 't' });
+    return ok({ errcode: 0 });
+  });
+  await assert.rejects(noMedia.publisher.execute('createDraft', { article }), /未返回草稿 media_id/);
+
+  // 正文图片上传：返回非 qpic.cn 域名 → 必须失败且保留原文
+  const badImage = publisherWith(url => {
+    if (url.pathname.endsWith('/token')) return ok({ access_token: 't' });
+    if (url.pathname.endsWith('/uploadimg')) return ok({ url: 'https://evil.example.com/x.png' });
+    return ok({ media_id: 'm' });
+  });
+  const withMedia = { ...article, content: '![](/api/media/11111111-2222-3333-4444-555555555555/file)' };
+  await assert.rejects(badImage.publisher.execute('createDraft', { article: withMedia }), /正文图片上传失败|EACCES|ENOENT|no such file|Cannot/i);
+});
+
+test('submitPublish and queryPublishStatus map WeChat responses', async () => {
+  const missingPublishId = publisherWith(url => {
+    if (url.pathname.endsWith('/token')) return ok({ access_token: 't' });
+    return ok({ errcode: 0 });
+  });
+  await assert.rejects(missingPublishId.publisher.execute('submitPublish', { draftId: 'd' }), /未返回 publish_id/);
+
+  const statuses = [[0, 'succeeded'], [1, 'publishing'], [2, 'failed'], [3, 'failed'], [4, 'failed'], [5, 'succeeded'], [6, 'failed'], [99, 'unknown']];
+  for (const [publishStatus, expected] of statuses) {
+    const { publisher } = publisherWith(url => {
+      if (url.pathname.endsWith('/token')) return ok({ access_token: 't' });
+      return ok({ publish_status: publishStatus, article_id: 'art-1' });
+    });
+    const result = await publisher.execute('queryPublishStatus', { publicationId: 'p1' });
+    assert.equal(result.status, expected, `publish_status=${publishStatus}`);
+    assert.equal(result.articleId, 'art-1');
+  }
+
+  // 成功后文章被删除（5）要带上说明
+  const deletedAfter = publisherWith(url => {
+    if (url.pathname.endsWith('/token')) return ok({ access_token: 't' });
+    return ok({ publish_status: 5 });
+  });
+  const result = await deletedAfter.publisher.execute('queryPublishStatus', { publicationId: 'p1' });
+  assert.equal(result.failReason, '发布成功后文章已被删除');
+  // 显式 fail_reason 优先
+  const explicit = publisherWith(url => {
+    if (url.pathname.endsWith('/token')) return ok({ access_token: 't' });
+    return ok({ publish_status: 2, fail_reason: '内容不合规' });
+  });
+  assert.equal((await explicit.publisher.execute('queryPublishStatus', { publicationId: 'p1' })).failReason, '内容不合规');
+});
+
+test('listDrafts clamps offset/count and normalises missing fields', async () => {
+  const { publisher, requests } = publisherWith(url => {
+    if (url.pathname.endsWith('/token')) return ok({ access_token: 't' });
+    return ok({ total_count: 5, item_count: 2, item: [{ media_id: 'm1', update_time: 1, content: { news: [{ title: '标题一' }] } }, { media_id: 'm2' }] });
+  });
+  const listed = await publisher.execute('listDrafts', { offset: -10, count: 999 });
+  assert.equal(listed.offset, 0);
+  assert.equal(listed.count, 20, 'count 上限 20');
+  assert.deepEqual(listed.items, [
+    { mediaId: 'm1', updateTime: 1, title: '标题一' },
+    { mediaId: 'm2', updateTime: undefined, title: '' },
+  ]);
+  const batch = requests.find(item => item.url.includes('draft/batchget'));
+  assert.match(batch.url, /offset=0/);
+  assert.match(batch.url, /count=20/);
+
+  // 空响应：total_count 回落到条目数
+  const empty = publisherWith(url => {
+    if (url.pathname.endsWith('/token')) return ok({ access_token: 't' });
+    return ok({});
+  });
+  const none = await empty.publisher.execute('listDrafts', {});
+  assert.deepEqual(none.items, []);
+  assert.equal(none.totalCount, 0);
+});
+
+test('deleteDraft validates media_id and reports success', async () => {
+  const { publisher, requests } = publisherWith(url => {
+    if (url.pathname.endsWith('/token')) return ok({ access_token: 't' });
+    return ok({ errcode: 0 });
+  });
+  await assert.rejects(publisher.execute('deleteDraft', {}), /media_id/);
+  await assert.rejects(publisher.execute('deleteDraft', { mediaId: '   ' }), /media_id/);
+  assert.deepEqual(await publisher.execute('deleteDraft', { mediaId: 'm1' }), { ok: true, mediaId: 'm1', mode: 'live' });
+  const remove = requests.find(item => item.url.includes('draft/delete'));
+  assert.deepEqual(JSON.parse(remove.options.body), { media_id: 'm1' });
+});
+
+test('uploadCover enforces size, magic bytes and WeChat acceptance', async () => {
+  const { publisher, requests } = publisherWith(url => {
+    if (url.pathname.endsWith('/token')) return ok({ access_token: 't' });
+    return ok({ media_id: 'cover-1', url: 'http://mmbiz.qpic.cn/x' });
+  });
+  await assert.rejects(publisher.execute('uploadCover', { buffer: Buffer.alloc(0) }), /8MB 以内的 PNG\/JPEG/);
+  await assert.rejects(publisher.execute('uploadCover', { buffer: Buffer.alloc(11) }), /8MB 以内的 PNG\/JPEG/);
+  await assert.rejects(publisher.execute('uploadCover', { buffer: Buffer.from('this is not an image at all') }), /仅支持 PNG\/JPEG/);
+  await assert.rejects(publisher.execute('uploadCover', { buffer: Buffer.alloc(8 * 1024 * 1024 + 1) }), /8MB 以内/);
+
+  const uploadedPng = await publisher.execute('uploadCover', { buffer: png });
+  assert.equal(uploadedPng.mediaId, 'cover-1');
+  // http 一律升级到 https
+  assert.equal(uploadedPng.url, 'https://mmbiz.qpic.cn/x');
+  const uploadedJpeg = await publisher.execute('uploadCover', { buffer: jpeg });
+  assert.equal(uploadedJpeg.mediaId, 'cover-1');
+
+  const formPosts = requests.filter(item => item.url.includes('add_material'));
+  assert.equal(formPosts.length, 2);
+  assert.ok(formPosts[0].options.body instanceof FormData);
+
+  // 微信拒绝时必须把原因透出
+  const rejected = publisherWith(url => {
+    if (url.pathname.endsWith('/token')) return ok({ access_token: 't' });
+    return ok({ errcode: 40004, errmsg: 'invalid file type' });
+  });
+  await assert.rejects(rejected.publisher.execute('uploadCover', { buffer: png }), /invalid file type/);
+  // 成功但缺 media_id 也是失败
+  const noId = publisherWith(url => {
+    if (url.pathname.endsWith('/token')) return ok({ access_token: 't' });
+    return ok({ errcode: 0 });
+  });
+  await assert.rejects(noId.publisher.execute('uploadCover', { buffer: png }), /封面素材上传失败/);
+});
+
+test('an unsupported publisher action is rejected explicitly', async () => {
+  const { publisher } = publisherWith(() => ok({ access_token: 't' }));
+  await assert.rejects(publisher.execute('launchRocket', {}), /Unsupported publisher action: launchRocket/);
+});
+
+test('createDraft renders styled articles and plain markdown without images', async () => {
+  const bodies = [];
+  const { publisher } = publisherWith((url, options) => {
+    if (url.pathname.endsWith('/token')) return ok({ access_token: 't' });
+    bodies.push(JSON.parse(options.body).articles[0]);
+    return ok({ media_id: `draft-${bodies.length}` });
+  });
+  await publisher.execute('createDraft', { article: { ...article, styleId: 'magazine' } });
+  await publisher.execute('createDraft', { article });
+  assert.equal(bodies.length, 2);
+  // 样式渲染与 markdown 转换都必须产出非空 HTML
+  assert.ok(bodies[0].content.includes('<'));
+  assert.ok(bodies[1].content.includes('<'));
+  assert.ok(!bodies[1].content.includes('/api/media/'), '没有图片时不应出现本地图片地址');
+  assert.equal(bodies[0].thumb_media_id, 'thumb');
+});
+
+// ── agent 分支 ─────────────────────────────────────────────────────────────
+function memoryStore({ workflows = [], articles = [], topics = [], setting = null } = {}) {
+  const flows = new Map(workflows.map(item => [item.id, structuredClone(item)]));
+  const arts = new Map(articles.map(item => [item.id, structuredClone(item)]));
+  const tops = new Map(topics.map(item => [item.id, structuredClone(item)]));
+  const audits = [];
+  const clone = value => (value === undefined ? value : structuredClone(value));
+  return {
+    audits,
+    workflows: () => [...flows.values()].map(clone),
+    getWorkflow: id => clone(flows.get(id)),
+    saveWorkflow: workflow => { const next = { ...clone(workflow), updatedAt: new Date().toISOString() }; flows.set(next.id, next); return clone(next); },
+    topics: () => [...tops.values()].map(clone),
+    getTopic: id => clone(tops.get(id)),
+    saveTopic: topic => { const next = clone(topic); tops.set(next.id, next); return clone(next); },
+    getArticle: id => clone(arts.get(id)),
+    saveArticle: item => { const next = { ...clone(item), updatedAt: new Date().toISOString() }; arts.set(next.id, next); return clone(next); },
+    getSetting: (key, fallback = null) => (key === 'account' ? clone(setting) : fallback),
+    saveSetting: () => {},
+    addAudit: event => audits.push(clone(event)),
+  };
+}
+
+const baseWorkflow = overrides => ({
+  id: 'flow-1', kind: 'content_request', prompt: '写一篇效率文章', status: 'unknown', steps: [], approvals: [],
+  createdAt: '2026-11-07T00:00:00.000Z',
+  inputSnapshot: { articleOptions: {}, prompt: '写一篇效率文章', topicId: null, accountProfile: '' },
+  result: { articleId: 'article-1' }, publication: null, ...overrides,
+});
+
+test('reconcile leaves non-hinted publications without a draft as a 400', async () => {
+  const store = memoryStore({ workflows: [baseWorkflow({ id: 'flow-bare', status: 'unknown', publication: { status: 'unknown' } })] });
+  let queries = 0;
+  const agent = createAgentService({ registry: { invoke: async () => { queries += 1; return { status: 'succeeded' }; } }, store, modelGateway: {} });
+  const result = await agent.reconcileTask('flow-bare');
+  assert.equal(result.httpStatus, 400);
+  assert.match(result.body.error, /没有可核对的发布记录/);
+  assert.equal(queries, 0, '没有 publicationId 时绝不能查询外部接口');
+  assert.equal(store.getWorkflow('flow-bare').status, 'unknown', '不得擅自改状态');
+});
+
+test('reconcile treats a query failure as 502/unknown and audits it', async () => {
+  const store = memoryStore({
+    workflows: [baseWorkflow({ id: 'flow-q', status: 'reconciling', publication: { draftId: 'd1', status: 'reconciling', publicationId: 'pub-1' } })],
+    articles: [{ id: 'article-1', status: '待审核', title: 't' }],
+  });
+  const agent = createAgentService({ registry: { invoke: async () => { throw new Error('公众号超时'); } }, store, modelGateway: {} });
+  const result = await agent.reconcileTask('flow-q');
+  assert.equal(result.httpStatus, 502);
+  assert.match(result.body.error, /公众号超时/);
+  assert.equal(result.body.workflow.status, 'unknown');
+  assert.equal(result.body.workflow.publication.status, 'unknown');
+  assert.equal(result.body.workflow.publication.checkedAt, result.body.workflow.publication.checkedAt);
+  assert.ok(store.audits.some(item => item.action === 'publication.reconciled' && /查询失败/.test(item.detail)));
+  // 查询失败不等于发布失败：文章状态不能被改写
+  assert.equal(store.getArticle('article-1').status, '待审核');
+});
+
+test('reconcile clears a previous hint once it can query again', async () => {
+  const store = memoryStore({
+    workflows: [baseWorkflow({
+      id: 'flow-hint', status: 'unknown',
+      publication: { draftId: 'd1', status: 'unknown', publicationId: 'pub-1' },
+      reconcileHint: { message: '旧的提示', draftId: 'd1', at: '2026-11-06T00:00:00.000Z' },
+    })],
+    articles: [{ id: 'article-1', status: '待审核', title: 't' }],
+  });
+  const agent = createAgentService({ registry: { invoke: async () => ({ status: 'succeeded' }) }, store, modelGateway: {} });
+  const result = await agent.reconcileTask('flow-hint');
+  assert.equal(result.httpStatus, 200);
+  assert.equal(result.body.workflow.reconcileHint, undefined, '成功后必须清掉旧的核对提示');
+  assert.equal(store.getArticle('article-1').status, '已发布');
+});
+
+test('approveTask rejects workflows that are not awaiting approval and cancels on reject', async () => {
+  const store = memoryStore({
+    workflows: [
+      baseWorkflow({ id: 'flow-failed', status: 'failed', publication: { draftId: 'd1', status: 'unknown' } }),
+      baseWorkflow({ id: 'flow-review', status: 'awaiting_approval', publication: { draftId: 'd2', status: 'awaiting_approval', draftIdempotencyKey: 'a', publishIdempotencyKey: 'b' } }),
+    ],
+    articles: [{ id: 'article-1', status: '待审核', title: 't' }],
+  });
+  const agent = createAgentService({ registry: { invoke: async () => ({ status: 'succeeded' }) }, store, modelGateway: {} });
+  await assert.rejects(agent.approveTask('flow-failed', 'approve'), /任务当前不在待审批状态/);
+  await assert.rejects(agent.approveTask('missing', 'approve'), /任务当前不在待审批状态/);
+
+  const cancelled = await agent.approveTask('flow-review', 'reject');
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.publication.status, 'rejected');
+  assert.equal(store.getArticle('article-1').status, '退回修改');
+  assert.ok(cancelled.steps.some(step => step.name === '审批未通过'));
+  assert.ok(store.audits.some(item => item.action === 'publication.reject'));
+});
+
+test('approveTask records an unresolved submission as unknown and never marks it published', async () => {
+  const store = memoryStore({
+    workflows: [baseWorkflow({ id: 'flow-throw', status: 'awaiting_approval', publication: { draftId: 'd1', status: 'awaiting_approval', draftIdempotencyKey: 'a', publishIdempotencyKey: 'b' } })],
+    articles: [{ id: 'article-1', status: '待审核', title: 't' }],
+  });
+  const agent = createAgentService({
+    registry: { invoke: async (_id, action) => { if (action === 'submitPublish') throw new Error('网关超时'); return { status: 'succeeded' }; } },
+    store, modelGateway: {},
+  });
+  const result = await agent.approveTask('flow-throw', 'approve');
+  assert.equal(result.status, 'unknown');
+  assert.equal(result.publication.status, 'unknown');
+  assert.equal(store.getArticle('article-1').status, '待审核', '结果未知时绝不能标记为已发布');
+  assert.ok(result.steps.some(step => step.name === '发布结果待确认'));
+  assert.ok(result.steps.some(step => /提交结果不确定/.test(step.detail)));
+});
+
+test('recoverInterruptedWorkflows ignores terminal states and returns ids', () => {
+  const store = memoryStore({ workflows: [
+    baseWorkflow({ id: 'a', status: 'planning', steps: [{ id: 's', status: 'running', name: '规划', detail: '进行中' }] }),
+    baseWorkflow({ id: 'b', status: 'validating', steps: [{ id: 's', status: 'completed', name: '质检', detail: '完成' }] }),
+    baseWorkflow({ id: 'c', status: 'succeeded', steps: [] }),
+    baseWorkflow({ id: 'd', status: 'failed', steps: [] }),
+    baseWorkflow({ id: 'e', status: 'cancelled', steps: [] }),
+    baseWorkflow({ id: 'f', status: 'draft_ready', steps: [] }),
+  ] });
+  const recovered = recoverInterruptedWorkflows({ store, at: '2026-11-07T09:00:00.000Z' });
+  assert.deepEqual(recovered.sort(), ['a', 'b']);
+  // validating 没有 running step：仍然要标失败并追加记录，避免任务永远显示运行中
+  assert.equal(store.getWorkflow('b').status, 'failed');
+  assert.equal(store.getWorkflow('b').steps.at(-1).name, '应用重启');
+  assert.equal(store.getWorkflow('b').steps[0].status, 'completed', '已完成步骤不得被改写');
+  assert.equal(store.getWorkflow('c').status, 'succeeded');
+  assert.equal(store.audits.filter(item => item.action === 'workflow.interrupted').length, 2);
+});

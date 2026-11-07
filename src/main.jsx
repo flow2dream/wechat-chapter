@@ -8,9 +8,10 @@ import DOMPurify from 'dompurify';
 import {
   Activity, ArrowDownRight, ArrowUpRight, ArrowUpRightFromSquare, Bell, BookOpenText, Bot,
   Check, CheckCheck, ChevronDown, ChevronRight, CircleHelp, Clock3, Command, FileCheck2,
-  FileText, Filter, Gauge, Globe2, Headphones, Layers3, LoaderCircle, LogOut, Menu, MoreHorizontal,
-  PanelLeftClose, Plus, Puzzle, Search, Send, Settings2, ShieldCheck, Sparkles, Tags,
-  ThumbsDown, ThumbsUp, TrendingUp, WandSparkles, X,
+  CalendarClock, DatabaseBackup, Download, FileText, Filter, Gauge, Globe2, Headphones, Images, Layers3,
+  LoaderCircle, LogOut, Menu, MoreHorizontal, PanelLeftClose, PauseCircle, Plus, Puzzle, RefreshCw, Rss, Search,
+  Send, Settings2, ShieldCheck, Sparkles, Tags,
+  ThumbsDown, ThumbsUp, Trash2, TrendingUp, Upload, WandSparkles, X,
 } from 'lucide-react';
 import './styles.css';
 import WechatAnalytics from './WechatAnalytics.jsx';
@@ -85,6 +86,7 @@ function App() {
   const [wechatProgress, setWechatProgress] = useState(null);
   const [desktopConfig, setDesktopConfig] = useState(null);
   const [desktopConfigBusy, setDesktopConfigBusy] = useState(false);
+  const [scheduler, setScheduler] = useState(null);
   const wechatViewportRef = useRef(null);
 
   const refresh = async () => {
@@ -261,6 +263,14 @@ function App() {
     if (page === 'articles') refreshWorkflowData().catch(error => setToast(error.message, 'error'));
   }, [page]);
   useEffect(() => {
+    if (!['home', 'tasks'].includes(page)) return undefined;
+    let stopped = false;
+    const load = () => api('/scheduler').then(data => { if (!stopped) setScheduler(data); }).catch(() => {});
+    load();
+    const timer = window.setInterval(load, 15000);
+    return () => { stopped = true; window.clearInterval(timer); };
+  }, [page]);
+  useEffect(() => {
     if (!['wechat', 'wechat-admin'].includes(page)) {
       window.wechatDesktop?.setBounds(null);
       window.wechatDesktop?.close().catch(() => {});
@@ -337,15 +347,63 @@ function App() {
     finally { setBusy(false); }
   };
 
-  const decide = async (workflowId, decision) => {
+  const decide = async (workflowId, decision, scheduledAt) => {
     setBusy(true);
     try {
-      const workflow = await api(`/tasks/${workflowId}/approval`, { method: 'POST', body: { decision } });
+      const workflow = await api(`/tasks/${workflowId}/approval`, { method: 'POST', body: scheduledAt ? { decision, scheduledAt } : { decision } });
       setSelectedWorkflow(workflow);
       await refresh();
-      setToast(decision === 'approve' ? '发布审批已完成' : '已退回文章，未提交发布');
-    } catch (error) { setToast(error.message, 'error'); }
-    finally { setBusy(false); }
+      return { ok: true, workflow };
+    } catch (error) {
+      // 409 表示草稿仍在公众号侧：保留当前任务，把后端 message 原样展示。
+      setToast(error.message, 'error');
+      return { ok: false, error: error.message };
+    } finally { setBusy(false); }
+  };
+
+  const reconcileWorkflow = async workflowId => {
+    setBusy(true);
+    try {
+      const result = await api(`/tasks/${workflowId}/reconcile`, { method: 'POST', body: {} });
+      if (result?.workflow) setSelectedWorkflow(result.workflow);
+      await refresh();
+      return { ok: true };
+    } catch (error) {
+      setToast(error.message, 'error');
+      return { ok: false, error: error.message };
+    } finally { setBusy(false); }
+  };
+
+  const cancelSchedule = async workflowId => {
+    setBusy(true);
+    try {
+      const result = await api(`/tasks/${workflowId}/schedule/cancel`, { method: 'POST', body: {} });
+      if (result?.workflow) setSelectedWorkflow(result.workflow);
+      await refresh();
+      return { ok: true };
+    } catch (error) {
+      setToast(error.message, 'error');
+      return { ok: false, error: error.message };
+    } finally { setBusy(false); }
+  };
+
+  const deleteDraft = async mediaId => {
+    try {
+      await api(`/wechat/drafts/${encodeURIComponent(mediaId)}`, { method: 'DELETE' });
+      await refresh();
+      setToast('公众号草稿已删除');
+      return true;
+    } catch (error) { setToast(error.message, 'error'); return false; }
+  };
+
+  const deleteArticle = async articleId => {
+    try { await api(`/articles/${articleId}`, { method: 'DELETE' }); await refresh(); return true; }
+    catch (error) { setToast(error.message, 'error'); return false; }
+  };
+
+  const deleteTopic = async topicId => {
+    try { await api(`/topics/${encodeURIComponent(topicId)}`, { method: 'DELETE' }); await refresh(); return true; }
+    catch (error) { setToast(error.message, 'error'); return false; }
   };
 
   const replay = async workflowId => {
@@ -380,9 +438,9 @@ function App() {
       <header className="topbar"><div className="top-left"><button className="icon-button mobile-menu" aria-label="打开导航" onClick={() => setMobileNav(true)}><Menu size={19} /></button><span className="breadcrumb-muted">我的工作区</span><ChevronRight size={14} className="crumb-chevron" /><span className="breadcrumb-current">{pageTitle}</span></div><div className="top-actions"><label className="search-control"><Search size={15} /><input id="global-search" value={query} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) choosePage('articles'); }} onChange={event => setQuery(event.target.value)} placeholder="搜索文章，回车查看" /><kbd>⌘ K</kbd></label><button className="icon-button notification-button" aria-label="查看待审核任务" title="待审核任务" onClick={() => { choosePage('tasks'); setSelectedWorkflow(workflows.find(task => task.status === 'awaiting_approval') ?? null); }}><Bell size={17} />{workflows.some(task => task.status === 'awaiting_approval') && <i />}</button><div className="wx-connect"><span className={`connection-dot ${account?.mode === 'live' ? 'connected' : ''}`} />{account?.mode === 'live' ? '发布接口就绪' : '发布接口未配置'}</div></div></header>
       <div className="content-wrap" key={page}>
         {page === 'home' && <Dashboard overview={overview} workflows={workflows} onNavigate={(id, filter) => { choosePage(id); if (id === 'articles') setArticleTab(filter || '全部'); if (id === 'tasks') setSelectedWorkflow(workflows.find(task => task.status === 'awaiting_approval') ?? null); }} articles={articles} onEdit={setSelectedArticle} onRun={runTask} onDiscover={discoverTopics} busy={busy} prompt={prompt} setPrompt={setPrompt} onSelectWorkflow={setSelectedWorkflow} />}
-        {page === 'topics' && <TopicsPage topics={topics} filter={topicFilter} setFilter={setTopicFilter} onRun={runTask} onDiscover={discoverTopics} busy={busy} onRefresh={refresh} notify={setToast} onNavigate={choosePage} />}
-        {page === 'articles' && <ArticlesPage articles={articles} tab={articleTab} setTab={setArticleTab} onEdit={setSelectedArticle} onNew={async () => { try { const article = await api('/articles', { method: 'POST', body: { title: '', author: '', digest: '', content: '', status: '草稿' } }); await refresh(); setSelectedArticle(article); } catch (error) { setToast(error.message, 'error'); } }} query={query} setQuery={setQuery} />}
-        {page === 'tasks' && <TasksPage workflows={workflows} selected={selectedWorkflow} setSelected={setSelectedWorkflow} onDecide={decide} onReplay={replay} onOpenArticle={openArticle} busy={busy} prompt={prompt} setPrompt={setPrompt} onRun={runTask} />}
+        {page === 'topics' && <TopicsPage topics={topics} filter={topicFilter} setFilter={setTopicFilter} onRun={runTask} onDiscover={discoverTopics} busy={busy} onRefresh={refresh} notify={setToast} onNavigate={choosePage} onDelete={deleteTopic} />}
+        {page === 'articles' && <ArticlesPage articles={articles} tab={articleTab} setTab={setArticleTab} onEdit={setSelectedArticle} onDelete={deleteArticle} onNew={async () => { try { const article = await api('/articles', { method: 'POST', body: { title: '', author: '', digest: '', content: '', status: '草稿' } }); await refresh(); setSelectedArticle(article); } catch (error) { setToast(error.message, 'error'); } }} query={query} setQuery={setQuery} notify={setToast} />}
+        {page === 'tasks' && <TasksPage workflows={workflows} selected={selectedWorkflow} setSelected={setSelectedWorkflow} onDecide={decide} onReplay={replay} onOpenArticle={openArticle} busy={busy} prompt={prompt} setPrompt={setPrompt} onRun={runTask} onReconcile={reconcileWorkflow} onCancelSchedule={cancelSchedule} onDeleteDraft={deleteDraft} notify={setToast} scheduler={scheduler} />}
         {page === 'wechat' && <WechatContentPage
           account={account} status={wechatStatus} contents={wechatContents} syncRuns={wechatSyncRuns} progress={wechatProgress}
           error={wechatError} busy={wechatBusy} onOpenAdmin={() => choosePage('wechat-admin')}
@@ -393,12 +451,12 @@ function App() {
           onOpen={openWechatLogin} onClose={() => window.wechatDesktop?.close().then(refreshWechatStatus)} onSignOut={signOutWechat}
         />}
         {page === 'plugins' && <PluginsPage plugins={plugins} onChange={async (id, enabled) => { try { await api(`/plugins/${id}`, { method: 'PATCH', body: { enabled } }); await refresh(); setToast(enabled ? '插件已启用' : '插件已停用'); } catch (error) { setToast(error.message, 'error'); } }} />}
-        {page === 'settings' && <SettingsPage account={account} onSave={async values => { try { await api('/settings/account', { method: 'PUT', body: values }); await refresh(); setToast('账号设置已保存'); } catch (error) { setToast(error.message, 'error'); } }} desktopSupported={Boolean(window.wechatDesktop)} desktopConfig={desktopConfig} onSaveDesktopConfig={saveDesktopConfig} onImportDesktopConfig={importDesktopConfig} desktopConfigBusy={desktopConfigBusy} />}
+        {page === 'settings' && <SettingsPage account={account} onSave={async values => { try { const saved = await api('/settings/account', { method: 'PUT', body: values }); await refresh(); setToast('账号设置已保存'); return saved; } catch (error) { setToast(error.message, 'error'); throw error; } }} desktopSupported={Boolean(window.wechatDesktop)} desktopConfig={desktopConfig} onSaveDesktopConfig={saveDesktopConfig} onImportDesktopConfig={importDesktopConfig} desktopConfigBusy={desktopConfigBusy} notify={setToast} />}
       </div>
     </main>
     {generationRequest && <ArticleCompose request={generationRequest} busy={busy} onClose={()=>setGenerationRequest(null)} onConfirm={options=>runTask(generationRequest.taskPrompt,generationRequest.topicId,options)}/> }
-    {selectedArticle && <ArticleEditor article={selectedArticle} onClose={() => setSelectedArticle(null)} onSave={async values => { try { await api(`/articles/${selectedArticle.id}`, { method: 'PUT', body: values }); await refresh(); setSelectedArticle(null); setToast('文章已保存'); } catch (error) { setToast(error.message, 'error'); } }} />}
-    {selectedWorkflow && page !== 'tasks' && <WorkflowDrawer workflow={selectedWorkflow} onClose={() => setSelectedWorkflow(null)} onDecide={decide} onReplay={replay} onOpenArticle={openArticle} busy={busy} />}
+    {selectedArticle && <ArticleEditor article={selectedArticle} onClose={() => setSelectedArticle(null)} onDeleteDraft={deleteDraft} toast={setToast} onSave={async values => { try { await api(`/articles/${selectedArticle.id}`, { method: 'PUT', body: values }); await refresh(); setSelectedArticle(null); setToast('文章已保存'); } catch (error) { setToast(error.message, 'error'); throw error; } }} />}
+    {selectedWorkflow && page !== 'tasks' && <WorkflowDrawer workflow={selectedWorkflow} onClose={() => setSelectedWorkflow(null)} onDecide={decide} onReplay={replay} onOpenArticle={openArticle} busy={busy} onReconcile={reconcileWorkflow} onCancelSchedule={cancelSchedule} onDeleteDraft={deleteDraft} notify={setToast} />}
     {toast && <div className={`toast toast-${toast.tone}`} role={toast.tone === 'error' ? 'alert' : 'status'}>{toast.tone === 'error' ? <CircleHelp size={16} /> : <Check size={16} />}{toast.message}<button aria-label="关闭提示" onClick={() => setToast('')}><X size={14} /></button></div>}
   </div>;
 }
@@ -428,11 +486,13 @@ function Metric({ label, value, delta, tone, icon: Icon, onClick }) {
   return <button className="metric" onClick={onClick}><div className="metric-top"><span>{label}</span><span className={`metric-icon ${tone}`}><Icon size={15} /></span></div><div className="metric-value">{value}</div><div className="metric-note">{delta}</div></button>;
 }
 
-function TopicsPage({ topics, filter, setFilter, onRun, onDiscover, busy, onRefresh, notify, onNavigate }) {
+function TopicsPage({ topics, filter, setFilter, onRun, onDiscover, busy, onRefresh, notify, onNavigate, onDelete }) {
   const [sort, setSort] = useState('score');
   const [category, setCategory] = useState('全部分类');
   const [localQuery, setLocalQuery] = useState('');
   const [pending, setPending] = useState('');
+  const [pendingDelete, setPendingDelete] = useState(null);
+  const [deleting, setDeleting] = useState(false);
   const filters = ['全部', 'AI推荐', '推荐', '待评估', '已收藏', '忽略'];
   const categories = [...new Set(topics.map(topic => topic.category).filter(Boolean))];
   const activeCategory = categories.includes(category) ? category : '全部分类';
@@ -445,6 +505,14 @@ function TopicsPage({ topics, filter, setFilter, onRun, onDiscover, busy, onRefr
     catch (error) { notify(error.message, 'error'); }
     finally { setPending(''); }
   };
+  const confirmDelete = async () => {
+    if (!pendingDelete) return;
+    setDeleting(true);
+    const ok = await onDelete(pendingDelete.id);
+    setDeleting(false);
+    setPendingDelete(null);
+    if (ok) notify('选题已删除');
+  };
   return <div className="topics-page">
     <SectionTitle title="选题中心" subtitle="从真实热点与读者反馈出发，找到下一篇值得写的内容。" />
     <TopicResearch onDiscover={onDiscover} onComplete={onRefresh} busy={busy} onManagePlugins={()=>onNavigate('plugins')} />
@@ -454,13 +522,14 @@ function TopicsPage({ topics, filter, setFilter, onRun, onDiscover, busy, onRefr
       {categories.length > 0 && <div className="topic-category-filters" aria-label="选题分类">{['全部分类',...categories].map(item=><button key={item} aria-pressed={activeCategory===item} onClick={()=>setCategory(item)}>{item}</button>)}</div>}
     </section>
     <div className="topic-results-caption"><span>{filter==='已收藏' ? '留给下一次创作的灵感' : filter==='忽略' ? '暂时放下的选题' : '从一个好角度开始'}</span><small>{searched.length} 个结果</small></div>
-    <div className="topic-card-grid">{searched.map(topic=><TopicCard key={topic.id} topic={topic} busy={busy || Boolean(pending)} pending={pending===topic.id} onRun={onRun} onCollect={()=>updateTopic(topic.id,'collect')} onIgnore={()=>updateTopic(topic.id,'ignore')} />)}</div>
+    <div className="topic-card-grid">{searched.map(topic=><TopicCard key={topic.id} topic={topic} busy={busy || Boolean(pending)} pending={pending===topic.id} onRun={onRun} onCollect={()=>updateTopic(topic.id,'collect')} onIgnore={()=>updateTopic(topic.id,'ignore')} onDelete={()=>setPendingDelete(topic)} />)}</div>
     {!searched.length && <div className="empty-state topic-empty"><div className="empty-icon"><Sparkles size={23} /></div><strong>{topics.length ? '暂时没有匹配的选题' : '下一篇好内容，从这里开始'}</strong><span>{topics.length ? '试试其他关键词或分类，也可以发现一批新选题。' : '点击发现新选题，结合账号定位寻找创作方向。'}</span><button className="button secondary-button" disabled={busy} onClick={()=>{if(topics.length){setLocalQuery('');setCategory('全部分类');setFilter('全部');}else onDiscover();}}>{topics.length?'重置筛选':'发现新选题'}</button></div>}
     <div className="topic-source-footer"><span><Sparkles size={13} />AI 建议供创作参考，采用前请核实来源与时效。</span><button className="text-action" onClick={() => onNavigate('plugins')}>管理选题来源<ChevronRight size={14} /></button></div>
+    {pendingDelete && <ConfirmDialog title="删除这个选题？" description={`「${pendingDelete.title}」将从选题库中移除，该操作不可撤销。`} confirmLabel="删除选题" busy={deleting} onCancel={() => setPendingDelete(null)} onConfirm={confirmDelete} />}
   </div>;
 }
 
-function TopicCard({topic, busy, pending, onRun, onCollect, onIgnore}) {
+function TopicCard({topic, busy, pending, onRun, onCollect, onIgnore, onDelete}) {
   const sources = topic.sources || [];
   return <article className="topic-card">
     <div className="topic-card-top"><span className="topic-category-label">{topic.category || '创作灵感'}</span><span className={`status-tag ${topic.status==='已收藏'?'tag-saved':'tag-muted'}`}>{topic.status}</span></div>
@@ -469,7 +538,7 @@ function TopicCard({topic, busy, pending, onRun, onCollect, onIgnore}) {
     <div className="topic-card-tags">{(topic.tags || []).slice(0,3).map(tag=><span key={tag}>#{tag}</span>)}<span className="topic-card-match" title="选题推荐评分，仅供参考">匹配度 <strong>{Number.isFinite(topic.score)?topic.score:'—'}</strong></span></div>
     {topic.reasoningSummary && <div className="topic-recommendation-reason"><strong>推荐依据{topic.generator ? ` · ${topic.generator.name}` : ''}</strong><p>{topic.reasoningSummary}</p></div>}
     <details className="topic-card-sources"><summary>查看选题资料<ChevronDown size={13} /></summary>{topic.summary && <p>{topic.summary}</p>}{topic.evidence?.articles?.map(item=><p key={item.id}>参考文章：{item.title}<br/>{item.mode} · {item.metric} {item.value}</p>)}{topic.verificationNotes && <p>待核实：{topic.verificationNotes}</p>}{sources.length?sources.map((source,index)=>{let href='';try {const url=new URL(source.url);if(['https:','http:'].includes(url.protocol))href=url.href;}catch{}return <div key={index}>{href?<a href={href} target="_blank" rel="noreferrer">{source.label || '查看来源'}<ArrowUpRightFromSquare size={12} /></a>:<span>{source.label || 'AI 建议 · 待核实'}</span>}{source.age && <small>{source.age}</small>}</div>;}):<span>暂无外部来源，采用前请核实相关信息。</span>}</details>
-    <div className="topic-card-actions"><button className="button subtle-button" disabled={busy} onClick={()=>onRun(`围绕「${topic.title}」生成公众号文章${topic.angle ? `，建议写作角度：${topic.angle}` : ''}`,topic.id)}><WandSparkles size={14} />生成文章</button><div><button className="text-action" disabled={busy || topic.status==='已收藏'} onClick={onCollect}>{pending?<LoaderCircle size={13} className="spin" />:<CheckCheck size={14} />}{topic.status==='已收藏'?'已收藏':'收藏'}</button>{topic.status!=='忽略' && <button className="text-action topic-ignore" disabled={busy} onClick={onIgnore}>忽略</button>}</div></div>
+    <div className="topic-card-actions"><button className="button subtle-button" disabled={busy} onClick={()=>onRun(`围绕「${topic.title}」生成公众号文章${topic.angle ? `，建议写作角度：${topic.angle}` : ''}`,topic.id)}><WandSparkles size={14} />生成文章</button><div><button className="text-action" disabled={busy || topic.status==='已收藏'} onClick={onCollect}>{pending?<LoaderCircle size={13} className="spin" />:<CheckCheck size={14} />}{topic.status==='已收藏'?'已收藏':'收藏'}</button>{topic.status!=='忽略' && <button className="text-action topic-ignore" disabled={busy} onClick={onIgnore}>忽略</button>}{onDelete && <button className="text-action topic-delete" aria-label={`删除选题 ${topic.title}`} title="删除选题" disabled={busy} onClick={onDelete}><Trash2 size={13} />删除</button>}</div></div>
   </article>;
 }
 
@@ -478,11 +547,70 @@ function TopicRow({ topic, index, compact = false, onRun, onCollect, onIgnore })
   return <article className={`topic-row ${compact ? 'topic-row-compact' : ''}`}><button className="topic-rank" onClick={() => setExpanded(!expanded)}>{String(index + 1).padStart(2, '0')}</button><div className="topic-main"><div className="topic-title-line"><button className="topic-title" onClick={() => setExpanded(!expanded)}>{topic.title}</button><span className={`status-tag ${topic.status === '推荐' || topic.status === 'AI推荐' ? 'tag-recommended' : topic.status === '已收藏' ? 'tag-saved' : 'tag-muted'}`}>{topic.status}</span></div><div className="topic-meta"><span>{topic.category}</span><i />{topic.tags.map(tag => <span key={tag} className="topic-tag">{tag}</span>)}<i /><span>{topic.sources[0]?.age ?? '刚刚'}</span></div>{expanded && <div className="topic-detail"><p>{topic.summary}</p><div className="angle-box"><span>建议角度</span>{topic.angle}</div>{topic.sources?.[0]?.url ? <a href={topic.sources[0].url} target="_blank" rel="noreferrer" onClick={event => event.stopPropagation()}><ArrowUpRightFromSquare size={13} />{topic.sources[0]?.label ?? '查看来源'}</a> : <span className="topic-source-label"><Sparkles size={12} />{topic.sources?.[0]?.label ?? 'AI 选题建议 · 待核实'}</span>}</div>}</div><div className="topic-score"><span>匹配度</span><strong>{Number.isFinite(topic.score) ? topic.score : '—'}</strong></div><div className="topic-actions">{onCollect && <button className="icon-button row-action" onClick={onCollect} aria-label="收藏选题" title="收藏"><CheckCheck size={16} /></button>}{onIgnore && <button className="icon-button row-action" onClick={onIgnore} aria-label="忽略选题" title="忽略"><X size={16} /></button>}<button className="button subtle-button" onClick={() => onRun(`围绕「${topic.title}」生成公众号文章`, topic.id)}><WandSparkles size={14} />生成文章</button></div></article>;
 }
 
-function ArticlesPage({ articles, tab, setTab, onEdit, onNew, query, setQuery }) {
-  const [sort, setSort] = useState('updated');
+function ArticlesPage({ articles, tab, setTab, onEdit, onDelete, onNew, query, setQuery, notify }) {
+  const PAGE_SIZE = 20;
   const tabs = ['全部', '待审核', '草稿', '已发布', '退回修改'];
-  const shown = articles.filter(article => (tab === '全部' || article.status === tab) && `${article.title} ${article.author}`.toLowerCase().includes(query.toLowerCase())).sort((a, b) => sort === 'title' ? a.title.localeCompare(b.title, 'zh-CN') : sort === 'length' ? b.content.length - a.content.length : new Date(b.updatedAt) - new Date(a.updatedAt));
-  return <><SectionTitle eyebrow="内容管理 / CONTENT LIBRARY" title="文章库" subtitle="管理文章版本、排版状态和发布进度。" action={<button className="button primary-button" onClick={onNew}><Plus size={15} />新建文章</button>} /><div className="article-toolbar"><div className="segmented">{tabs.map(item => <button className={tab === item ? 'selected' : ''} key={item} onClick={() => setTab(item)}>{item}<span>{articles.filter(article => item === '全部' || article.status === item).length}</span></button>)}</div><label className="inline-search"><Search size={15} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索文章" /></label><select className="sort-select" aria-label="文章排序" value={sort} onChange={event => setSort(event.target.value)}><option value="updated">最近更新</option><option value="title">标题排序</option><option value="length">字数最多</option></select></div><div className="article-table-wrap"><table className="article-table"><thead><tr><th>文章</th><th>状态</th><th>字数</th><th>最近更新</th><th /></tr></thead><tbody>{shown.map(article => <tr key={article.id}><td><button className="article-cell" onClick={() => onEdit(article)}><span className="article-thumb"><FileText size={17} /></span><span><strong>{article.title || '未命名文章'}</strong><small>{article.author} · {article.digest}</small></span></button></td><td><span className={`article-status ${article.status === '待审核' ? 'review' : article.status === '已发布' ? 'published' : ''}`}><i />{article.status}</span></td><td>{article.content.length.toLocaleString()} 字</td><td>{formatRelative(article.updatedAt)}</td><td><button className="icon-button" aria-label="编辑文章" onClick={() => onEdit(article)}><ChevronRight size={16} /></button></td></tr>)}</tbody></table>{shown.length === 0 && <div className="empty-state table-empty"><div className="empty-icon"><FileText size={19} /></div><strong>{articles.length ? '这个分类还没有文章' : '文章库还是空的'}</strong><span>{articles.length ? '调整关键词或切换分类，也可以新建文章。' : '创建一篇文章，开始记录你的想法。'}</span><button className="button secondary-button" onClick={onNew}><Plus size={15} />新建文章</button></div>}</div></>;
+  const [sort, setSort] = useState('updated');
+  const [page, setPage] = useState(1);
+  const [keyword, setKeyword] = useState(query ?? '');
+  const [applied, setApplied] = useState((query ?? '').trim());
+  const [serverPage, setServerPage] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [pageError, setPageError] = useState('');
+  const [reloadToken, setReloadToken] = useState(0);
+  const [pendingDelete, setPendingDelete] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => { setKeyword(query ?? ''); }, [query]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { setApplied(keyword.trim()); setPage(1); }, 300);
+    return () => window.clearTimeout(timer);
+  }, [keyword]);
+  useEffect(() => { setPage(1); }, [tab]);
+
+  useEffect(() => {
+    let stopped = false;
+    setLoading(true); setPageError('');
+    const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String((page - 1) * PAGE_SIZE) });
+    if (applied) params.set('q', applied);
+    if (tab !== '全部') params.set('status', tab);
+    api(`/articles/page?${params.toString()}`)
+      .then(result => {
+        if (stopped) return;
+        const items = Array.isArray(result) ? result : Array.isArray(result?.items) ? result.items : [];
+        setServerPage({ items, total: Number(result?.total ?? items.length) || 0 });
+      })
+      .catch(error => { if (!stopped) { setServerPage(null); setPageError(error.message); } })
+      .finally(() => { if (!stopped) setLoading(false); });
+    return () => { stopped = true; };
+  }, [tab, applied, page, reloadToken]);
+
+  const filtered = useMemo(() => articles
+    .filter(article => (tab === '全部' || article.status === tab) && `${article.title} ${article.author}`.toLowerCase().includes(applied.toLowerCase()))
+    .sort((a, b) => sort === 'title' ? a.title.localeCompare(b.title, 'zh-CN') : sort === 'length' ? (b.content ?? '').length - (a.content ?? '').length : new Date(b.updatedAt) - new Date(a.updatedAt)), [articles, tab, applied, sort]);
+  const usingServer = Boolean(serverPage) && !pageError;
+  const pageItems = usingServer ? serverPage.items : filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const shown = [...pageItems].sort((a, b) => sort === 'title' ? (a.title ?? '').localeCompare(b.title ?? '', 'zh-CN') : sort === 'length' ? (b.content ?? '').length - (a.content ?? '').length : new Date(b.updatedAt) - new Date(a.updatedAt));
+  const total = usingServer ? serverPage.total : filtered.length;
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages);
+  const pageNumbers = totalPages <= 7 ? Array.from({ length: totalPages }, (_, index) => index + 1)
+    : [...new Set([1, totalPages, ...Array.from({ length: 3 }, (_, index) => Math.max(2, Math.min(currentPage - 1, totalPages - 3)) + index)])].sort((a, b) => a - b);
+  const confirmDelete = async () => {
+    if (!pendingDelete) return;
+    setDeleting(true);
+    const ok = await onDelete(pendingDelete.id);
+    setDeleting(false);
+    setPendingDelete(null);
+    if (ok) { setReloadToken(value => value + 1); notify?.('文章已删除'); }
+  };
+  return <><SectionTitle eyebrow="内容管理 / CONTENT LIBRARY" title="文章库" subtitle="管理文章版本、排版状态和发布进度。" action={<button className="button primary-button" onClick={onNew}><Plus size={15} />新建文章</button>} />
+    <div className="article-toolbar"><div className="segmented">{tabs.map(item => <button className={tab === item ? 'selected' : ''} key={item} onClick={() => setTab(item)}>{item}<span>{articles.filter(article => item === '全部' || article.status === item).length}</span></button>)}</div><label className="inline-search"><Search size={15} /><input aria-label="搜索文章" value={keyword} onChange={event => { setKeyword(event.target.value); setQuery(event.target.value); }} placeholder="搜索文章" /></label><select className="sort-select" aria-label="文章排序" value={sort} onChange={event => setSort(event.target.value)}><option value="updated">最近更新</option><option value="title">标题排序</option><option value="length">字数最多</option></select></div>
+    {pageError && <p className="article-page-note" role="status">分页接口暂不可用，已改用本地分页：{pageError}</p>}
+    <div className="article-table-wrap"><table className="article-table"><thead><tr><th>文章</th><th>状态</th><th>字数</th><th>最近更新</th><th /></tr></thead><tbody>{shown.map(article => <tr key={article.id}><td><button className="article-cell" onClick={() => onEdit(article)}><span className="article-thumb"><FileText size={17} /></span><span><strong>{article.title || '未命名文章'}</strong><small>{article.author} · {article.digest}</small></span></button></td><td><span className={`article-status ${article.status === '待审核' ? 'review' : article.status === '已发布' ? 'published' : ''}`}><i />{article.status}</span></td><td>{(article.content ?? '').length.toLocaleString()} 字</td><td>{formatRelative(article.updatedAt)}</td><td><div className="article-row-actions"><button className="icon-button" aria-label={`编辑文章 ${article.title || '未命名文章'}`} title="编辑" onClick={() => onEdit(article)}><ChevronRight size={16} /></button><button className="icon-button row-delete" aria-label={`删除文章 ${article.title || '未命名文章'}`} title="删除" onClick={() => setPendingDelete(article)}><Trash2 size={15} /></button></div></td></tr>)}</tbody></table>{!shown.length && !loading && <div className="empty-state table-empty"><div className="empty-icon"><FileText size={19} /></div><strong>{articles.length ? '这个分类还没有文章' : '文章库还是空的'}</strong><span>{articles.length ? '调整关键词或切换分类，也可以新建文章。' : '创建一篇文章，开始记录你的想法。'}</span><button className="button secondary-button" onClick={onNew}><Plus size={15} />新建文章</button></div>}{loading && <div className="empty-state table-empty"><div className="empty-icon"><LoaderCircle size={19} className="spin" /></div><strong>正在加载文章…</strong></div>}</div>
+    {total > PAGE_SIZE && <nav className="content-pagination" aria-label="文章分页"><span aria-live="polite">共 {total} 篇 · 第 {currentPage} / {totalPages} 页</span><div className="pagination-controls"><button className="button secondary-button" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>上一页</button>{pageNumbers.map((item, index) => <React.Fragment key={item}>{index > 0 && item - pageNumbers[index - 1] > 1 && <span className="pagination-ellipsis" aria-hidden="true">…</span>}<button className={`button pagination-number ${item === currentPage ? 'is-current' : ''}`} aria-label={`第 ${item} 页`} aria-current={item === currentPage ? 'page' : undefined} onClick={() => setPage(item)}>{item}</button></React.Fragment>)}<button className="button secondary-button" disabled={currentPage >= totalPages} onClick={() => setPage(currentPage + 1)}>下一页</button></div></nav>}
+    {pendingDelete && <ConfirmDialog title="删除这篇文章？" description={`「${pendingDelete.title || '未命名文章'}」将从文章库中移除，该操作不可撤销。`} confirmLabel="删除文章" busy={deleting} onCancel={() => setPendingDelete(null)} onConfirm={confirmDelete} />}
+  </>;
 }
 
 function WechatContentPage({ account, status, contents, syncRuns, progress, error, busy, onOpenAdmin, onSync, onImportCsv, onOpenArticle }) {
@@ -631,16 +759,67 @@ function WechatContentRow({ item, onOpenArticle }) {
   </article>;
 }
 
-function TasksPage({ workflows, selected, setSelected, onDecide, onReplay, onOpenArticle, busy, prompt, setPrompt, onRun }) {
+function TasksPage({ workflows, selected, setSelected, onDecide, onReplay, onOpenArticle, busy, prompt, setPrompt, onRun, onReconcile, onCancelSchedule, onDeleteDraft, notify, scheduler }) {
   const active = workflows.find(item => item.id === selected?.id) ?? selected ?? workflows[0] ?? null;
-  return <><SectionTitle eyebrow="自动化 / ORCHESTRATION" title="Agent 任务" subtitle="查看计划、运行过程、可审阅的决策依据和历史版本。" /><section className="task-prompt-bar"><div className="agent-glyph"><Sparkles size={16} /></div><input id="agent-prompt" value={prompt} onChange={event => setPrompt(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !busy && prompt.trim()) { event.preventDefault(); onRun(prompt); } }} placeholder="继续给 Agent 一个任务..." /><button className="button primary-button" disabled={busy || !prompt.trim()} onClick={() => onRun(prompt)}>{busy ? <LoaderCircle className="spin" size={15} /> : <Send size={14} />}运行</button></section><div className="task-workspace"><div className="task-inbox"><div className="list-heading"><strong>运行历史</strong><span>{workflows.length} 项</span></div>{workflows.map(item => <button key={item.id} className={`task-inbox-item ${active?.id === item.id ? 'selected' : ''}`} onClick={() => setSelected(item)}><div className={`task-state-icon state-${item.status}`}><StateIcon status={item.status} /></div><div className="task-row-copy"><strong>{item.prompt}</strong><span>{formatRelative(item.updatedAt)}{item.replayOf ? ' · 重跑' : ''}</span></div><StatePill status={item.status} /></button>)}{workflows.length === 0 && <div className="empty-small">暂无任务</div>}</div>{active ? <WorkflowDetail workflow={active} onDecide={onDecide} onReplay={onReplay} onOpenArticle={onOpenArticle} busy={busy} /> : <div className="task-detail-empty"><Bot size={24} /><strong>选择一个运行查看完整过程</strong><span>输入、决策摘要、工具结果和审批记录都会留档。</span></div>}</div></>;
+  return <><SectionTitle eyebrow="自动化 / ORCHESTRATION" title="Agent 任务" subtitle="查看计划、运行过程、可审阅的决策依据和历史版本。" />{scheduler && <div className={`scheduler-strip ${scheduler.running ? 'is-running' : ''}`} role="status" aria-label="定时发布服务状态"><CalendarClock size={15} /><span><strong>定时发布服务{scheduler.running ? '运行中' : '未运行'}</strong><small>{scheduler.nextDueAt ? `下一次计划发布：${formatDate(scheduler.nextDueAt)}` : '当前没有待发布的排期'}{scheduler.lastTickAt ? ` · 最近检查 ${formatClock(scheduler.lastTickAt)}` : ''}</small></span></div>}<section className="task-prompt-bar"><div className="agent-glyph"><Sparkles size={16} /></div><input id="agent-prompt" value={prompt} onChange={event => setPrompt(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !busy && prompt.trim()) { event.preventDefault(); onRun(prompt); } }} placeholder="继续给 Agent 一个任务..." /><button className="button primary-button" disabled={busy || !prompt.trim()} onClick={() => onRun(prompt)}>{busy ? <LoaderCircle className="spin" size={15} /> : <Send size={14} />}运行</button></section><div className="task-workspace"><div className="task-inbox"><div className="list-heading"><strong>运行历史</strong><span>{workflows.length} 项</span></div>{workflows.map(item => <button key={item.id} className={`task-inbox-item ${active?.id === item.id ? 'selected' : ''}`} onClick={() => setSelected(item)}><div className={`task-state-icon state-${item.status}`}><StateIcon status={item.status} /></div><div className="task-row-copy"><strong>{item.prompt}</strong><span>{formatRelative(item.updatedAt)}{item.replayOf ? ' · 重跑' : ''}</span></div><StatePill status={item.status} /></button>)}{workflows.length === 0 && <div className="empty-small">暂无任务</div>}</div>{active ? <WorkflowDetail workflow={active} onDecide={onDecide} onReplay={onReplay} onOpenArticle={onOpenArticle} busy={busy} onReconcile={onReconcile} onCancelSchedule={onCancelSchedule} onDeleteDraft={onDeleteDraft} notify={notify} /> : <div className="task-detail-empty"><Bot size={24} /><strong>选择一个运行查看完整过程</strong><span>输入、决策摘要、工具结果和审批记录都会留档。</span></div>}</div></>;
 }
 
-function WorkflowDetail({ workflow, onDecide, onReplay, onOpenArticle, busy }) {
+function WorkflowDetail({ workflow, onDecide, onReplay, onOpenArticle, busy, onReconcile, onCancelSchedule, onDeleteDraft, notify }) {
   const requiresApproval = workflow.status === 'awaiting_approval';
   const activeStep = workflow.steps.find(step => step.status === 'running');
   const articleLink = workflow.result?.articleId && onOpenArticle ? <button className="button secondary-button" onClick={() => onOpenArticle(workflow.result.articleId)}><FileText size={14} />查看文章</button> : null;
-  return <div className="workflow-detail"><div className="workflow-heading"><div><div className="eyebrow">执行记录 / {workflow.id.slice(0, 8)}{workflow.replayOf && <span className="replay-link-label"> · 来源 {workflow.replayOf.slice(0, 8)}</span>}</div><h2>{workflow.prompt}</h2></div><StatePill status={workflow.status} /></div><div className="workflow-context"><span>工作流类型</span><strong>{workflow.kind === 'topic_to_draft' ? '选题转文章' : '内容任务'}</strong><i /><span>已用步骤</span><strong>{workflow.steps.length} 步</strong><i /><span>触发时间</span><strong>{formatDate(workflow.createdAt)}</strong></div>{activeStep && <div className="live-run-banner"><LoaderCircle size={15} className="spin" /><span><strong>Agent 正在执行：{activeStep.name}</strong><small>{activeStep.detail}</small></span><i className="live-pulse" /></div>}{workflow.status === 'failed' && <div className="wechat-error" role="alert"><CircleHelp size={18} /><span>{workflow.steps.findLast(step => step.status === 'failed')?.detail || '任务执行失败，请检查配置后重试。'}</span></div>}<details className="workflow-steps"><summary>执行过程 · {workflow.steps.length} 个步骤<span>展开查看详细记录</span></summary><div className="timeline"><div className="timeline-line" />{workflow.steps.map((step, index) => <div className={`timeline-step ${step.status}`} key={step.id}><div className="timeline-marker">{step.status === 'completed' ? <Check size={12} /> : step.status === 'running' ? <LoaderCircle size={11} className="spin" /> : <span>{index + 1}</span>}</div><div className="timeline-copy"><div><strong>{step.name}</strong><time>{formatClock(step.at)}</time></div><p>{step.detail}</p>{step.plan && <div className="plan-chips">{step.plan.map((item, planIndex) => <span key={item}><i>{String(planIndex + 1).padStart(2, '0')}</i>{item}</span>)}</div>}{step.reasoningSummary && <div className="reasoning-summary"><Sparkles size={13} /><div><strong>决策依据摘要</strong><p>{step.reasoningSummary}</p></div></div>}{step.output?.checks && <div className="check-grid">{step.output.checks.map(check => <span className={check.status} key={check.name}><i />{check.name}<small>{check.detail}</small></span>)}</div>}{(step.input || step.output) && <details className="step-io"><summary>查看本步输入与输出</summary>{step.input && <pre>{JSON.stringify(step.input, null, 2)}</pre>}{step.output && <pre>{JSON.stringify(step.output, null, 2)}</pre>}</details>}</div></div>)}</div></details>{workflow.publication && <div className="publication-summary"><div className="wechat-badge">W</div><div><strong>微信公众号草稿</strong><span>{workflow.publication.draftId}</span></div><StatePill status={workflow.status} /></div>}{requiresApproval && <div className="approval-bar"><div><ShieldCheck size={17} /><span><strong>需要你的确认</strong><small>正式发布会面向公众号读者</small></span></div><div className="approval-actions"><button className="button secondary-button" onClick={() => onDecide(workflow.id, 'reject')} disabled={busy}><ThumbsDown size={14} />退回修改</button><button className="button primary-button" onClick={() => onDecide(workflow.id, 'approve')} disabled={busy}>{busy ? <LoaderCircle className="spin" size={14} /> : <ThumbsUp size={14} />}批准发布</button></div></div>}{workflow.status === 'draft_ready' && <div className="success-banner"><CheckCheck size={17} /><span>文章草稿已生成<small>文章已保存到文章库；公众号接口尚未完成配置。</small></span>{articleLink}</div>}{workflow.status === 'succeeded' && <div className="success-banner"><CheckCheck size={17} /><span>发布已完成<small>微信公众号状态查询已确认发布完成。</small></span></div>}{workflow.status !== 'draft_ready' && workflow.status !== 'succeeded' && articleLink && <div className="history-actions">{articleLink}</div>}<div className="history-actions"><button className="button secondary-button" onClick={() => onReplay(workflow.id)} disabled={busy}><Activity size={14} />复制参数并重新运行</button><span>新运行会保留与本次记录的关联，仍需单独审批发布。</span></div></div>;
+  const [scheduledAt, setScheduledAt] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [confirmDraft, setConfirmDraft] = useState(false);
+  const [deletingDraft, setDeletingDraft] = useState(false);
+  const draftId = workflow.publication?.draftId ?? '';
+  const scheduledFor = workflow.scheduledAt ?? workflow.publication?.scheduledAt ?? null;
+  const needsReconcile = ['publishing', 'reconciling', 'unknown'].includes(workflow.status);
+  const scheduleValid = Boolean(scheduledAt) && Date.parse(scheduledAt) > Date.now();
+  const decide = async (decision, when) => {
+    setActionError('');
+    const result = await onDecide?.(workflow.id, decision, when);
+    if (result && result.ok === false) { setActionError(result.error || '发布操作失败，请重试'); return; }
+    notify?.(when ? '已加入定时发布队列' : decision === 'approve' ? '发布审批已完成' : '已退回文章，未提交发布');
+  };
+  const reconcile = async () => {
+    setActionError('');
+    const result = await onReconcile?.(workflow.id);
+    if (result && result.ok === false) { setActionError(result.error || '无法查询发布状态，请稍后重试'); return; }
+    notify?.('已重新查询公众号发布状态');
+  };
+  const cancelSchedule = async () => {
+    setActionError('');
+    const result = await onCancelSchedule?.(workflow.id);
+    if (result && result.ok === false) { setActionError(result.error || '取消排期失败，请重试'); return; }
+    notify?.('已取消定时发布');
+  };
+  const removeDraft = async () => {
+    setDeletingDraft(true);
+    setActionError('');
+    const ok = await onDeleteDraft?.(draftId);
+    setDeletingDraft(false);
+    setConfirmDraft(false);
+    if (ok === false) setActionError('公众号草稿删除失败，请稍后重试');
+  };
+  return <div className="workflow-detail">
+    <div className="workflow-heading"><div><div className="eyebrow">执行记录 / {workflow.id.slice(0, 8)}{workflow.replayOf && <span className="replay-link-label"> · 来源 {workflow.replayOf.slice(0, 8)}</span>}</div><h2>{workflow.prompt}</h2></div><StatePill status={workflow.status} /></div>
+    <div className="workflow-context"><span>工作流类型</span><strong>{workflow.kind === 'topic_to_draft' ? '选题转文章' : '内容任务'}</strong><i /><span>已用步骤</span><strong>{workflow.steps.length} 步</strong><i /><span>触发时间</span><strong>{formatDate(workflow.createdAt)}</strong></div>
+    {activeStep && <div className="live-run-banner"><LoaderCircle size={15} className="spin" /><span><strong>Agent 正在执行：{activeStep.name}</strong><small>{activeStep.detail}</small></span><i className="live-pulse" /></div>}
+    {workflow.status === 'unknown' && <div className="workflow-unknown-banner" role="alert"><CircleHelp size={17} /><span><strong>发布结果未知</strong><small>公众号接口未返回明确结果。结果未知，不会自动重发；请先在公众号后台核对，再点击「重新查询发布状态」。</small></span></div>}
+    {workflow.status === 'failed' && <div className="wechat-error" role="alert"><CircleHelp size={18} /><span>{workflow.steps.findLast(step => step.status === 'failed')?.detail || '任务执行失败，请检查配置后重试。'}</span></div>}
+    {actionError && <div className="workflow-action-error" role="alert"><CircleHelp size={15} /><span>{actionError}</span></div>}
+    <details className="workflow-steps"><summary>执行过程 · {workflow.steps.length} 个步骤<span>展开查看详细记录</span></summary><div className="timeline"><div className="timeline-line" />{workflow.steps.map((step, index) => <div className={`timeline-step ${step.status}`} key={step.id}><div className="timeline-marker">{step.status === 'completed' ? <Check size={12} /> : step.status === 'running' ? <LoaderCircle size={11} className="spin" /> : <span>{index + 1}</span>}</div><div className="timeline-copy"><div><strong>{step.name}</strong><time>{formatClock(step.at)}</time></div><p>{step.detail}</p>{step.plan && <div className="plan-chips">{step.plan.map((item, planIndex) => <span key={item}><i>{String(planIndex + 1).padStart(2, '0')}</i>{item}</span>)}</div>}{step.reasoningSummary && <div className="reasoning-summary"><Sparkles size={13} /><div><strong>决策依据摘要</strong><p>{step.reasoningSummary}</p></div></div>}{step.output?.checks && <div className="check-grid">{step.output.checks.map(check => <span className={check.status} key={check.name}><i />{check.name}<small>{check.detail}</small></span>)}</div>}{(step.input || step.output) && <details className="step-io"><summary>查看本步输入与输出</summary>{step.input && <pre>{JSON.stringify(step.input, null, 2)}</pre>}{step.output && <pre>{JSON.stringify(step.output, null, 2)}</pre>}</details>}</div></div>)}</div></details>
+    {workflow.publication && <div className="publication-summary"><div className="wechat-badge">W</div><div><strong>微信公众号草稿</strong><span>{workflow.publication.draftId}</span></div>{draftId && <button className="button danger-button draft-delete-button" aria-label={`删除公众号草稿 ${draftId}`} disabled={busy || deletingDraft} onClick={() => setConfirmDraft(true)}><Trash2 size={13} />删除公众号草稿</button>}</div>}
+    {requiresApproval && <div className="approval-bar"><div><ShieldCheck size={17} /><span><strong>需要你的确认</strong><small>正式发布会面向公众号读者</small></span></div><div className="approval-actions"><label className="schedule-field"><span>定时发布时间</span><input type="datetime-local" aria-label="定时发布时间" value={scheduledAt} min={new Date(Date.now() + 60000).toISOString().slice(0, 16)} disabled={busy} onChange={event => setScheduledAt(event.target.value)} /></label><button className="button secondary-button" onClick={() => decide('reject')} disabled={busy}><ThumbsDown size={14} />退回修改</button><button className="button secondary-button" disabled={busy || !scheduleValid} aria-label="定时发布" onClick={() => decide('approve', new Date(scheduledAt).toISOString())}><CalendarClock size={14} />定时发布</button><button className="button primary-button" aria-label="立即发布" onClick={() => decide('approve')} disabled={busy}>{busy ? <LoaderCircle className="spin" size={14} /> : <ThumbsUp size={14} />}立即发布</button></div></div>}
+    {workflow.status === 'scheduled' && <div className="schedule-banner"><CalendarClock size={17} /><span><strong>已排期，等待定时发布</strong><small>{scheduledFor ? `计划发布时间：${formatDate(scheduledFor)}` : '计划发布时间待确认'}</small></span><button className="button secondary-button" aria-label="取消排期" disabled={busy} onClick={cancelSchedule}><PauseCircle size={14} />取消排期</button></div>}
+    {needsReconcile && <div className="history-actions reconcile-actions"><button className="button secondary-button" aria-label="重新查询发布状态" disabled={busy} onClick={reconcile}>{busy ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}重新查询发布状态</button><span>{workflow.status === 'unknown' ? '结果未知，不会自动重发；请先核对公众号后台。' : '正在等待公众号返回结果，可手动重新查询。'}</span></div>}
+    {workflow.status === 'draft_ready' && <div className="success-banner"><CheckCheck size={17} /><span>文章草稿已生成<small>文章已保存到文章库；公众号接口尚未完成配置。</small></span>{articleLink}</div>}
+    {workflow.status === 'succeeded' && <div className="success-banner"><CheckCheck size={17} /><span>发布已完成<small>微信公众号状态查询已确认发布完成。</small></span></div>}
+    {workflow.status !== 'draft_ready' && workflow.status !== 'succeeded' && articleLink && <div className="history-actions">{articleLink}</div>}
+    <div className="history-actions"><button className="button secondary-button" onClick={() => onReplay(workflow.id)} disabled={busy}><Activity size={14} />复制参数并重新运行</button><span>新运行会保留与本次记录的关联，仍需单独审批发布。</span></div>
+    {confirmDraft && <ConfirmDialog title="删除公众号草稿？" description={`草稿 ${draftId} 将从公众号后台移除，该操作不可撤销；本地文章与任务记录会保留。`} confirmLabel="删除草稿" busy={deletingDraft} onCancel={() => setConfirmDraft(false)} onConfirm={removeDraft} />}
+  </div>;
 }
 
 function PluginsPage({ plugins, onChange }) {
@@ -655,13 +834,49 @@ function PluginRow({ plugin, onChange }) {
   return <div className="plugin-row"><div className={`plugin-icon plugin-${manifest.type}`}><Icon size={19} /></div><div className="plugin-main"><div className="plugin-name"><strong>{manifest.name}</strong><span>v{manifest.version}</span><span className="verified-mark"><Check size={10} /></span></div><p>{manifest.description}</p><div className="plugin-permissions">{manifest.permissions.map(permission => <code key={permission}>{permission}</code>)}</div></div><div className="plugin-health"><span className={plugin.enabled && configured ? 'health-dot' : 'health-dot disabled'} />{!plugin.enabled ? '已停用' : configured ? '运行正常' : '未配置'}</div><Toggle checked={plugin.enabled} onChange={enabled => onChange(manifest.id, enabled)} label={`${plugin.enabled ? '停用' : '启用'}${manifest.name}`} /></div>;
 }
 
-function SettingsPage({ account, onSave, desktopSupported, desktopConfig, onSaveDesktopConfig, onImportDesktopConfig, desktopConfigBusy }) {
+function SettingsPage({ account, onSave, desktopSupported, desktopConfig, onSaveDesktopConfig, onImportDesktopConfig, desktopConfigBusy, notify }) {
   const [name, setName] = useState(account?.name ?? '稿序实验室');
   const [type, setType] = useState(account?.type ?? '服务号');
   const [profile, setProfile] = useState(account?.profile ?? '');
-  useEffect(() => { setName(account?.name ?? '稿序实验室'); setType(account?.type ?? '服务号'); setProfile(account?.profile ?? ''); }, [account]);
+  const [needOpenComment, setNeedOpenComment] = useState(Boolean(account?.needOpenComment));
+  const [onlyFansCanComment, setOnlyFansCanComment] = useState(Boolean(account?.onlyFansCanComment));
+  const [rssFeeds, setRssFeeds] = useState('');
+  const [rssBusy, setRssBusy] = useState(false);
+  const [rssError, setRssError] = useState('');
+  const [rssLoaded, setRssLoaded] = useState(false);
+  useEffect(() => {
+    setName(account?.name ?? '稿序实验室'); setType(account?.type ?? '服务号'); setProfile(account?.profile ?? '');
+    setNeedOpenComment(Boolean(account?.needOpenComment)); setOnlyFansCanComment(Boolean(account?.onlyFansCanComment));
+  }, [account]);
+  useEffect(() => {
+    let stopped = false;
+    api('/settings/rss')
+      .then(result => { if (!stopped) { setRssFeeds((result?.feeds ?? []).join('\n')); setRssError(''); } })
+      .catch(error => { if (!stopped) setRssError(error.message); })
+      .finally(() => { if (!stopped) setRssLoaded(true); });
+    return () => { stopped = true; };
+  }, []);
+  const saveRss = async () => {
+    setRssBusy(true); setRssError('');
+    try {
+      const feeds = rssFeeds.split('\n').map(line => line.trim()).filter(Boolean);
+      const result = await api('/settings/rss', { method: 'PUT', body: { feeds } });
+      setRssFeeds((result?.feeds ?? feeds).join('\n'));
+      notify?.('RSS 订阅源已保存');
+    } catch (error) { setRssError(error.message); notify?.(error.message, 'error'); }
+    finally { setRssBusy(false); }
+  };
+  const savePublishParams = async () => {
+    try {
+      await onSave({ name, type, profile, needOpenComment: needOpenComment ? 1 : 0, onlyFansCanComment: onlyFansCanComment ? 1 : 0 });
+      notify?.('发布参数已保存');
+    } catch (error) { notify?.(error.message, 'error'); }
+  };
   return <><SectionTitle eyebrow="账号与偏好 / SETTINGS" title="公众号设置" subtitle="配置模型、公众号接口与发布确认策略。" /><div className="settings-layout"><div className="settings-main">
-    <section className="settings-section"><div className="settings-heading"><div><h2>公众号账号</h2><p>账号信息用于生成更符合定位的选题和文章。</p></div><span className={`account-state ${account?.publisherReady ? 'is-connected' : ''}`}><i />{account?.publisherReady ? '发布接口就绪' : '发布接口未配置'}</span></div><div className="form-grid"><label className="form-field"><span>账号名称</span><input value={name} onChange={event => setName(event.target.value)} /></label><label className="form-field"><span>账号类型</span><select value={type} onChange={event => setType(event.target.value)}><option>服务号</option><option>订阅号</option></select></label><label className="form-field full-field"><span>账号定位</span><textarea value={profile} onChange={event => setProfile(event.target.value)} rows={3} placeholder="填写账号定位" /></label></div><div className="settings-save"><span>账号定位保存在本地数据库。</span><button className="button primary-button" onClick={() => onSave({ name, type, profile })}><Check size={15} />保存账号设置</button></div></section>
+    <section className="settings-section"><div className="settings-heading"><div><h2>公众号账号</h2><p>账号信息用于生成更符合定位的选题和文章。</p></div><span className={`account-state ${account?.publisherReady ? 'is-connected' : ''}`}><i />{account?.publisherReady ? '发布接口就绪' : '发布接口未配置'}</span></div><div className="form-grid"><label className="form-field"><span>账号名称</span><input value={name} onChange={event => setName(event.target.value)} /></label><label className="form-field"><span>账号类型</span><select value={type} onChange={event => setType(event.target.value)}><option>服务号</option><option>订阅号</option></select></label><label className="form-field full-field"><span>账号定位</span><textarea value={profile} onChange={event => setProfile(event.target.value)} rows={3} placeholder="填写账号定位" /></label></div><div className="settings-save"><span>账号定位保存在本地数据库。</span><button className="button primary-button" onClick={() => onSave({ name, type, profile, needOpenComment: needOpenComment ? 1 : 0, onlyFansCanComment: onlyFansCanComment ? 1 : 0 })}><Check size={15} />保存账号设置</button></div></section>
+    <section className="settings-section"><div className="settings-heading"><div><h2>发布参数</h2><p>创建公众号草稿时使用的评论开关，保存后对新草稿生效。</p></div></div><div className="form-grid"><div className="form-field"><span>留言评论</span><div className="settings-toggle-row"><Toggle checked={needOpenComment} onChange={setNeedOpenComment} label="创建草稿时开放留言评论" /><span className="settings-toggle-note">{needOpenComment ? '新草稿开放留言' : '新草稿关闭留言'}</span></div></div><div className="form-field"><span>仅粉丝可评论</span><div className="settings-toggle-row"><Toggle checked={onlyFansCanComment} onChange={setOnlyFansCanComment} disabled={!needOpenComment} label="仅粉丝可评论" /><span className="settings-toggle-note">{needOpenComment ? (onlyFansCanComment ? '仅关注者可留言' : '所有读者可留言') : '需先开放留言'}</span></div></div></div><div className="settings-save"><span>评论参数随草稿一起提交到公众号接口。</span><button className="button primary-button" onClick={savePublishParams}><Check size={15} />保存发布参数</button></div></section>
+    <section className="settings-section"><div className="settings-heading"><div><h2>RSS 订阅源</h2><p>选题分析会读取这些订阅源；每行一个地址，留空表示不使用 RSS。</p></div><Rss size={17} /></div><label className="form-field"><span>订阅源地址 · 每行一个</span><textarea aria-label="RSS 订阅源地址" rows={5} value={rssFeeds} disabled={rssBusy} onChange={event => setRssFeeds(event.target.value)} placeholder={'https://example.com/feed.xml\nhttps://example.org/rss'} /></label>{rssError && <div className="wechat-error" role="alert"><CircleHelp size={14} /><span>{rssError}</span></div>}<div className="settings-save"><span>{rssLoaded ? `当前 ${rssFeeds.split('\n').map(line => line.trim()).filter(Boolean).length} 个订阅源` : '正在读取订阅源…'}</span><button className="button primary-button" onClick={saveRss} disabled={rssBusy}>{rssBusy ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}保存订阅源</button></div></section>
+    <section className="settings-section"><div className="settings-heading"><div><h2>数据</h2><p>导出工作区 JSON 或备份 SQLite 数据库；文件会下载到本机。</p></div><DatabaseBackup size={17} /></div><div className="settings-data-actions"><a className="button secondary-button" href="/api/export" download aria-label="导出工作区 JSON"><Download size={14} />导出 JSON</a><a className="button secondary-button" href="/api/backup" download aria-label="备份 SQLite 数据库"><DatabaseBackup size={14} />备份 SQLite</a></div><p className="settings-data-note">备份包含全部文章、选题与任务记录，请妥善保存。</p></section>
     <DesktopConfigForm supported={desktopSupported} config={desktopConfig} busy={desktopConfigBusy} onSave={onSaveDesktopConfig} onImport={onImportDesktopConfig} />
   </div><aside className="settings-side"><div className="policy-header"><div className="policy-icon"><ShieldCheck size={18} /></div><div><strong>发布策略</strong><span>公众号账号级</span></div></div><div className="policy-item"><div><strong>正式发布前审批</strong><span>发布接口就绪后也需人工确认</span></div><Toggle checked disabled label="正式发布审批" /></div><div className="policy-item"><div><strong>草稿创建</strong><span>{account?.publisherReady ? '接口与封面素材已配置' : '配置凭据和封面素材后可用'}</span></div><Toggle checked={Boolean(account?.publisherReady)} disabled label="公众号草稿创建" /></div><div className="policy-item"><div><strong>操作审计</strong><span>保存 Agent 与同步记录</span></div><Toggle checked disabled label="操作审计" /></div><div className="policy-foot"><ShieldCheck size={14} />发布前审批策略不能关闭</div></aside></div></>;
 }
@@ -711,7 +926,7 @@ function DesktopConfigForm({ supported, config, busy, onSave, onImport }) {
   </section>;
 }
 
-function ArticleEditor({ article, onClose, onSave }) {
+function ArticleEditor({ article, onClose, onSave, onDeleteDraft, toast }) {
   const editorRef = useRef(null);
   const [form, setForm] = useState(article);
   const [preview, setPreview] = useState(false);
@@ -722,7 +937,7 @@ function ArticleEditor({ article, onClose, onSave }) {
     return () => previousFocus?.focus();
   }, []);
   const update = (key, value) => setForm(current => ({ ...current, [key]: value }));
-  const dirty = ['title', 'author', 'digest', 'content', 'styleId', 'revisions', 'media'].some(key => form[key] !== article[key]);
+  const dirty = ['title', 'author', 'digest', 'content', 'styleId', 'revisions', 'media', 'cover'].some(key => form[key] !== article[key]);
   const [confirmClose, setConfirmClose] = useState(false);
   const close = () => { if (saving) return; if (dirty) setConfirmClose(true); else onClose(); };
   useEffect(() => {
@@ -730,7 +945,46 @@ function ArticleEditor({ article, onClose, onSave }) {
     window.addEventListener('beforeunload', beforeUnload);
     return () => window.removeEventListener('beforeunload', beforeUnload);
   }, [dirty]);
-  const save = async () => { setSaving(true); try { await onSave(form); } finally { setSaving(false); } };
+  const save = async () => { setSaving(true); try { await onSave(form); } catch { /* 错误提示由上层 toast 展示，保持编辑弹窗打开 */ } finally { setSaving(false); } };
+  const draftId = article.draftId ?? article.publication?.draftId ?? '';
+  const [covers, setCovers] = useState([]);
+  const [coverBusy, setCoverBusy] = useState(false);
+  const [coverError, setCoverError] = useState('');
+  const [confirmDraftDelete, setConfirmDraftDelete] = useState(false);
+  const [draftDeleting, setDraftDeleting] = useState(false);
+  const loadCovers = async () => {
+    setCoverError('');
+    try { const result = await api('/wechat/covers'); setCovers(Array.isArray(result?.items) ? result.items : []); }
+    catch (error) { setCoverError(error.message); }
+  };
+  useEffect(() => { loadCovers(); }, []);
+  const uploadCover = async event => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setCoverBusy(true); setCoverError('');
+    try {
+      const query = new URLSearchParams({ name: file.name });
+      const response = await fetch(`/api/wechat/cover?${query.toString()}`, { method: 'POST', headers: { 'Content-Type': file.type }, body: file });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error ?? '封面上传失败');
+      update('cover', data.mediaId);
+      setCovers(current => [data, ...current.filter(item => item.mediaId !== data.mediaId)]);
+      toast?.('封面已上传，保存文章后生效');
+    } catch (error) { setCoverError(error.message); toast?.(error.message, 'error'); }
+    finally { setCoverBusy(false); event.target.value = ''; }
+  };
+  const currentCoverPreview = (() => {
+    const match = covers.find(item => item.mediaId === form.cover);
+    const url = match?.url || match?.thumbUrl || '';
+    return /^https?:\/\//i.test(url) ? url : '';
+  })();
+  const deleteDraft = async () => {
+    setDraftDeleting(true);
+    const ok = await onDeleteDraft?.(draftId);
+    setDraftDeleting(false);
+    setConfirmDraftDelete(false);
+    if (ok === false) setCoverError('公众号草稿删除失败，请稍后重试');
+  };
   return <div className="modal-scrim" onMouseDown={event => { if (event.target === event.currentTarget) close(); }}><div className="editor-modal" ref={editorRef} onKeyDown={event => {
     if (event.key === 'Escape') { event.stopPropagation(); close(); }
     if (event.key === 'Tab') {
@@ -739,11 +993,27 @@ function ArticleEditor({ article, onClose, onSave }) {
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     }
-  }} role="dialog" aria-modal="true" aria-label="编辑文章"><header className="editor-top"><div><span className="eyebrow">文章编辑</span><strong>{preview ? '公众号预览' : '编辑文章'}</strong></div><div className="editor-top-actions"><button className={`seg-icon ${preview ? '' : 'on'}`} onClick={() => setPreview(false)}><FileText size={14} />编辑</button><button className={`seg-icon ${preview ? 'on' : ''}`} onClick={() => setPreview(true)}><BookOpenText size={14} />预览</button><button className="icon-button" aria-label="关闭" onClick={close} disabled={saving}><X size={17} /></button></div></header><div className="editor-body">{preview ? <div className="phone-frame"><div className="phone-status">微信 · 公众号文章</div><article className="wechat-preview"><h1>{form.title}</h1><div className="preview-byline">{form.author}</div><p className="preview-digest">{form.digest}</p><ArticlePreview article={form}/></article></div> : <div className="editor-fields"><ArticleTools article={form} onChange={setForm} onBusy={setSaving}/><label className="form-field"><span>文章标题</span><input disabled={saving} value={form.title} onChange={event => update('title', event.target.value)} maxLength={64} /></label><div className="editor-meta-grid"><label className="form-field"><span>作者</span><input disabled={saving} value={form.author} onChange={event => update('author', event.target.value)} /></label><label className="form-field"><span>摘要</span><input disabled={saving} value={form.digest} onChange={event => update('digest', event.target.value)} maxLength={120} /></label></div><label className="form-field"><span>正文 · Markdown</span><textarea disabled={saving} className="article-editor-text" value={form.content} onChange={event => update('content', event.target.value)} /></label><div className="editor-count">约 {form.content.length.toLocaleString()} 字 <span>·</span> Markdown 格式</div></div>}</div><footer className="editor-footer">{confirmClose ? <div className="unsaved-confirm" role="alert"><span>修改尚未保存，确定放弃吗？</span><button className="button secondary-button" onClick={() => setConfirmClose(false)}>继续编辑</button><button className="button danger-button" onClick={onClose}>放弃修改</button></div> : <><span><i />{saving ? '正在保存…' : dirty ? '有未保存的修改' : '当前内容已保存'}</span><div><button className="button secondary-button" onClick={close} disabled={saving}>关闭</button><button className="button primary-button" onClick={save} disabled={saving || !dirty}>{saving ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}保存修改</button></div></>}</footer></div></div>;
+  }} role="dialog" aria-modal="true" aria-label="编辑文章"><header className="editor-top"><div><span className="eyebrow">文章编辑</span><strong>{preview ? '公众号预览' : '编辑文章'}</strong></div><div className="editor-top-actions"><button className={`seg-icon ${preview ? '' : 'on'}`} onClick={() => setPreview(false)}><FileText size={14} />编辑</button><button className={`seg-icon ${preview ? 'on' : ''}`} onClick={() => setPreview(true)}><BookOpenText size={14} />预览</button><button className="icon-button" aria-label="关闭" onClick={close} disabled={saving}><X size={17} /></button></div></header><div className="editor-body">{preview ? <div className="phone-frame"><div className="phone-status">微信 · 公众号文章</div><article className="wechat-preview"><h1>{form.title}</h1><div className="preview-byline">{form.author}</div><p className="preview-digest">{form.digest}</p><ArticlePreview article={form}/></article></div> : <div className="editor-fields"><ArticleTools article={form} onChange={setForm} onBusy={setSaving}/><label className="form-field"><span>文章标题</span><input disabled={saving} value={form.title} onChange={event => update('title', event.target.value)} maxLength={64} /></label><div className="editor-meta-grid"><label className="form-field"><span>作者</span><input disabled={saving} value={form.author} onChange={event => update('author', event.target.value)} /></label><label className="form-field"><span>摘要</span><input disabled={saving} value={form.digest} onChange={event => update('digest', event.target.value)} maxLength={120} /></label></div><section className="editor-cover"><div className="editor-cover-head"><strong>封面</strong><span className="editor-cover-current">{form.cover ? `当前素材 ${form.cover}` : '尚未设置封面素材'}</span></div>{form.cover && currentCoverPreview && <img className="editor-cover-preview" src={currentCoverPreview} alt="当前封面预览" />}<div className="editor-cover-actions"><label className="button secondary-button">{coverBusy ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}{coverBusy ? '上传中…' : '上传新封面'}<input type="file" accept="image/png,image/jpeg" hidden aria-label="上传新封面" disabled={coverBusy || saving} onChange={uploadCover} /></label><button type="button" className="button secondary-button" aria-label="刷新已有封面列表" disabled={coverBusy} onClick={loadCovers}><Images size={14} />刷新封面列表</button>{form.cover && <button type="button" className="button secondary-button" aria-label="清除封面" disabled={saving} onClick={() => update('cover', '')}><X size={14} />清除</button>}</div>{covers.length > 0 && <div className="editor-cover-grid" role="group" aria-label="已有封面列表">{covers.map(item => <button key={item.mediaId} type="button" className={form.cover === item.mediaId ? 'selected' : ''} aria-pressed={form.cover === item.mediaId} aria-label={`选择封面 ${item.name || item.mediaId}`} onClick={() => update('cover', item.mediaId)}><span className="editor-cover-thumb">{(item.url || item.thumbUrl) ? <img src={item.url || item.thumbUrl} alt={item.name || item.mediaId} /> : <Images size={16} />}</span><small>{item.name || item.mediaId}</small></button>)}</div>}{coverError && <p className="editor-cover-error" role="alert">{coverError}</p>}<p className="editor-cover-hint">封面素材 ID 会写入文章并在创建公众号草稿时使用。</p></section>
+    {draftId && <section className="editor-draft"><div className="editor-cover-head"><strong>公众号草稿</strong><span className="editor-cover-current">{draftId}</span></div><div className="editor-cover-actions"><button type="button" className="button danger-button" aria-label="删除公众号草稿" disabled={draftDeleting} onClick={() => setConfirmDraftDelete(true)}><Trash2 size={14} />删除公众号草稿</button></div></section>}
+    <label className="form-field"><span>正文 · Markdown</span><textarea disabled={saving} className="article-editor-text" value={form.content} onChange={event => update('content', event.target.value)} /></label><div className="editor-count">约 {form.content.length.toLocaleString()} 字 <span>·</span> Markdown 格式</div></div>}</div>{confirmDraftDelete && <ConfirmDialog title="删除公众号草稿？" description={`草稿 ${draftId} 将从公众号后台移除，该操作不可撤销；本地文章会保留。`} confirmLabel="删除草稿" busy={draftDeleting} onCancel={() => setConfirmDraftDelete(false)} onConfirm={deleteDraft} />}<footer className="editor-footer">{confirmClose ? <div className="unsaved-confirm" role="alert"><span>修改尚未保存，确定放弃吗？</span><button className="button secondary-button" onClick={() => setConfirmClose(false)}>继续编辑</button><button className="button danger-button" onClick={onClose}>放弃修改</button></div> : <><span><i />{saving ? '正在保存…' : dirty ? '有未保存的修改' : '当前内容已保存'}</span><div><button className="button secondary-button" onClick={close} disabled={saving}>关闭</button><button className="button primary-button" onClick={save} disabled={saving || !dirty}>{saving ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}保存修改</button></div></>}</footer></div></div>;
 }
 
-function WorkflowDrawer({ workflow, onClose, onDecide, onReplay, onOpenArticle, busy }) {
-  return <div className="drawer-scrim" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}><aside className="workflow-drawer"><div className="drawer-heading"><div><div className="eyebrow">Agent 执行详情</div><h2>任务记录</h2></div><button className="icon-button" aria-label="关闭" onClick={onClose}><X size={17} /></button></div><WorkflowDetail workflow={workflow} onDecide={onDecide} onReplay={onReplay} onOpenArticle={onOpenArticle} busy={busy} /></aside></div>;
+function WorkflowDrawer({ workflow, onClose, onDecide, onReplay, onOpenArticle, busy, onReconcile, onCancelSchedule, onDeleteDraft, notify }) {
+  return <div className="drawer-scrim" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}><aside className="workflow-drawer"><div className="drawer-heading"><div><div className="eyebrow">Agent 执行详情</div><h2>任务记录</h2></div><button className="icon-button" aria-label="关闭" onClick={onClose}><X size={17} /></button></div><WorkflowDetail workflow={workflow} onDecide={onDecide} onReplay={onReplay} onOpenArticle={onOpenArticle} busy={busy} onReconcile={onReconcile} onCancelSchedule={onCancelSchedule} onDeleteDraft={onDeleteDraft} notify={notify} /></aside></div>;
+}
+
+function ConfirmDialog({ title, description, confirmLabel = '确认删除', busy = false, onCancel, onConfirm }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const previous = document.activeElement;
+    ref.current?.querySelector('button:not(:disabled)')?.focus();
+    return () => previous?.focus?.();
+  }, []);
+  return <div className="confirm-scrim" onMouseDown={event => { if (event.target === event.currentTarget && !busy) onCancel?.(); }}><div className="confirm-dialog" role="alertdialog" aria-modal="true" aria-label={title} aria-describedby="confirm-dialog-desc" ref={ref} onKeyDown={event => { if (event.key === 'Escape' && !busy) { event.stopPropagation(); onCancel?.(); } }}>
+    <div className="confirm-icon"><CircleHelp size={18} /></div>
+    <div className="confirm-copy"><strong>{title}</strong><p id="confirm-dialog-desc">{description}</p></div>
+    <div className="confirm-actions"><button className="button secondary-button" aria-label="取消" disabled={busy} onClick={onCancel}>取消</button><button className="button danger-button" aria-label={confirmLabel} disabled={busy} onClick={onConfirm}>{busy ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}{confirmLabel}</button></div>
+  </div></div>;
 }
 
 function StatePill({ status }) { return <span className={`state-pill pill-${status}`}><i />{stateLabel[status] ?? status}</span>; }

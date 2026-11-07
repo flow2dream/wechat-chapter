@@ -41,7 +41,7 @@ npm start
 npm run dev:desktop
 ```
 
-构建 macOS 本地应用目录运行 `npm run build:desktop`；生成 DMG/ZIP 安装包运行 `npm run dist:mac`，产物在 `release/v0.2.16/`。桌面版会启动本地 API，数据默认保存在 Electron 的用户数据目录。开发环境可从项目根目录 `.env` 读取凭据；打包版首次打开后可在“公众号设置”里直接填写，或用原生文件选择器导入本机 `.env`。模型和公众号密钥通过 Electron `safeStorage` 加密在系统用户数据目录中，renderer 不会读取回密钥内容。应用图标源为 `scripts/create-mac-icon.swift`，macOS 可运行 `swift scripts/create-mac-icon.swift` 重新生成 `assets/app.icns`。
+构建 macOS 本地应用目录运行 `npm run build:desktop`；生成 DMG/ZIP 安装包运行 `npm run dist:mac`，产物在 `release/v0.2.17/`。桌面版会启动本地 API，数据默认保存在 Electron 的用户数据目录。开发环境可从项目根目录 `.env` 读取凭据；打包版首次打开后可在“公众号设置”里直接填写，或用原生文件选择器导入本机 `.env`。模型和公众号密钥通过 Electron `safeStorage` 加密在系统用户数据目录中，renderer 不会读取回密钥内容。应用图标源为 `scripts/create-mac-icon.swift`，macOS 可运行 `swift scripts/create-mac-icon.swift` 重新生成 `assets/app.icns`。
 
 公众号内容页支持选取 CSV、XLSX、XLS 导出文件导入。首个工作表/CSV 至少需要“文章标题”列；可选列包括作者、发布时间、文章链接、摘要，以及名称含阅读/分享/收藏/点赞/在看/送达的统计列。文件仅在本机解析，原始文件不上传或保存；文章和指标按账号、来源和采集时间记录。
 
@@ -64,8 +64,16 @@ npm run dev:desktop
 - 编辑文章元数据和 Markdown 正文，查看手机尺寸的公众号预览。
 - 任务页面和选题/文章页面使用 hash 路由，刷新后保留当前页面；审批决定会同步文章库状态。
 - Electron 桌面端提供隔离的公众号后台登录视图，可同步当前可见表格、导入公众号后台导出的 CSV/XLS/XLSX，并在设置页配置模型与公众号凭据。
+- 排期发布：审批时可指定未来的发布时间，任务转为「已排期」，由进程内调度器（默认 30 秒一次）在到期后提交；可取消排期，停机期间错过的排期在下次启动时补发并留痕。
+- 发布结果未知可恢复：发布中、查询中或状态未知的任务可点「重新查询发布状态」按 `publish_id` 回查微信；只查不重发，草稿仍在时明确提示人工重新提交。
+- 草稿管理：任务详情与文章编辑器显示公众号草稿 ID，可查询草稿列表并删除公众号草稿（本地 publication 状态同步为已删除）。
+- 封面：文章可单独设置封面素材，支持上传 PNG/JPEG 到公众号素材库、从已上传封面中选用或清除；创建草稿优先使用文章封面，其次才是全局 `WECHAT_THUMB_MEDIA_ID`。
+- 删除、导出与备份：文章与选题可按条删除；`/api/export` 导出 JSON 全量数据，`/api/backup` 用 `VACUUM INTO` 生成可下载的 SQLite 副本，临时文件在响应结束后清理。
+- RSS 选题源：可配置最多 20 个 RSS / Atom 订阅源，作为第三种选题生成器（与原热搜、阅读表现并列），条目作为可引用证据参与选题。
+- 图片服务兼容：除 `b64_json` 外也接受图片服务返回的 `url`（本机下载并校验类型与 8MB 上限），尺寸与张数可用 `IMAGE_SIZE`、`IMAGE_COUNT` 配置。
+- 重启恢复：应用启动时把上次运行中未完成的工作流标记为中断（含步骤与审计），避免界面显示永远在跑的僵尸任务。
 
-此版本是本地单用户 MVP：尚未接入登录和多租户权限；AI 选题建议不是实时资讯采集；尚无定时调度器、第三方插件沙箱或 Redis/Temporal worker。公众号凭据缺失时，文章会保存到文章库并明确停在草稿就绪状态，不会伪造发布结果。
+此版本是本地单用户 MVP，本轮不做：多租户与登录权限、第三方插件沙箱（外部插件安装与进程隔离）、插件市场、Windows / Linux 打包与发布、macOS Developer ID 签名与公证（打包时会自动套用本机钥匙串里的开发证书，但不可分发）、自动更新。AI 选题建议不是实时资讯采集；没有 Redis/Temporal 之类的分布式 worker，调度器运行在 API 进程内。公众号凭据缺失时，文章会保存到文章库并明确停在草稿就绪状态，不会伪造发布结果。
 
 ## 插件边界
 
@@ -88,12 +96,41 @@ npm run dev:desktop
 ## 验证
 
 ```bash
-npm test
-npm run build
-npm run test:ui
+npm test              # 单测 + 集成（node --test server/*.test.js electron/*.test.js）
+npm run build         # 生产构建
+npm run test:e2e      # API 端到端（真实 server 进程 + 临时 DATA_DIR + 随机端口）
+npm run test:ui       # Electron GUI 检查：公众号统计与导航
+npm run test:ui:article  # Electron GUI 检查：图文创作工作室
 ```
 
-`npm run test:ui` 使用隔离的 Electron 页面和演示数据验证公众号统计界面：9 次快照、单次快照、空数据、指标切换、键盘查看快照、分页、失败重试，以及 390 / 1024 / 1440 宽度的布局。测试不会读取正式数据库；截图输出到临时目录，也可通过 `UI_SCREENSHOT_DIR` 指定保存目录。
+`npm test` 目前 228 条用例全绿。`scripts/e2e-api.mjs` 用 19 项断言走通主链路：健康检查 → RSS 抓取生成选题 → 文章增改 → 分页 → 导出/备份 → 创建任务（未配置模型必须明确失败）→ 审批非法状态 400/409 → 删除 → RSS 设置读写 → 调度器状态 → 草稿/封面未配置拒绝 → reconcile → 静态回退。脚本不联网：模型与 RSS 用本机假服务，公众号凭据留空走「未配置」分支，发布链路明确失败而不伪造成功。
+
+`npm run test:ui` 使用隔离的 Electron 页面和演示数据验证公众号统计界面：9 次快照、单次快照、空数据、指标切换、键盘查看快照、分页、失败重试，以及 390 / 1024 / 1440 宽度的布局；同时覆盖文章库分页与删除、编辑器封面与草稿区、unknown 横幅与重新查询、排期横幅与取消、设置页导出/备份/RSS/发布参数开关。测试不会读取正式数据库；截图输出到临时目录，也可通过 `UI_SCREENSHOT_DIR` 指定保存目录。GUI 检查在缺少显示会话或 Chromium 沙箱受限的环境（含 CI runner）中会打印原因并以 skip 语义退出 0，绝不伪报通过。
+
+CI 配置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：macOS runner + Node 22，依次跑 `npm ci` → `npm test` → `npm run build` → `node scripts/e2e-api.mjs`，GUI 检查单独一个作业，环境不满足时自动跳过。
+
+### 排期发布与发布结果恢复
+
+审批时可以只选「立即发布」，也可以填一个未来时间点走「定时发布」。选了未来时间任务转为 `scheduled`，写入 `publication.scheduledAt` 与一条「已排期」步骤，同时记 `publication.scheduled` 审计；此时不会发布。进程内调度器默认每 30 秒检查一次到期任务（`SCHEDULER_INTERVAL_MS` 可调，`SCHEDULER_DISABLED=1` 关闭），到期后走与人工审批相同的发布流程。启动时的第一次 tick 会补发停机期间错过的排期，并写「补发已到期排期」步骤与 `publication.schedule_recovered` 审计。取消排期把任务放回待审批并清掉计划时间。单次 tick 的异常记为 `scheduler.tick_failed` 审计，不会让进程崩溃，任务保持 `scheduled` 等下一轮重试。
+
+发布过程中如果出现网络中断、超时或微信返回中间态，任务会落到 `publishing` / `reconciling` / `unknown`。这几种状态页面显示「重新查询发布状态」，调用 `POST /api/tasks/:id/reconcile`：
+
+- 有 `publicationId` 时按 `publish_id` 调 `freepublish/get` 回查，把结果落成 succeeded / failed / unknown（`publishing` 等中间态一律归 unknown，因为此时无法确认最终结果）。查询本身出错时状态置 unknown 并返回 502，同样写 `publication.reconciled` 审计。
+- 只有 `draftId` 没有 `publicationId` 时**不会自动重发**，返回 409 并提示「草稿仍在，可人工重新提交发布」。
+- 其它状态（不是上面三种）返回 400 并带出当前状态。
+
+创建草稿与提交发布都带幂等键（`draftIdempotencyKey` / `publishIdempotencyKey`），落库在 `operation_keys` 表，同键只认第一次的结果：重放同一个任务不会产生第二篇草稿或第二次提交。
+
+### 草稿、封面、删除与备份
+
+- `GET /api/wechat/drafts` 列本地记录过的草稿（从 `workflows.publication` 派生）与 `configured` 状态；`DELETE /api/wechat/drafts/:mediaId` 调用微信 `draft/delete`，成功后把对应 publication 标为 `deleted` 并写 `wechat.draft_deleted` 审计。公众号未配置时返回 400，不会假装删除成功。
+- `POST /api/wechat/cover`（原生 PNG/JPEG body，8 MB 上限，`?name=` 命名）上传封面素材到微信素材库，本地在设置 `wechat.covers` 中保留最近 50 条；`GET /api/wechat/covers` 供编辑器选择。文章创建草稿时优先用 `article.cover`，没有再回落到全局 `WECHAT_THUMB_MEDIA_ID`。
+- `DELETE /api/articles/:id` 与 `DELETE /api/topics/:id` 按条删除并写 `article.deleted` / `topic.deleted` 审计；`GET /api/articles/page?limit&offset&q&status` 提供分页（`limit` 上限 100），原有返回数组的 `GET /api/articles` 保持不变。
+- `GET /api/export` 下载 `gaoxu-export-<date>.json`（选题、文章、工作流、设置、公众号内容、选题研究）；`GET /api/backup` 下载 `gaoxu-backup-<date>.sqlite`，用 `VACUUM INTO` 生成临时副本，响应结束后删除临时目录。备份是数据库快照，导出是可读 JSON，两者都不包含环境变量里的密钥。
+
+### 重启恢复
+
+应用启动时、开始监听端口之前，会把上次运行中未走完的工作流（`planning` / `collecting` / `drafting` / `validating` / `publishing` / `reconciling`）标记为失败：运行中的步骤改成 failed 并追加「应用重启，任务已中断，请复制参数重新运行」，工作流丢一条「应用重启」步骤并写 `workflow.interrupted` 审计。这样界面不会留下永远在跑的僵尸任务，也不会重复提交发布。
 
 ### 有依据的选题生成
 
@@ -105,8 +142,12 @@ npm run test:ui
 
 ### 可切换选题插件
 
-选题中心现可选择“热点＋阅读分析”或“阅读表现选题”，插件中心的“选题生成”分组可控制启停。所有插件共享进度、引用校验、标题去重和历史记录。现有热搜流程已迁入 `server/topic-plugins/index.js`，后续新增生成器通过注册表接入，无需修改页面。开发接口、输入输出和权限边界见 [选题生成插件接口](docs/topic-generator-plugins.md)。
+选题中心现可选择「热点＋阅读分析」「阅读表现选题」或「RSS 订阅源选题」，插件中心的“选题生成”分组可控制启停。所有插件共享进度、引用校验、标题去重和历史记录。现有热搜流程已迁入 `server/topic-plugins/index.js`，后续新增生成器通过注册表接入，无需修改页面。开发接口、输入输出和权限边界见 [选题生成插件接口](docs/topic-generator-plugins.md)；RSS 订阅源的配置方式（设置表 `rss.feeds`、最多 20 条、单源失败只记 warning）见同一文档的「RSS 订阅源接入」一节。
 
 ### 图文创作工作室
 
-文章生成前可选择六套排版样式、可替换的生成器与配图/润色/标题增强插件。编辑器支持素材上传、统一公众号预览、中文润色前后对比与恢复。可选图片服务在桌面设置中配置；无图片服务也可以上传配图。插件开发与执行规则见 [文章插件说明](docs/article-plugins.md)。界面验证：`electron scripts/check-article-ui.cjs`。
+文章生成前可选择六套排版样式、可替换的生成器与配图/润色/标题增强插件。编辑器支持素材上传、统一公众号预览、中文润色前后对比与恢复。可选图片服务在桌面设置中配置；无图片服务也可以上传配图。图片服务除 `b64_json` 外也接受返回 `url`（本机下载并校验 PNG/JPEG 与 8MB 上限），尺寸与张数用 `IMAGE_SIZE` / `IMAGE_COUNT` 控制。插件开发与执行规则见 [文章插件说明](docs/article-plugins.md)。界面验证：`node scripts/check-article-ui.cjs`。
+
+## 发布工程
+
+打包、签名、公证与自动更新的现状与待办见 [发布清单](docs/release-checklist.md)。要点：当前只做 macOS；`npm run build:desktop` 产出 `release/v0.2.17/mac-arm64/稿序.app`，`npm run dist:mac` 才产出 DMG/ZIP；未配置 Developer ID 签名与公证（electron-builder 会自动套用本机钥匙串里的 Apple Development 证书，但那不可分发）；未实现自动更新。

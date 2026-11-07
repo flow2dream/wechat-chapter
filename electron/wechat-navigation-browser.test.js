@@ -56,10 +56,13 @@ if (process.versions.electron) {
   }
   });
 } else {
-  test('hidden Chromium view opens a collapsed WeChat navigation and supports visible same-origin frames', { timeout: 30_000 }, async () => {
+  test('hidden Chromium view opens a collapsed WeChat navigation and supports visible same-origin frames', { timeout: 30_000 }, async t => {
     const profile = await mkdtemp(join(tmpdir(), 'wechat-navigation-test-'));
     try {
-      const child = spawn(electron, [fileURLToPath(import.meta.url)], {
+      // Hidden test window: GPU 与进程沙箱对本用例没有价值，但二者在受限环境
+      // （无桌面会话 / 内核拒绝 sandbox / CI 容器）会让 Chromium 直接 FATAL 退出。
+      // 显式关闭后仍能真实执行渲染与脚本，只有真的起不来时才 skip。
+      const child = spawn(electron, [fileURLToPath(import.meta.url), ...HEADLESS_SWITCHES], {
         env: { ...process.env, ELECTRON_RUN_AS_NODE: '', WECHAT_NAV_TEST_PROFILE: profile },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -69,9 +72,35 @@ if (process.versions.electron) {
       const timer = setTimeout(() => child.kill(), 25_000);
       try {
         const code = await new Promise((resolve, reject) => { child.on('error', reject); child.on('exit', resolve); });
+        // 无头 CI / 受限沙箱里 Chromium 可能连进程都起不来（sandbox 或 GPU 被内核拒绝）。
+        // 这不是断言失败，而是环境能力缺失：显式 skip 并打印原因，不伪报通过。
+        // 只有在子进程确实失败且输出命中环境特征时才跳过；能启动就必须真跑。
+        const sandboxFailure = findSandboxFailure(output);
+        if (code !== 0 && sandboxFailure) {
+          t.skip(`Chromium 无法在本机启动：${sandboxFailure}（本机沙箱/显示环境受限，非断言失败；真机桌面会话下会实际执行）`);
+          return;
+        }
         assert.equal(code, 0, output);
         assert.match(output, /WECHAT_NAV_BROWSER_OK/);
       } finally { clearTimeout(timer); }
     } finally { await rm(profile, { recursive: true, force: true }); }
   });
+}
+
+// 环境特征：内核拒绝 Chromium 沙箱，或 GPU 进程不可用导致浏览器 FATAL 退出。
+const SANDBOX_FAILURE_PATTERNS = [
+  /sandbox initialization failed: ([^\n]+)/i,
+  /GPU process isn't usable/i,
+];
+
+// 隐藏窗口测试不需要 GPU 与进程沙箱；开启它们只会在受限环境下把用例整片打挂。
+const HEADLESS_SWITCHES = ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'];
+
+function findSandboxFailure(output) {
+  const text = String(output ?? '');
+  for (const pattern of SANDBOX_FAILURE_PATTERNS) {
+    const match = text.match(pattern);
+    if (match) return match[0].replace(/\s+/g, ' ').trim();
+  }
+  return '';
 }
