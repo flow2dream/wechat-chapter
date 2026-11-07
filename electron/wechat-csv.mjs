@@ -65,7 +65,7 @@ export function parseWechatCsv(csvText, { fileName = '公众号导出.csv', capt
     const title = String(row[titleIndex] ?? '').trim();
     if (!title) continue;
     const publishedAt = parseDate(dateIndex >= 0 ? row[dateIndex] : '');
-    const metricDate = parseDate(metricDateIndex >= 0 ? row[metricDateIndex] : '') ?? publishedAt;
+    const metricDate = parseDate(metricDateIndex >= 0 ? row[metricDateIndex] : '');
     const candidateUrl = safeArticleUrl(urlIndex >= 0 ? row[urlIndex] : '');
     const url = candidateUrl;
     const metrics = metricIndexes.flatMap(index => {

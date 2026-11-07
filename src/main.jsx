@@ -1,3 +1,6 @@
+import ArticleCompose,{ArticlePreview,ArticleTools} from './ArticleStudio.jsx';
+import TopicResearch from './TopicResearch.jsx';
+import { isWechatArticleTitle } from '../server/wechat-content-filter.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { marked } from 'marked';
@@ -10,12 +13,14 @@ import {
   ThumbsDown, ThumbsUp, TrendingUp, WandSparkles, X,
 } from 'lucide-react';
 import './styles.css';
+import WechatAnalytics from './WechatAnalytics.jsx';
+import { displayedMetric, sortWechatContent } from './wechat-metrics.js';
 
 const pageIds = ['home', 'topics', 'articles', 'tasks', 'wechat', 'wechat-admin', 'plugins', 'settings'];
 const initialPage = () => pageIds.includes(window.location.hash.slice(1)) ? window.location.hash.slice(1) : 'home';
 const navGroups = [
   { label: '工作区', items: [{ id: 'home', label: '工作台', icon: Gauge }, { id: 'topics', label: '选题中心', icon: TrendingUp }, { id: 'articles', label: '文章库', icon: FileText }, { id: 'tasks', label: 'Agent 任务', icon: Bot }, { id: 'wechat', label: '公众号内容', icon: BookOpenText }, { id: 'wechat-admin', label: '公众号后台', icon: Globe2 }] },
-  { label: '管理', items: [{ id: 'plugins', label: '插件中心', icon: Puzzle }, { id: 'settings', label: '公众号设置', icon: Settings2 }] },
+  { label: '管理', items: [{ id: 'plugins', label: '插件中心', icon: Puzzle }] },
 ];
 
 const stateLabel = {
@@ -66,7 +71,9 @@ function App() {
   const [query, setQuery] = useState('');
   const [prompt, setPrompt] = useState('');
   const [busy, setBusy] = useState(false);
-  const [toast, setToast] = useState('');
+  const [toast, setToastValue] = useState(null);
+  const setToast = (message, tone = 'success') => setToastValue(message ? { message, tone } : null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
   const [topicFilter, setTopicFilter] = useState('全部');
   const [articleTab, setArticleTab] = useState('全部');
@@ -135,7 +142,7 @@ function App() {
       await refresh();
       await refreshWechatStatus();
       setToast('配置已从文件导入并加密保存，本地服务已重启');
-    } catch (error) { setToast(error.message); }
+    } catch (error) { setToast(error.message, 'error'); }
     finally { setDesktopConfigBusy(false); }
   };
 
@@ -143,7 +150,7 @@ function App() {
     const desktop = window.wechatDesktop;
     const element = wechatViewportRef.current;
     if (!desktop) return;
-    if (page !== 'wechat-admin' || !wechatStatus.open || !element) {
+    if (page !== 'wechat-admin' || mobileNav || !wechatStatus.open || !element) {
       desktop.setBounds(null);
       return;
     }
@@ -177,7 +184,7 @@ function App() {
       const article = await api(`/articles/${articleId}`);
       setSelectedArticle(article);
       choosePage('articles');
-    } catch (error) { setToast(error.message); }
+    } catch (error) { setToast(error.message, 'error'); }
   };
 
   const openWechatArticle = async url => {
@@ -234,9 +241,9 @@ function App() {
     } catch (error) { setWechatError(userFacingDesktopError(error)); }
   };
 
-  useEffect(() => { refresh().catch(error => setToast(error.message)); }, []);
+  useEffect(() => { refresh().catch(error => setToast(error.message, 'error')); }, []);
   useEffect(() => {
-    if (page === 'settings') refreshDesktopConfig().catch(error => setToast(error.message));
+    if (page === 'settings') refreshDesktopConfig().catch(error => setToast(error.message, 'error'));
   }, [page]);
   useEffect(() => {
     const syncRoute = () => setPage(initialPage());
@@ -244,14 +251,14 @@ function App() {
     return () => window.removeEventListener('hashchange', syncRoute);
   }, []);
   useEffect(() => {
-    if (page !== 'tasks') return undefined;
+    if (!['home', 'tasks'].includes(page)) return undefined;
     const timer = window.setInterval(() => {
       refreshWorkflowData().catch(() => {});
     }, 1200);
     return () => window.clearInterval(timer);
   }, [page]);
   useEffect(() => {
-    if (page === 'articles') refreshWorkflowData().catch(error => setToast(error.message));
+    if (page === 'articles') refreshWorkflowData().catch(error => setToast(error.message, 'error'));
   }, [page]);
   useEffect(() => {
     if (!['wechat', 'wechat-admin'].includes(page)) {
@@ -290,40 +297,43 @@ function App() {
     }
     if (page !== 'wechat-admin') window.wechatDesktop?.setBounds(null);
     return undefined;
-  }, [page, wechatStatus.open]);
+  }, [page, wechatStatus.open, sidebarCollapsed, mobileNav]);
   useEffect(() => {
-    if (!toast) return undefined;
+    if (!toast || toast.tone === 'error') return undefined;
     const timeout = window.setTimeout(() => setToast(''), 3200);
     return () => window.clearTimeout(timeout);
   }, [toast]);
 
   const pageTitle = useMemo(() => ({ home: '工作台', topics: '选题中心', articles: '文章库', tasks: 'Agent 任务', wechat: '公众号内容', 'wechat-admin': '公众号后台', plugins: '插件中心', settings: '公众号设置' }[page]), [page]);
-  const discoverTopics = async (topicPrompt = '') => {
+  const discoverTopics = async (topicPrompt = '', options = {}) => {
     setBusy(true);
     try {
-      const result = await api('/topics/discover', { method: 'POST', body: { prompt: topicPrompt } });
+      const result = await api('/topics/discover', { method: 'POST', body: { prompt: topicPrompt, ...options } });
       await refresh();
       setTopicFilter('AI推荐');
       setPage('topics');
       window.location.hash = 'topics';
-      setToast(`已生成 ${result.topics.length} 条 AI 选题建议，外部事实发布前仍需核实`);
-    } catch (error) { setToast(error.message); }
+      setToast('选题任务已启动，可查看真实进度与引用依据');
+    } catch (error) { setToast(error.message, 'error'); }
     finally { setBusy(false); }
   };
 
-  const runTask = async (taskPrompt, topicId) => {
+  const [generationRequest,setGenerationRequest]=useState(null);
+  const runTask = async (taskPrompt, topicId, articleOptions) => {
     const topicOnlyRequest = !topicId && /(?:找|寻找|发现|推荐|生成).{0,24}(?:选题|话题)/u.test(taskPrompt) && !/(?:文章|正文|大纲|发布|草稿)/u.test(taskPrompt);
     if (topicOnlyRequest) return discoverTopics(taskPrompt);
+    if (!articleOptions) { setGenerationRequest({taskPrompt,topicId}); return; }
     setBusy(true);
     try {
-      const result = await api('/tasks', { method: 'POST', body: { prompt: taskPrompt, topicId } });
+      const result = await api('/tasks', { method: 'POST', body: { prompt: taskPrompt, topicId, articleOptions } });
       await refresh();
       setSelectedWorkflow(result.workflow);
       setPage('tasks');
       window.location.hash = 'tasks';
       setPrompt('');
-      setToast('任务已创建，Agent 正在执行');
-    } catch (error) { setToast(error.message); }
+      setGenerationRequest(null);
+      setToast('任务已创建，可在任务页查看执行结果');
+    } catch (error) { setToast(error.message, 'error'); }
     finally { setBusy(false); }
   };
 
@@ -334,7 +344,7 @@ function App() {
       setSelectedWorkflow(workflow);
       await refresh();
       setToast(decision === 'approve' ? '发布审批已完成' : '已退回文章，未提交发布');
-    } catch (error) { setToast(error.message); }
+    } catch (error) { setToast(error.message, 'error'); }
     finally { setBusy(false); }
   };
 
@@ -347,31 +357,31 @@ function App() {
       setPage('tasks');
       window.location.hash = 'tasks';
       setToast('已复制任务参数，开始新的运行记录');
-    } catch (error) { setToast(error.message); }
+    } catch (error) { setToast(error.message, 'error'); }
     finally { setBusy(false); }
   };
 
   const choosePage = id => { setPage(id); if (window.location.hash !== `#${id}`) window.location.hash = id; setMobileNav(false); setSelectedWorkflow(null); };
 
-  return <div className={`app-shell ${page === 'wechat' ? 'app-shell-wechat' : ''} ${page === 'wechat-admin' ? 'app-shell-wechat-admin' : ''}`}>
+  return <div className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''} ${page === 'wechat' ? 'app-shell-wechat' : ''} ${page === 'wechat-admin' ? 'app-shell-wechat-admin' : ''}`}>
     <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
-      <div className="brand-row"><div className="brand-mark"><Layers3 size={19} strokeWidth={2.3} /></div><span className="brand-name">稿序</span><button className="icon-button sidebar-collapse" aria-label="收起侧栏"><PanelLeftClose size={17} /></button></div>
-      <button className="workspace-switch"><span className="workspace-avatar">稿</span><span className="workspace-copy"><strong>稿序实验室</strong><small>个人工作区</small></span><ChevronDown size={15} /></button>
-      <button className="create-task" onClick={() => { choosePage('tasks'); window.setTimeout(() => document.getElementById('agent-prompt')?.focus(), 0); }}><Plus size={16} />新建 Agent 任务<span>⌘ K</span></button>
-      {navGroups.map(group => <div className="nav-group" key={group.label}><div className="nav-heading">{group.label}</div>{group.items.map(item => {
+      <div className="brand-row"><div className="brand-mark"><Layers3 size={19} strokeWidth={2.3} /></div><span className="brand-name">稿序</span><button className="icon-button sidebar-collapse" aria-label={sidebarCollapsed ? "展开侧栏" : "收起侧栏"} onClick={() => setSidebarCollapsed(value => !value)}><PanelLeftClose size={17} /></button></div>
+      <button className="workspace-switch" onClick={() => choosePage('settings')}><span className="workspace-avatar">稿</span><span className="workspace-copy"><strong>{account?.name || '我的公众号'}</strong><small>个人内容工作区</small></span><ChevronDown size={15} /></button>
+      <button className="create-task" aria-label="开始创作" title="开始创作" onClick={() => { choosePage('tasks'); window.setTimeout(() => document.getElementById('agent-prompt')?.focus(), 0); }}><Plus size={16} /><span className="create-label">开始创作</span></button>
+      <nav className="sidebar-nav" aria-label="主导航">{navGroups.map(group => <div className="nav-group" key={group.label}><div className="nav-heading">{group.label}</div>{group.items.map(item => {
         const Icon = item.icon;
         const count = item.id === 'topics' ? topics.filter(topic => topic.status !== '忽略').length : item.id === 'tasks' ? workflows.filter(task => task.status === 'awaiting_approval').length : 0;
-        return <button key={item.id} className={`nav-item ${page === item.id ? 'active' : ''}`} onClick={() => choosePage(item.id)}><Icon size={17} strokeWidth={1.9} /><span>{item.label}</span>{count > 0 && <small>{count}</small>}</button>;
-      })}</div>)}
-      <div className="sidebar-bottom"><button className="nav-item help-item"><CircleHelp size={17} /><span>帮助与反馈</span><ArrowUpRightFromSquare size={13} /></button><div className="user-profile"><div className="user-avatar">开</div><div className="user-copy"><strong>开发者</strong><small>管理员</small></div><MoreHorizontal size={19} /></div></div>
+        return <button key={item.id} className={`nav-item ${page === item.id ? 'active' : ''}`} title={item.label} aria-current={page === item.id ? 'page' : undefined} onClick={() => choosePage(item.id)}><Icon size={17} strokeWidth={1.9} /><span>{item.label}</span>{count > 0 && <small>{count}</small>}</button>;
+      })}</div>)}</nav>
+      <div className="sidebar-bottom"><div className="sidebar-note"><ShieldCheck size={16} /><span>本机工作区 · 发布前由你确认</span></div><button className={`nav-item settings-anchor ${page === 'settings' ? 'active' : ''}`} title="公众号设置" aria-label="公众号设置" aria-current={page === 'settings' ? 'page' : undefined} onClick={() => choosePage('settings')}><Settings2 size={18} /><span>公众号设置</span><ChevronRight size={14} /></button></div>
     </aside>
     {mobileNav && <button className="mobile-scrim" aria-label="关闭导航" onClick={() => setMobileNav(false)} />}
     <main className="main-area">
-      <header className="topbar"><div className="top-left"><button className="icon-button mobile-menu" aria-label="打开导航" onClick={() => setMobileNav(true)}><Menu size={19} /></button><span className="breadcrumb-muted">稿序实验室</span><ChevronRight size={14} className="crumb-chevron" /><span className="breadcrumb-current">{pageTitle}</span></div><div className="top-actions"><label className="search-control"><Search size={15} /><input id="global-search" value={query} onFocus={() => choosePage('articles')} onChange={event => setQuery(event.target.value)} placeholder="搜索文章" /><kbd>⌘ K</kbd></label><button className="icon-button notification-button" aria-label="通知"><Bell size={17} /><i /></button><div className="wx-connect"><span className={`connection-dot ${account?.mode === 'live' ? 'connected' : ''}`} />{account?.mode === 'live' ? '公众号已连接' : '开发者模式'}</div></div></header>
-      <div className="content-wrap">
-        {page === 'home' && <Dashboard overview={overview} workflows={workflows} onNavigate={choosePage} onRun={runTask} onDiscover={discoverTopics} busy={busy} prompt={prompt} setPrompt={setPrompt} onSelectWorkflow={setSelectedWorkflow} />}
+      <header className="topbar"><div className="top-left"><button className="icon-button mobile-menu" aria-label="打开导航" onClick={() => setMobileNav(true)}><Menu size={19} /></button><span className="breadcrumb-muted">我的工作区</span><ChevronRight size={14} className="crumb-chevron" /><span className="breadcrumb-current">{pageTitle}</span></div><div className="top-actions"><label className="search-control"><Search size={15} /><input id="global-search" value={query} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) choosePage('articles'); }} onChange={event => setQuery(event.target.value)} placeholder="搜索文章，回车查看" /><kbd>⌘ K</kbd></label><button className="icon-button notification-button" aria-label="查看待审核任务" title="待审核任务" onClick={() => { choosePage('tasks'); setSelectedWorkflow(workflows.find(task => task.status === 'awaiting_approval') ?? null); }}><Bell size={17} />{workflows.some(task => task.status === 'awaiting_approval') && <i />}</button><div className="wx-connect"><span className={`connection-dot ${account?.mode === 'live' ? 'connected' : ''}`} />{account?.mode === 'live' ? '发布接口就绪' : '发布接口未配置'}</div></div></header>
+      <div className="content-wrap" key={page}>
+        {page === 'home' && <Dashboard overview={overview} workflows={workflows} onNavigate={(id, filter) => { choosePage(id); if (id === 'articles') setArticleTab(filter || '全部'); if (id === 'tasks') setSelectedWorkflow(workflows.find(task => task.status === 'awaiting_approval') ?? null); }} articles={articles} onEdit={setSelectedArticle} onRun={runTask} onDiscover={discoverTopics} busy={busy} prompt={prompt} setPrompt={setPrompt} onSelectWorkflow={setSelectedWorkflow} />}
         {page === 'topics' && <TopicsPage topics={topics} filter={topicFilter} setFilter={setTopicFilter} onRun={runTask} onDiscover={discoverTopics} busy={busy} onRefresh={refresh} notify={setToast} onNavigate={choosePage} />}
-        {page === 'articles' && <ArticlesPage articles={articles} tab={articleTab} setTab={setArticleTab} onEdit={setSelectedArticle} onNew={async () => { try { const article = await api('/articles', { method: 'POST', body: { title: '', author: '', digest: '', content: '', status: '草稿' } }); await refresh(); setSelectedArticle(article); } catch (error) { setToast(error.message); } }} query={query} setQuery={setQuery} />}
+        {page === 'articles' && <ArticlesPage articles={articles} tab={articleTab} setTab={setArticleTab} onEdit={setSelectedArticle} onNew={async () => { try { const article = await api('/articles', { method: 'POST', body: { title: '', author: '', digest: '', content: '', status: '草稿' } }); await refresh(); setSelectedArticle(article); } catch (error) { setToast(error.message, 'error'); } }} query={query} setQuery={setQuery} />}
         {page === 'tasks' && <TasksPage workflows={workflows} selected={selectedWorkflow} setSelected={setSelectedWorkflow} onDecide={decide} onReplay={replay} onOpenArticle={openArticle} busy={busy} prompt={prompt} setPrompt={setPrompt} onRun={runTask} />}
         {page === 'wechat' && <WechatContentPage
           account={account} status={wechatStatus} contents={wechatContents} syncRuns={wechatSyncRuns} progress={wechatProgress}
@@ -382,13 +392,14 @@ function App() {
           status={wechatStatus} error={wechatError} viewportRef={wechatViewportRef}
           onOpen={openWechatLogin} onClose={() => window.wechatDesktop?.close().then(refreshWechatStatus)} onSignOut={signOutWechat}
         />}
-        {page === 'plugins' && <PluginsPage plugins={plugins} onChange={async (id, enabled) => { try { await api(`/plugins/${id}`, { method: 'PATCH', body: { enabled } }); await refresh(); setToast(enabled ? '插件已启用' : '插件已停用'); } catch (error) { setToast(error.message); } }} />}
-        {page === 'settings' && <SettingsPage account={account} onSave={async values => { try { await api('/settings/account', { method: 'PUT', body: values }); await refresh(); setToast('账号设置已保存'); } catch (error) { setToast(error.message); } }} desktopSupported={Boolean(window.wechatDesktop)} desktopConfig={desktopConfig} onSaveDesktopConfig={saveDesktopConfig} onImportDesktopConfig={importDesktopConfig} desktopConfigBusy={desktopConfigBusy} />}
+        {page === 'plugins' && <PluginsPage plugins={plugins} onChange={async (id, enabled) => { try { await api(`/plugins/${id}`, { method: 'PATCH', body: { enabled } }); await refresh(); setToast(enabled ? '插件已启用' : '插件已停用'); } catch (error) { setToast(error.message, 'error'); } }} />}
+        {page === 'settings' && <SettingsPage account={account} onSave={async values => { try { await api('/settings/account', { method: 'PUT', body: values }); await refresh(); setToast('账号设置已保存'); } catch (error) { setToast(error.message, 'error'); } }} desktopSupported={Boolean(window.wechatDesktop)} desktopConfig={desktopConfig} onSaveDesktopConfig={saveDesktopConfig} onImportDesktopConfig={importDesktopConfig} desktopConfigBusy={desktopConfigBusy} />}
       </div>
     </main>
-    {selectedArticle && <ArticleEditor article={selectedArticle} onClose={() => setSelectedArticle(null)} onSave={async values => { try { await api(`/articles/${selectedArticle.id}`, { method: 'PUT', body: values }); await refresh(); setSelectedArticle(null); setToast('文章已保存'); } catch (error) { setToast(error.message); } }} />}
+    {generationRequest && <ArticleCompose request={generationRequest} busy={busy} onClose={()=>setGenerationRequest(null)} onConfirm={options=>runTask(generationRequest.taskPrompt,generationRequest.topicId,options)}/> }
+    {selectedArticle && <ArticleEditor article={selectedArticle} onClose={() => setSelectedArticle(null)} onSave={async values => { try { await api(`/articles/${selectedArticle.id}`, { method: 'PUT', body: values }); await refresh(); setSelectedArticle(null); setToast('文章已保存'); } catch (error) { setToast(error.message, 'error'); } }} />}
     {selectedWorkflow && page !== 'tasks' && <WorkflowDrawer workflow={selectedWorkflow} onClose={() => setSelectedWorkflow(null)} onDecide={decide} onReplay={replay} onOpenArticle={openArticle} busy={busy} />}
-    {toast && <div className="toast"><Check size={16} />{toast}<button aria-label="关闭提示" onClick={() => setToast('')}><X size={14} /></button></div>}
+    {toast && <div className={`toast toast-${toast.tone}`} role={toast.tone === 'error' ? 'alert' : 'status'}>{toast.tone === 'error' ? <CircleHelp size={16} /> : <Check size={16} />}{toast.message}<button aria-label="关闭提示" onClick={() => setToast('')}><X size={14} /></button></div>}
   </div>;
 }
 
@@ -396,17 +407,20 @@ function SectionTitle({ eyebrow, title, subtitle, action }) {
   return <div className="section-title"><div>{eyebrow && <div className="eyebrow">{eyebrow}</div>}<h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div>{action && <div className="section-action">{action}</div>}</div>;
 }
 
-function Dashboard({ overview, workflows, onNavigate, onRun, onDiscover, busy, prompt, setPrompt, onSelectWorkflow }) {
+function Dashboard({ overview, workflows, articles, onEdit, onNavigate, onRun, onDiscover, busy, prompt, setPrompt, onSelectWorkflow }) {
   const [taskText, setTaskText] = [prompt, setPrompt];
   const stats = overview?.stats ?? { topics: 0, articles: 0, pendingApproval: 0, published: 0 };
-  const topTopics = overview?.topics ?? [];
-  const activeTasks = workflows.slice(0, 4);
+  const topTopics = (overview?.topics ?? []).filter(topic => !['忽略', '已收藏'].includes(topic.status));
+  const activeTasks = [...workflows].sort((a, b) => Number(b.status === 'awaiting_approval') - Number(a.status === 'awaiting_approval')).slice(0, 4);
+  const recentDraft = articles.find(article => ['草稿', '退回修改'].includes(article.status));
   return <>
-    <div className="welcome-row"><div><div className="eyebrow">{new Intl.DateTimeFormat('zh-CN', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date())}</div><h1>内容工作台</h1><p>管理选题、文章与发布任务。</p></div><button className="button secondary-button" onClick={() => onNavigate('articles')}><BookOpenText size={16} />查看文章库</button></div>
-    <section className="agent-compose"><div className="compose-head"><div className="compose-agent"><div className="agent-glyph"><Sparkles size={17} /></div><div><strong>稿序 Agent</strong><span>为你串联选题、写作与发布</span></div></div><span className="model-label"><i />{overview?.model?.configured ? '模型已接入' : '开发者模式'}</span></div><textarea id="agent-prompt" value={taskText} onChange={event => setTaskText(event.target.value)} placeholder="描述你想完成的内容任务" rows={2} /><div className="compose-footer"><button className="button secondary-button" onClick={() => onDiscover()} disabled={busy}><TrendingUp size={14} />发现选题</button><button className="button primary-button" disabled={busy || !taskText.trim()} onClick={() => onRun(taskText)}>{busy ? <LoaderCircle className="spin" size={16} /> : <Send size={15} />}开始执行</button></div></section>
-    <section className="metric-row"><Metric label="待处理选题" value={stats.topics} delta="已排除收藏与忽略项" tone="green" icon={TrendingUp} onClick={() => onNavigate('topics')} /><Metric label="待处理文章" value={stats.articles} delta="草稿与审核中的文章" tone="blue" icon={FileText} onClick={() => onNavigate('articles')} /><Metric label="等待审核" value={stats.pendingApproval} delta={stats.pendingApproval ? '有内容需要你确认' : '当前无需处理'} tone="orange" icon={ShieldCheck} onClick={() => onNavigate('tasks')} /><Metric label="已完成发布" value={stats.published} delta="以文章库状态为准" tone="purple" icon={ArrowUpRight} onClick={() => onNavigate('articles')} /></section>
-    <div className="dashboard-grid"><section className="content-section topic-section"><div className="section-heading"><div><div className="eyebrow">灵感雷达</div><h2>今日推荐选题</h2></div><button className="text-action" onClick={() => onNavigate('topics')}>全部选题<ChevronRight size={15} /></button></div><div className="topic-rows">{topTopics.slice(0, 4).map((topic, index) => <TopicRow key={topic.id} topic={topic} index={index} compact onRun={onRun} onNotify={() => {}} />)}{topTopics.length === 0 && <div className="empty-inline"><div className="empty-icon"><TrendingUp size={17} /></div><div><strong>选题库暂无可处理建议</strong><span>发现一批选题后，会显示在这里。</span></div></div>}</div></section>
-      <section className="content-section task-section"><div className="section-heading"><div><div className="eyebrow">自动化</div><h2>最近任务</h2></div><button className="text-action" onClick={() => onNavigate('tasks')}>任务记录<ChevronRight size={15} /></button></div><div className="task-list">{activeTasks.length === 0 ? <div className="empty-inline"><div className="empty-icon"><Bot size={18} /></div><div><strong>暂无任务</strong><span>创建任务后，运行状态会显示在这里。</span></div></div> : activeTasks.map(task => <button className="task-row" key={task.id} onClick={() => onSelectWorkflow(task)}><div className={`task-state-icon state-${task.status}`}><StateIcon status={task.status} /></div><div className="task-row-copy"><strong>{task.prompt}</strong><span>{formatRelative(task.updatedAt)} · {task.steps.length} 个步骤</span></div><StatePill status={task.status} /><ChevronRight size={14} className="task-chevron" /></button>)}</div><div className="task-footer"><span className="live-pulse" />任务状态已同步<button className="icon-button" onClick={() => onNavigate('plugins')} aria-label="插件状态"><Activity size={15} /></button></div></section></div>
+    <div className="welcome-row"><div><div className="eyebrow">{new Intl.DateTimeFormat('zh-CN', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date())}</div><h1>让好内容，有序发生。</h1><p>从一个想法开始，把精力留给创作。</p></div><button className="button secondary-button" onClick={() => onNavigate('articles')}><BookOpenText size={16} />查看文章库</button></div>
+    <div className="quick-actions"><button onClick={() => document.getElementById('agent-prompt')?.focus()}><span className="quick-icon"><WandSparkles size={20} /></span><span><strong>开始写作</strong><small>把想法变成第一版草稿</small></span><ChevronRight size={16} /></button><button onClick={() => recentDraft ? onEdit(recentDraft) : onNavigate('articles', '草稿')}><span className="quick-icon blue"><FileText size={20} /></span><span><strong>继续编辑</strong><small>{recentDraft?.title || '查看你的文章草稿'}</small></span><ChevronRight size={16} /></button><button onClick={() => onNavigate('tasks')}><span className="quick-icon orange"><ShieldCheck size={20} /></span><span><strong>审核与发布</strong><small>{stats.pendingApproval ? `${stats.pendingApproval} 篇内容等待确认` : '查看任务进度与结果'}</small></span><ChevronRight size={16} /></button></div>
+    {!overview?.model?.configured && <div className="setup-notice"><CircleHelp size={18} /><span>连接模型后，即可发现选题和生成初稿。</span><button className="text-action" onClick={() => onNavigate('settings')}>前往配置<ChevronRight size={15} /></button></div>}
+    <section className="agent-compose"><div className="compose-head"><div className="compose-agent"><div className="agent-glyph"><Sparkles size={17} /></div><div><strong>今天，想写点什么？</strong><span>告诉 AI 你的主题、读者和希望的表达方式</span></div></div><span className={`model-label ${overview?.model?.configured ? 'ready' : 'not-ready'}`}><i />{overview?.model?.configured ? '模型已接入' : '请先配置模型'}</span></div><textarea id="agent-prompt" value={taskText} onChange={event => setTaskText(event.target.value)} placeholder="例如：面向职场新人，写一篇关于 AI 提升工作效率的文章，给出 3 个实际例子，语气轻松。" rows={3} /><div className="prompt-presets">{['分享实用方法', '解读行业变化', '讲一个品牌故事'].map(text => <button key={text} onClick={() => { setTaskText(`请为公众号${text}，面向的读者是：`); document.getElementById('agent-prompt')?.focus(); }}>{text}<Plus size={12} /></button>)}</div><div className="compose-footer"><button className="button secondary-button" onClick={() => onDiscover()} disabled={busy}><TrendingUp size={14} />发现选题</button><button className="button primary-button" disabled={busy || !taskText.trim()} onClick={() => onRun(taskText)}>{busy ? <LoaderCircle className="spin" size={16} /> : <Send size={15} />}开始执行</button></div></section>
+    <section className="metric-row"><Metric label="待处理选题" value={stats.topics} delta="已排除收藏与忽略项" tone="green" icon={TrendingUp} onClick={() => onNavigate('topics')} /><Metric label="待处理文章" value={stats.articles} delta="草稿与审核中的文章" tone="blue" icon={FileText} onClick={() => onNavigate('articles')} /><Metric label="等待审核" value={stats.pendingApproval} delta={stats.pendingApproval ? '有内容需要你确认' : '当前无需处理'} tone="orange" icon={ShieldCheck} onClick={() => onNavigate('tasks')} /><Metric label="已完成发布" value={stats.published} delta="以文章库状态为准" tone="purple" icon={ArrowUpRight} onClick={() => onNavigate('articles', '已发布')} /></section>
+    <div className="dashboard-grid"><section className="content-section topic-section"><div className="section-heading"><div><div className="eyebrow">灵感雷达</div><h2>值得写的选题</h2></div><button className="text-action" onClick={() => onNavigate('topics')}>全部选题<ChevronRight size={15} /></button></div><div className="topic-rows">{topTopics.slice(0, 4).map((topic, index) => <TopicRow key={topic.id} topic={topic} index={index} compact onRun={onRun} onNotify={() => {}} />)}{topTopics.length === 0 && <div className="empty-inline"><div className="empty-icon"><TrendingUp size={17} /></div><div><strong>选题库暂无可处理建议</strong><span>发现一批选题后，会显示在这里。</span></div></div>}</div></section>
+      <section className="content-section task-section"><div className="section-heading"><div><div className="eyebrow">自动化</div><h2>待办与最近任务</h2></div><button className="text-action" onClick={() => onNavigate('tasks')}>任务记录<ChevronRight size={15} /></button></div><div className="task-list">{activeTasks.length === 0 ? <div className="empty-inline"><div className="empty-icon"><Bot size={18} /></div><div><strong>暂无任务</strong><span>创建任务后，运行状态会显示在这里。</span></div></div> : activeTasks.map(task => <button className="task-row" key={task.id} onClick={() => onSelectWorkflow(task)}><div className={`task-state-icon state-${task.status}`}><StateIcon status={task.status} /></div><div className="task-row-copy"><strong>{task.prompt}</strong><span>{formatRelative(task.updatedAt)} · {task.steps.length} 个步骤</span></div><StatePill status={task.status} /><ChevronRight size={14} className="task-chevron" /></button>)}</div><div className="task-footer"><span className="live-pulse" />任务状态已同步<button className="icon-button" onClick={() => onNavigate('plugins')} aria-label="插件状态"><Activity size={15} /></button></div></section></div>
   </>;
 }
 
@@ -415,16 +429,48 @@ function Metric({ label, value, delta, tone, icon: Icon, onClick }) {
 }
 
 function TopicsPage({ topics, filter, setFilter, onRun, onDiscover, busy, onRefresh, notify, onNavigate }) {
-  const filters = ['全部', 'AI推荐', '推荐', '待评估', '已收藏'];
-  const visible = topics.filter(topic => filter === '全部' || topic.status === filter);
+  const [sort, setSort] = useState('score');
+  const [category, setCategory] = useState('全部分类');
   const [localQuery, setLocalQuery] = useState('');
-  const searched = visible.filter(topic => `${topic.title} ${topic.category} ${topic.tags.join(' ')}`.toLowerCase().includes(localQuery.toLowerCase()));
-  const updateTopic = async (id, action) => { try { await api(`/topics/${id}/${action}`, { method: 'POST' }); await onRefresh(); notify(action === 'collect' ? '选题已收藏' : '选题已忽略'); } catch (error) { notify(error.message); } };
-  return <><SectionTitle eyebrow="灵感雷达 / TOPIC RADAR" title="选题中心" subtitle="发现趋势，评估角度，把值得写的主题沉淀下来。" action={<button className="button primary-button" onClick={() => onDiscover()} disabled={busy}>{busy ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}发现新选题</button>} />
-    <div className="topic-toolbar"><div className="segmented">{filters.map(item => <button key={item} className={filter === item ? 'selected' : ''} onClick={() => setFilter(item)}>{item}{item === '全部' && <span>{topics.length}</span>}</button>)}</div><label className="inline-search"><Search size={15} /><input value={localQuery} onChange={event => setLocalQuery(event.target.value)} placeholder="搜索选题" /></label><button className="icon-button filter-button" aria-label="筛选"><Filter size={16} /></button></div>
-    <div className="topic-feed">{searched.map((topic, index) => <TopicRow key={topic.id} topic={topic} index={index} onRun={onRun} onCollect={() => updateTopic(topic.id, 'collect')} onIgnore={() => updateTopic(topic.id, 'ignore')} />)}{searched.length === 0 && <div className="empty-state"><div className="empty-icon"><Search size={19} /></div><strong>没有匹配的选题</strong><span>换个关键词，或切换筛选条件。</span></div>}</div>
-    <div className="source-note"><div className="source-logo">AI</div><span>选题建议状态</span><strong>AI 生成建议不是实时资讯；外部事实与时效性请在采用前核实。</strong><button className="text-action" onClick={() => onNavigate('plugins')}>管理插件<ChevronRight size={14} /></button></div>
-  </>;
+  const [pending, setPending] = useState('');
+  const filters = ['全部', 'AI推荐', '推荐', '待评估', '已收藏', '忽略'];
+  const categories = [...new Set(topics.map(topic => topic.category).filter(Boolean))];
+  const activeCategory = categories.includes(category) ? category : '全部分类';
+  const visible = topics.filter(topic => filter === '全部' ? topic.status !== '忽略' : topic.status === filter);
+  const searched = visible.filter(topic => (activeCategory === '全部分类' || topic.category === activeCategory) && `${topic.title} ${topic.summary || ''} ${topic.angle || ''} ${topic.category || ''} ${(topic.tags || []).join(' ')}`.toLowerCase().includes(localQuery.toLowerCase())).sort((a, b) => sort === 'score' ? (b.score ?? -1) - (a.score ?? -1) : a.title.localeCompare(b.title, 'zh-CN'));
+  const updateTopic = async (id, action) => {
+    if (pending) return;
+    setPending(id);
+    try { await api(`/topics/${id}/${action}`, { method: 'POST' }); await onRefresh(); notify(action === 'collect' ? '选题已收藏' : '选题已忽略'); }
+    catch (error) { notify(error.message, 'error'); }
+    finally { setPending(''); }
+  };
+  return <div className="topics-page">
+    <SectionTitle title="选题中心" subtitle="从真实热点与读者反馈出发，找到下一篇值得写的内容。" />
+    <TopicResearch onDiscover={onDiscover} onComplete={onRefresh} busy={busy} onManagePlugins={()=>onNavigate('plugins')} />
+    <div className="topic-collection-intro"><span><span className="topic-intro-dot" />你的灵感库</span><span>{topics.filter(topic=>topic.status!=='忽略').length} 个选题<span className="intro-divider">/</span>{topics.filter(topic=>topic.status==='已收藏').length} 个已收藏</span></div>
+    <section className="topic-browser" aria-label="选题筛选">
+      <div className="topic-toolbar"><div className="segmented">{filters.filter(item=>['全部','已收藏','忽略'].includes(item)||topics.some(topic=>topic.status===item)).map(item => <button key={item} aria-pressed={filter===item} className={filter === item ? 'selected' : ''} onClick={() => setFilter(item)}>{item === '忽略' ? '已忽略' : item}<span>{topics.filter(topic => item === '全部' ? topic.status !== '忽略' : topic.status === item).length}</span></button>)}</div><label className="inline-search"><Search size={15} /><input aria-label="搜索选题" value={localQuery} onChange={event => setLocalQuery(event.target.value)} placeholder="搜索标题、关键词或写作角度" /></label><select className="sort-select" aria-label="选题排序" value={sort} onChange={event => setSort(event.target.value)}><option value="score">匹配度优先</option><option value="title">按标题排序</option></select></div>
+      {categories.length > 0 && <div className="topic-category-filters" aria-label="选题分类">{['全部分类',...categories].map(item=><button key={item} aria-pressed={activeCategory===item} onClick={()=>setCategory(item)}>{item}</button>)}</div>}
+    </section>
+    <div className="topic-results-caption"><span>{filter==='已收藏' ? '留给下一次创作的灵感' : filter==='忽略' ? '暂时放下的选题' : '从一个好角度开始'}</span><small>{searched.length} 个结果</small></div>
+    <div className="topic-card-grid">{searched.map(topic=><TopicCard key={topic.id} topic={topic} busy={busy || Boolean(pending)} pending={pending===topic.id} onRun={onRun} onCollect={()=>updateTopic(topic.id,'collect')} onIgnore={()=>updateTopic(topic.id,'ignore')} />)}</div>
+    {!searched.length && <div className="empty-state topic-empty"><div className="empty-icon"><Sparkles size={23} /></div><strong>{topics.length ? '暂时没有匹配的选题' : '下一篇好内容，从这里开始'}</strong><span>{topics.length ? '试试其他关键词或分类，也可以发现一批新选题。' : '点击发现新选题，结合账号定位寻找创作方向。'}</span><button className="button secondary-button" disabled={busy} onClick={()=>{if(topics.length){setLocalQuery('');setCategory('全部分类');setFilter('全部');}else onDiscover();}}>{topics.length?'重置筛选':'发现新选题'}</button></div>}
+    <div className="topic-source-footer"><span><Sparkles size={13} />AI 建议供创作参考，采用前请核实来源与时效。</span><button className="text-action" onClick={() => onNavigate('plugins')}>管理选题来源<ChevronRight size={14} /></button></div>
+  </div>;
+}
+
+function TopicCard({topic, busy, pending, onRun, onCollect, onIgnore}) {
+  const sources = topic.sources || [];
+  return <article className="topic-card">
+    <div className="topic-card-top"><span className="topic-category-label">{topic.category || '创作灵感'}</span><span className={`status-tag ${topic.status==='已收藏'?'tag-saved':'tag-muted'}`}>{topic.status}</span></div>
+    <h2>{topic.title}</h2><p className="topic-card-summary">{topic.summary || '展开资料，进一步评估这个选题的创作价值。'}</p>
+    <div className="topic-card-angle"><span><WandSparkles size={13} />写作切入点</span><p>{topic.angle || '从目标读者最关心的问题出发，结合具体案例展开。'}</p></div>
+    <div className="topic-card-tags">{(topic.tags || []).slice(0,3).map(tag=><span key={tag}>#{tag}</span>)}<span className="topic-card-match" title="选题推荐评分，仅供参考">匹配度 <strong>{Number.isFinite(topic.score)?topic.score:'—'}</strong></span></div>
+    {topic.reasoningSummary && <div className="topic-recommendation-reason"><strong>推荐依据{topic.generator ? ` · ${topic.generator.name}` : ''}</strong><p>{topic.reasoningSummary}</p></div>}
+    <details className="topic-card-sources"><summary>查看选题资料<ChevronDown size={13} /></summary>{topic.summary && <p>{topic.summary}</p>}{topic.evidence?.articles?.map(item=><p key={item.id}>参考文章：{item.title}<br/>{item.mode} · {item.metric} {item.value}</p>)}{topic.verificationNotes && <p>待核实：{topic.verificationNotes}</p>}{sources.length?sources.map((source,index)=>{let href='';try {const url=new URL(source.url);if(['https:','http:'].includes(url.protocol))href=url.href;}catch{}return <div key={index}>{href?<a href={href} target="_blank" rel="noreferrer">{source.label || '查看来源'}<ArrowUpRightFromSquare size={12} /></a>:<span>{source.label || 'AI 建议 · 待核实'}</span>}{source.age && <small>{source.age}</small>}</div>;}):<span>暂无外部来源，采用前请核实相关信息。</span>}</details>
+    <div className="topic-card-actions"><button className="button subtle-button" disabled={busy} onClick={()=>onRun(`围绕「${topic.title}」生成公众号文章${topic.angle ? `，建议写作角度：${topic.angle}` : ''}`,topic.id)}><WandSparkles size={14} />生成文章</button><div><button className="text-action" disabled={busy || topic.status==='已收藏'} onClick={onCollect}>{pending?<LoaderCircle size={13} className="spin" />:<CheckCheck size={14} />}{topic.status==='已收藏'?'已收藏':'收藏'}</button>{topic.status!=='忽略' && <button className="text-action topic-ignore" disabled={busy} onClick={onIgnore}>忽略</button>}</div></div>
+  </article>;
 }
 
 function TopicRow({ topic, index, compact = false, onRun, onCollect, onIgnore }) {
@@ -433,15 +479,22 @@ function TopicRow({ topic, index, compact = false, onRun, onCollect, onIgnore })
 }
 
 function ArticlesPage({ articles, tab, setTab, onEdit, onNew, query, setQuery }) {
+  const [sort, setSort] = useState('updated');
   const tabs = ['全部', '待审核', '草稿', '已发布', '退回修改'];
-  const shown = articles.filter(article => (tab === '全部' || article.status === tab) && `${article.title} ${article.author}`.toLowerCase().includes(query.toLowerCase()));
-  return <><SectionTitle eyebrow="内容管理 / CONTENT LIBRARY" title="文章库" subtitle="管理文章版本、排版状态和发布进度。" action={<button className="button primary-button" onClick={onNew}><Plus size={15} />新建文章</button>} /><div className="article-toolbar"><div className="segmented">{tabs.map(item => <button className={tab === item ? 'selected' : ''} key={item} onClick={() => setTab(item)}>{item}</button>)}</div><label className="inline-search"><Search size={15} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索文章" /></label><button className="icon-button filter-button" aria-label="排序"><ChevronDown size={16} /></button></div><div className="article-table-wrap"><table className="article-table"><thead><tr><th>文章</th><th>状态</th><th>字数</th><th>最近更新</th><th /></tr></thead><tbody>{shown.map(article => <tr key={article.id}><td><button className="article-cell" onClick={() => onEdit(article)}><span className="article-thumb"><FileText size={17} /></span><span><strong>{article.title}</strong><small>{article.author} · {article.digest}</small></span></button></td><td><span className={`article-status ${article.status === '待审核' ? 'review' : article.status === '已发布' ? 'published' : ''}`}><i />{article.status}</span></td><td>{article.content.length.toLocaleString()} 字</td><td>{formatRelative(article.updatedAt)}</td><td><button className="icon-button" aria-label="编辑文章" onClick={() => onEdit(article)}><ChevronRight size={16} /></button></td></tr>)}</tbody></table>{shown.length === 0 && <div className="empty-state table-empty"><div className="empty-icon"><FileText size={19} /></div><strong>{articles.length ? '这个分类还没有文章' : '文章库还是空的'}</strong><span>{articles.length ? '切换分类或让 Agent 为你生成初稿。' : '从选题开始生成一篇公众号初稿。'}</span></div>}</div></>;
+  const shown = articles.filter(article => (tab === '全部' || article.status === tab) && `${article.title} ${article.author}`.toLowerCase().includes(query.toLowerCase())).sort((a, b) => sort === 'title' ? a.title.localeCompare(b.title, 'zh-CN') : sort === 'length' ? b.content.length - a.content.length : new Date(b.updatedAt) - new Date(a.updatedAt));
+  return <><SectionTitle eyebrow="内容管理 / CONTENT LIBRARY" title="文章库" subtitle="管理文章版本、排版状态和发布进度。" action={<button className="button primary-button" onClick={onNew}><Plus size={15} />新建文章</button>} /><div className="article-toolbar"><div className="segmented">{tabs.map(item => <button className={tab === item ? 'selected' : ''} key={item} onClick={() => setTab(item)}>{item}<span>{articles.filter(article => item === '全部' || article.status === item).length}</span></button>)}</div><label className="inline-search"><Search size={15} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索文章" /></label><select className="sort-select" aria-label="文章排序" value={sort} onChange={event => setSort(event.target.value)}><option value="updated">最近更新</option><option value="title">标题排序</option><option value="length">字数最多</option></select></div><div className="article-table-wrap"><table className="article-table"><thead><tr><th>文章</th><th>状态</th><th>字数</th><th>最近更新</th><th /></tr></thead><tbody>{shown.map(article => <tr key={article.id}><td><button className="article-cell" onClick={() => onEdit(article)}><span className="article-thumb"><FileText size={17} /></span><span><strong>{article.title || '未命名文章'}</strong><small>{article.author} · {article.digest}</small></span></button></td><td><span className={`article-status ${article.status === '待审核' ? 'review' : article.status === '已发布' ? 'published' : ''}`}><i />{article.status}</span></td><td>{article.content.length.toLocaleString()} 字</td><td>{formatRelative(article.updatedAt)}</td><td><button className="icon-button" aria-label="编辑文章" onClick={() => onEdit(article)}><ChevronRight size={16} /></button></td></tr>)}</tbody></table>{shown.length === 0 && <div className="empty-state table-empty"><div className="empty-icon"><FileText size={19} /></div><strong>{articles.length ? '这个分类还没有文章' : '文章库还是空的'}</strong><span>{articles.length ? '调整关键词或切换分类，也可以新建文章。' : '创建一篇文章，开始记录你的想法。'}</span><button className="button secondary-button" onClick={onNew}><Plus size={15} />新建文章</button></div>}</div></>;
 }
 
 function WechatContentPage({ account, status, contents, syncRuns, progress, error, busy, onOpenAdmin, onSync, onImportCsv, onOpenArticle }) {
+  const [contentQuery, setContentQuery] = useState('');
+  const [contentSort, setContentSort] = useState('published');
+  const [contentPage, setContentPage] = useState(1);
+
+  const [contentType, setContentType] = useState('all');
+  useEffect(() => setContentPage(1), [contentQuery, contentType, contentSort]);
   const [pageType, setPageType] = useState('');
-  const [rangeMode, setRangeMode] = useState('all');
-  const [days, setDays] = useState(90);
+  const [rangeMode, setRangeMode] = useState('recent');
+  const [days, setDays] = useState(10);
   const loggedIn = Boolean(status.loggedIn ?? status.authenticated);
   const latestRun = syncRuns[0];
   const lastCapturedAt = contents.reduce((latest, item) => !latest || item.lastSeenAt > latest ? item.lastSeenAt : latest, null);
@@ -449,12 +502,20 @@ function WechatContentPage({ account, status, contents, syncRuns, progress, erro
   const dedupedContents = new Map();
   for (const item of contents) {
     const title = String(item.title ?? '').trim();
-    if (!['published', 'drafts', 'analytics'].includes(item.pageType) || knownNonArticles.has(title) || /(关于腾讯|服务协议|规则中心|腾讯客服|侵权投诉|反馈官号|上传日志)/.test(title)) continue;
+    if (!isWechatArticleTitle(title) || !['published', 'drafts', 'analytics'].includes(item.pageType) || knownNonArticles.has(title) || /(关于腾讯|服务协议|规则中心|腾讯客服|侵权投诉|反馈官号|上传日志)/.test(title)) continue;
     const key = item.url || `${item.pageType}|${String(item.title ?? '').trim()}|${item.publishedAt ?? ''}`;
     const current = dedupedContents.get(key);
     if (!current || (item.lastSeenAt ?? '') > (current.lastSeenAt ?? '')) dedupedContents.set(key, item);
   }
   const items = [...dedupedContents.values()];
+  const filteredItems = items.filter(item => (contentType === 'all' || item.pageType === contentType) && `${item.title} ${item.author || ''}`.toLowerCase().includes(contentQuery.toLowerCase()));
+  const visibleItems = sortWechatContent(filteredItems, contentSort);
+  const readingKinds = new Set(filteredItems.map(item => displayedMetric(item.metrics, 'reads', 'readers')).filter(metric => metric.value !== null).map(metric => metric.id));
+  const totalPages = Math.max(1, Math.ceil(visibleItems.length / 12));
+  const currentPage = Math.min(contentPage, totalPages);
+  const pageNumbers = totalPages <= 7 ? Array.from({ length: totalPages }, (_, index) => index + 1)
+    : [...new Set([1, totalPages, ...Array.from({ length: 3 }, (_, index) => Math.max(2, Math.min(currentPage - 1, totalPages - 3)) + index)])].sort((a, b) => a - b);
+  const pageItems = visibleItems.slice((currentPage - 1) * 12, currentPage * 12);
   const selectedDays = rangeMode === 'recent' ? Number(days) : null;
   const progressLabel = {
     connecting: '正在连接已登录的公众号会话',
@@ -465,29 +526,35 @@ function WechatContentPage({ account, status, contents, syncRuns, progress, erro
     complete: '采集完成，正在刷新内容库',
   }[progress?.phase] || '正在启动采集';
   return <div className="wechat-page">
-    <SectionTitle eyebrow="公众号数据 / WECHAT CONTENT" title="公众号内容" subtitle="查看从公众号后台读取的内容和统计快照。" action={
-      <div className="wechat-toolbar-actions">
-        <button className="button secondary-button" onClick={onOpenAdmin} disabled={!status.supported}><Globe2 size={14} />公众号后台{status.loggedIn ? ' · 已登录' : ''}</button>
-        <label className="wechat-control-field"><span>页面</span><select className="wechat-page-type" aria-label="读取或导入类型" value={pageType} onChange={event => setPageType(event.target.value)} disabled={!status.supported || busy}><option value="">自动识别</option><option value="published">已发表文章</option><option value="drafts">草稿箱</option><option value="analytics">数据分析</option></select></label>
+    <SectionTitle title="公众号内容" subtitle={account?.name || '管理文章与内容表现'} action={
+      <div className="wechat-toolbar-actions collection-toolbar">
+        <button className="button toolbar-quiet" onClick={onOpenAdmin} disabled={!status.supported}><Globe2 size={14} />公众号后台</button>
+        <details className="collection-disclosure"><summary>采集选项<ChevronDown size={14} /></summary><div className="collection-options"><label className="wechat-control-field" title="采集或导入的内容类型"><Layers3 size={14} /><select className="wechat-page-type" aria-label="读取或导入类型" value={pageType} onChange={event => setPageType(event.target.value)} disabled={!status.supported || busy}><option value="">自动识别</option><option value="published">已发表文章</option><option value="drafts">草稿箱</option><option value="analytics">数据分析</option></select></label>
         <div className="wechat-range-control" role="group" aria-label="采集时间范围">
-          <button type="button" className={rangeMode === 'all' ? 'selected' : ''} onClick={() => setRangeMode('all')} disabled={busy}>全部历史</button>
-          <button type="button" className={rangeMode === 'recent' ? 'selected' : ''} onClick={() => setRangeMode('recent')} disabled={busy}>最近</button>
+          <button type="button" className={rangeMode === 'all' ? 'selected' : ''} onClick={() => setRangeMode('all')} aria-pressed={rangeMode === 'all'} disabled={busy}>全部</button>
+          <button type="button" className={rangeMode === 'recent' ? 'selected' : ''} onClick={() => setRangeMode('recent')} aria-pressed={rangeMode === 'recent'} disabled={busy}>最近</button>
           {rangeMode === 'recent' && <><input aria-label="最近天数" type="number" min="1" max="3650" step="1" value={days} onChange={event => setDays(Math.max(1, Math.min(3650, Number(event.target.value) || 1)))} disabled={busy} /><span>天</span></>}
         </div>
-        <button className="button secondary-button" onClick={() => onImportCsv(pageType, selectedDays)} disabled={!status.supported || busy}><FileText size={14} />导入文件</button>
+        </div></details>
+        <button className="button toolbar-quiet" onClick={() => onImportCsv(pageType, selectedDays)} disabled={!status.supported || busy}><FileText size={14} />导入文件</button>
         <button className="button primary-button" onClick={() => onSync(pageType, selectedDays)} disabled={!status.supported || busy || (rangeMode === 'recent' && (!Number.isInteger(selectedDays) || selectedDays < 1))}>{busy ? <LoaderCircle size={14} className="spin" /> : <Activity size={14} />}{items.length ? '更新数据' : '开始采集'}</button>
       </div>
     } />
     {busy && <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{progressLabel}</strong><span>已发现 {progress?.items ?? 0} 篇</span><span className="wechat-progress-scope">范围：{selectedDays ? `最近 ${selectedDays} 天` : '全部历史'}</span></div><div className="wechat-progress-track"><i /></div></section>}
+    {error && <div className="wechat-error"><CircleHelp size={15} /><span>{error}</span></div>}
+    <div className="account-status-line"><span className={loggedIn ? 'online-label' : 'offline-label'}><i />{!status.supported ? '浏览器预览' : loggedIn ? '后台已登录' : '后台未登录'}</span><span>{lastCapturedAt ? `更新于 ${formatDate(lastCapturedAt)}` : '尚未采集数据'}</span></div>
+    <WechatAnalytics items={items} refreshKey={`${lastCapturedAt || ''}:${latestRun?.id || ''}`} />
+    <section className="wechat-content-section"><div className="section-heading"><div><h2>文章</h2></div><span className="count-label">{items.length} 条记录</span></div>
+      <div className="article-toolbar"><div className="segmented">{[['all', '全部'], ['published', '已发表'], ['drafts', '草稿'], ['analytics', '数据分析']].map(([value, label]) => <button key={value} className={contentType === value ? 'selected' : ''} onClick={() => setContentType(value)}>{label}</button>)}</div><label className="inline-search"><Search size={15} /><input aria-label="搜索已采集内容" placeholder="搜索已采集文章" value={contentQuery} onChange={event => setContentQuery(event.target.value)} /></label><select className="sort-select" aria-label="公众号文章排序" value={contentSort} onChange={event => setContentSort(event.target.value)}><option value="published">最近发表</option><option value="captured">最近采集</option><option value="reads">阅读最多</option><option value="title">标题排序</option></select></div>
+      {contentSort === 'reads' && <p className="content-sort-note">{readingKinds.size > 1 ? '按卡片显示的阅读数值从高到低排列；当前数据包含阅读人数与次数，请留意指标标签。' : readingKinds.has('readers') ? '按阅读人数从高到低排列，未采集阅读数据的文章排在最后。' : '按阅读次数从高到低排列，未采集阅读数据的文章排在最后。'}</p>}
+      {contentSort === 'published' && filteredItems.some(item => !item.publishedAt) && <p className="content-sort-note">发布时间未知的文章排在最后；可切换“最近采集”查看刚更新的内容。</p>}
+      {visibleItems.length ? <div className="wechat-content-list">{pageItems.map(item => <WechatContentRow item={item} key={item.id} onOpenArticle={onOpenArticle} />)}</div> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>{items.length ? '没有匹配的内容' : '还没有同步的公众号内容'}</strong><span>{items.length ? '试试其他关键词，或切换内容分类。' : '先登录公众号后台，再点击“开始采集”保存文章。'}</span></div>}
+    </section>
+    {visibleItems.length > 12 && <nav className="content-pagination" aria-label="文章分页"><span aria-live="polite">共 {visibleItems.length} 篇 · 第 {currentPage} / {totalPages} 页</span><div className="pagination-controls"><button className="button secondary-button" disabled={currentPage <= 1} onClick={() => setContentPage(currentPage - 1)}>上一页</button>{pageNumbers.map((page, index) => <React.Fragment key={page}>{index > 0 && page - pageNumbers[index - 1] > 1 && <span className="pagination-ellipsis" aria-hidden="true">…</span>}<button className={`button pagination-number ${page === currentPage ? 'is-current' : ''}`} aria-label={`第 ${page} 页`} aria-current={page === currentPage ? 'page' : undefined} onClick={() => setContentPage(page)}>{page}</button></React.Fragment>)}<button className="button secondary-button" disabled={currentPage >= totalPages} onClick={() => setContentPage(currentPage + 1)}>下一页</button></div></nav>}
     {!status.supported && <div className="wechat-desktop-notice"><Bot size={18} /><div><strong>此功能需要桌面应用</strong><span>网页登录与文件导入只在 Electron 桌面端开放；浏览器版本不会请求或保存登录凭据。</span></div></div>}
     {rangeMode === 'recent' && <div className="wechat-range-note">按文章发布时间筛选；后台只显示月日或未显示日期的条目会标记为未知日期并保留。</div>}
-    <div className="wechat-range-note">每次采集自动写入本机数据库：新文章新增，已有文章更新；阅读、点赞等指标保留历史快照，重启后仍可查看。</div>
-    {error && <div className="wechat-error"><CircleHelp size={15} /><span>{error}</span></div>}
-    <section className="wechat-sync-summary"><div><span>已采集内容</span><strong>{items.length}</strong></div><div><span>最近采集</span><strong>{lastCapturedAt ? formatDate(lastCapturedAt) : '暂无'}</strong></div><div><span>最近同步</span><strong>{latestRun?.status === 'succeeded' ? `${latestRun.itemCount ?? 0} 篇` : latestRun?.status === 'failed' ? '失败' : latestRun ? '部分完成' : '暂无'}</strong></div><div><span>账号</span><strong>{account?.name ?? '公众号'}</strong></div></section>
-    <section className="wechat-content-section"><div className="section-heading"><div><div className="eyebrow">SYNCED RECORDS</div><h2>文章与数据</h2></div><span className="count-label">{items.length} 条记录</span></div>
-      {items.length ? <div className="wechat-content-list">{items.map(item => <WechatContentRow item={item} key={item.id} onOpenArticle={onOpenArticle} />)}</div> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>还没有同步的公众号内容</strong><span>登录后将自动进入发表记录，点击“开始采集”即可保存公众号文章。</span></div>}
-    </section>
-    <section className="wechat-sync-history"><div className="section-heading"><div><div className="eyebrow">SYNC HISTORY</div><h2>同步记录</h2></div><span className="count-label">{syncRuns.length} 次</span></div>{syncRuns.length ? syncRuns.slice(0, 8).map(run => <div className="wechat-sync-run" key={run.id}><span className={`sync-run-dot ${run.status}`} /><strong>{run.status === 'succeeded' ? '同步完成' : run.status === 'partial' ? '部分完成' : '同步失败'}</strong><span>{run.sourcePageTitle || run.pageType || '公众号后台'}</span><small>{formatDate(run.capturedAt ?? run.createdAt)} · 新增 {run.insertedCount ?? 0} · 更新 {run.updatedCount ?? 0} · 跳过 {run.skippedCount ?? 0}</small></div>) : <div className="empty-small">暂无同步记录</div>}</section>
+    <details className="sync-history-disclosure"><summary>同步记录<span>{syncRuns.length} 次 · 查看采集详情</span></summary>
+    <section className="wechat-sync-history"><div className="section-heading"><div><div className="eyebrow">SYNC HISTORY</div><h2>同步记录</h2></div><span className="count-label">{syncRuns.length} 次</span></div>{syncRuns.length ? syncRuns.slice(0, 8).map(run => <div className="wechat-sync-run" key={run.id}><span className={`sync-run-dot ${run.status}`} /><strong>{run.status === 'succeeded' ? '同步完成' : run.status === 'partial' ? '部分完成' : '同步失败'}</strong><span>{run.sourcePageTitle || run.pageType || '公众号后台'}</span><small>{formatDate(run.capturedAt ?? run.createdAt)} · 新增 {run.insertedCount ?? 0} · 更新 {run.updatedCount ?? 0} · 跳过 {run.skippedCount ?? 0}</small></div>) : <div className="empty-small">暂无同步记录</div>}</section></details>
   </div>;
 }
 
@@ -530,18 +597,20 @@ function WechatContentRow({ item, onOpenArticle }) {
   const [expanded, setExpanded] = useState(false);
   const [snapshots, setSnapshots] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [snapshotError, setSnapshotError] = useState('');
   const loadSnapshots = async () => {
     if (expanded) { setExpanded(false); return; }
     setExpanded(true);
     if (snapshots.length) return;
-    setLoading(true);
+    setLoading(true); setSnapshotError('');
     try { setSnapshots(await api(`/wechat/content/${encodeURIComponent(item.id)}/snapshots`)); }
+    catch { setSnapshotError('历史快照加载失败，请收起后重试。'); }
     finally { setLoading(false); }
   };
   const metrics = [...new Map((Array.isArray(item.metrics) ? item.metrics : []).map(metric => [`${metric.name}|${metric.period ?? ''}`, metric])).values()];
   const label = { analytics: '数据统计', drafts: '草稿', published: '已发表' }[item.pageType] ?? '公众号内容';
-  const metricLabel = metric => metric.name.replace(/人数|次数/g, '');
-  const metricValue = metric => `${Number(metric.value).toLocaleString('zh-CN')}${metric.unit && metric.unit !== 'count' ? ` ${metric.unit}` : ''}`;
+  const metricLabel = metric => `${metric.name}${metric.period ? ` · ${metric.period}` : ''}`;
+  const formattedMetricValue = metric => `${Number(metric.value).toLocaleString('zh-CN')}${metric.unit && metric.unit !== 'count' ? ` ${metric.unit}` : ''}`;
   const articleUrl = (() => {
     try { const url = new URL(item.url); return url.pathname === '/' ? '' : item.url; }
     catch { return ''; }
@@ -551,11 +620,12 @@ function WechatContentRow({ item, onOpenArticle }) {
       <div className="wechat-content-title"><strong>{item.title || '无标题'}</strong><span className="status-tag tag-muted">{label}</span></div>
       <div className="wechat-content-meta"><span>{item.author || '公众号'}</span><i /><span>{item.publishedAt ? formatDate(item.publishedAt) : '发布时间未知'}</span><i /><span>采集于 {formatDate(item.lastSeenAt)}</span></div>
       {item.summary && <p>{item.summary}</p>}
-      {metrics.length > 0 && <div className="wechat-metrics-grid">{metrics.map((metric, index) => <div className="wechat-metric-cell" key={`${metric.name}-${metric.period ?? 'total'}-${index}`}><span>{metricLabel(metric)}</span><strong>{metricValue(metric)}</strong></div>)}</div>}
+      <div className="row-core-metrics">{[['reads', 'readers'], ['likes', 'likers'], ['shares', 'sharers']].map(([preferred, fallback]) => { const metric = displayedMetric(metrics, preferred, fallback); return <div key={preferred}><span>{metric.label}</span><strong>{metric.value?.toLocaleString('zh-CN') ?? '未采集'}</strong></div>; })}</div>{metrics.length > 0 && <details className="all-metrics"><summary>全部采集指标 · {metrics.length} 项</summary><div className="wechat-metrics-grid">{metrics.map((metric, index) => <div className="wechat-metric-cell" key={`${metric.name}-${metric.period ?? 'total'}-${index}`}><span>{metricLabel(metric)}</span><strong>{formattedMetricValue(metric)}</strong></div>)}</div></details>}
+      {item.pageType !== 'drafts' && metrics.length === 0 && <p className="content-sort-note">已更新文章信息，但尚未读取到统计指标。请在公众号后台确认该文章的数据是否可见；也可导出统计文件后导入。</p>}
       <div className="wechat-row-actions">{articleUrl && <a href={articleUrl} target={onOpenArticle ? undefined : '_blank'} rel={onOpenArticle ? undefined : 'noreferrer'} onClick={event => { if (!onOpenArticle) return; event.preventDefault(); onOpenArticle(articleUrl); }}>查看文章<ArrowUpRightFromSquare size={12} /></a>}<button className="text-action" onClick={loadSnapshots} aria-expanded={expanded}>{expanded ? '收起历史快照' : '查看历史快照'}<ChevronDown size={13} /></button></div>
-      {expanded && <div className="wechat-snapshots">{loading ? <span>正在读取快照…</span> : snapshots.length ? snapshots.map(snapshot => {
+      {expanded && <div className="wechat-snapshots">{loading ? <span>正在读取快照…</span> : snapshotError ? <span role="alert">{snapshotError}</span> : snapshots.length ? snapshots.map(snapshot => {
         const snapshotMetrics = [...new Map((snapshot.metrics ?? []).map(metric => [`${metric.name}|${metric.period ?? ''}`, metric])).values()];
-        return <div className="wechat-snapshot-row" key={`${snapshot.capturedAt}-${snapshot.createdAt}`}><time>{formatDate(snapshot.capturedAt)}</time><div>{snapshotMetrics.length ? snapshotMetrics.map((metric, index) => <span className="snapshot-metric" key={`${metric.name}-${metric.period ?? 'total'}-${index}`}>{metricLabel(metric)} <strong>{metricValue(metric)}</strong></span>) : <span>本次没有读取到指标</span>}</div></div>;
+        return <div className="wechat-snapshot-row" key={`${snapshot.capturedAt}-${snapshot.createdAt}`}><time>{formatDate(snapshot.capturedAt)}</time><div>{snapshotMetrics.length ? snapshotMetrics.map((metric, index) => <span className="snapshot-metric" key={`${metric.name}-${metric.period ?? 'total'}-${index}`}>{metricLabel(metric)} <strong>{formattedMetricValue(metric)}</strong></span>) : <span>本次没有读取到指标</span>}</div></div>;
       }) : <span>暂无采集快照</span>}</div>}
     </div>
   </article>;
@@ -563,34 +633,26 @@ function WechatContentRow({ item, onOpenArticle }) {
 
 function TasksPage({ workflows, selected, setSelected, onDecide, onReplay, onOpenArticle, busy, prompt, setPrompt, onRun }) {
   const active = workflows.find(item => item.id === selected?.id) ?? selected ?? workflows[0] ?? null;
-  return <><SectionTitle eyebrow="自动化 / ORCHESTRATION" title="Agent 任务" subtitle="查看计划、运行过程、可审阅的决策依据和历史版本。" /><section className="task-prompt-bar"><div className="agent-glyph"><Sparkles size={16} /></div><input id="agent-prompt" value={prompt} onChange={event => setPrompt(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && prompt.trim()) { event.preventDefault(); onRun(prompt); } }} placeholder="继续给 Agent 一个任务..." /><button className="button primary-button" disabled={busy || !prompt.trim()} onClick={() => onRun(prompt)}>{busy ? <LoaderCircle className="spin" size={15} /> : <Send size={14} />}运行</button></section><div className="task-workspace"><div className="task-inbox"><div className="list-heading"><strong>运行历史</strong><span>{workflows.length} 项</span></div>{workflows.map(item => <button key={item.id} className={`task-inbox-item ${active?.id === item.id ? 'selected' : ''}`} onClick={() => setSelected(item)}><div className={`task-state-icon state-${item.status}`}><StateIcon status={item.status} /></div><div className="task-row-copy"><strong>{item.prompt}</strong><span>{formatRelative(item.updatedAt)}{item.replayOf ? ' · 重跑' : ''}</span></div><StatePill status={item.status} /></button>)}{workflows.length === 0 && <div className="empty-small">暂无任务</div>}</div>{active ? <WorkflowDetail workflow={active} onDecide={onDecide} onReplay={onReplay} onOpenArticle={onOpenArticle} busy={busy} /> : <div className="task-detail-empty"><Bot size={24} /><strong>选择一个运行查看完整过程</strong><span>输入、决策摘要、工具结果和审批记录都会留档。</span></div>}</div></>;
+  return <><SectionTitle eyebrow="自动化 / ORCHESTRATION" title="Agent 任务" subtitle="查看计划、运行过程、可审阅的决策依据和历史版本。" /><section className="task-prompt-bar"><div className="agent-glyph"><Sparkles size={16} /></div><input id="agent-prompt" value={prompt} onChange={event => setPrompt(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !busy && prompt.trim()) { event.preventDefault(); onRun(prompt); } }} placeholder="继续给 Agent 一个任务..." /><button className="button primary-button" disabled={busy || !prompt.trim()} onClick={() => onRun(prompt)}>{busy ? <LoaderCircle className="spin" size={15} /> : <Send size={14} />}运行</button></section><div className="task-workspace"><div className="task-inbox"><div className="list-heading"><strong>运行历史</strong><span>{workflows.length} 项</span></div>{workflows.map(item => <button key={item.id} className={`task-inbox-item ${active?.id === item.id ? 'selected' : ''}`} onClick={() => setSelected(item)}><div className={`task-state-icon state-${item.status}`}><StateIcon status={item.status} /></div><div className="task-row-copy"><strong>{item.prompt}</strong><span>{formatRelative(item.updatedAt)}{item.replayOf ? ' · 重跑' : ''}</span></div><StatePill status={item.status} /></button>)}{workflows.length === 0 && <div className="empty-small">暂无任务</div>}</div>{active ? <WorkflowDetail workflow={active} onDecide={onDecide} onReplay={onReplay} onOpenArticle={onOpenArticle} busy={busy} /> : <div className="task-detail-empty"><Bot size={24} /><strong>选择一个运行查看完整过程</strong><span>输入、决策摘要、工具结果和审批记录都会留档。</span></div>}</div></>;
 }
 
 function WorkflowDetail({ workflow, onDecide, onReplay, onOpenArticle, busy }) {
   const requiresApproval = workflow.status === 'awaiting_approval';
   const activeStep = workflow.steps.find(step => step.status === 'running');
   const articleLink = workflow.result?.articleId && onOpenArticle ? <button className="button secondary-button" onClick={() => onOpenArticle(workflow.result.articleId)}><FileText size={14} />查看文章</button> : null;
-  return <div className="workflow-detail"><div className="workflow-heading"><div><div className="eyebrow">执行记录 / {workflow.id.slice(0, 8)}{workflow.replayOf && <span className="replay-link-label"> · 来源 {workflow.replayOf.slice(0, 8)}</span>}</div><h2>{workflow.prompt}</h2></div><StatePill status={workflow.status} /></div><div className="workflow-context"><span>工作流类型</span><strong>{workflow.kind === 'topic_to_draft' ? '选题转文章' : '内容任务'}</strong><i /><span>已用步骤</span><strong>{workflow.steps.length} 步</strong><i /><span>触发时间</span><strong>{formatDate(workflow.createdAt)}</strong></div>{activeStep && <div className="live-run-banner"><LoaderCircle size={15} className="spin" /><span><strong>Agent 正在执行：{activeStep.name}</strong><small>{activeStep.detail}</small></span><i className="live-pulse" /></div>}<div className="timeline"><div className="timeline-line" />{workflow.steps.map((step, index) => <div className={`timeline-step ${step.status}`} key={step.id}><div className="timeline-marker">{step.status === 'completed' ? <Check size={12} /> : step.status === 'running' ? <LoaderCircle size={11} className="spin" /> : <span>{index + 1}</span>}</div><div className="timeline-copy"><div><strong>{step.name}</strong><time>{formatClock(step.at)}</time></div><p>{step.detail}</p>{step.plan && <div className="plan-chips">{step.plan.map((item, planIndex) => <span key={item}><i>{String(planIndex + 1).padStart(2, '0')}</i>{item}</span>)}</div>}{step.reasoningSummary && <div className="reasoning-summary"><Sparkles size={13} /><div><strong>决策依据摘要</strong><p>{step.reasoningSummary}</p></div></div>}{step.output?.checks && <div className="check-grid">{step.output.checks.map(check => <span className={check.status} key={check.name}><i />{check.name}<small>{check.detail}</small></span>)}</div>}{(step.input || step.output) && <details className="step-io"><summary>查看本步输入与输出</summary>{step.input && <pre>{JSON.stringify(step.input, null, 2)}</pre>}{step.output && <pre>{JSON.stringify(step.output, null, 2)}</pre>}</details>}</div></div>)}</div>{workflow.publication && <div className="publication-summary"><div className="wechat-badge">W</div><div><strong>微信公众号草稿</strong><span>{workflow.publication.draftId}</span></div><StatePill status={workflow.status} /></div>}{requiresApproval && <div className="approval-bar"><div><ShieldCheck size={17} /><span><strong>需要你的确认</strong><small>正式发布会面向公众号读者</small></span></div><div className="approval-actions"><button className="button secondary-button" onClick={() => onDecide(workflow.id, 'reject')} disabled={busy}><ThumbsDown size={14} />退回修改</button><button className="button primary-button" onClick={() => onDecide(workflow.id, 'approve')} disabled={busy}>{busy ? <LoaderCircle className="spin" size={14} /> : <ThumbsUp size={14} />}批准发布</button></div></div>}{workflow.status === 'draft_ready' && <div className="success-banner"><CheckCheck size={17} /><span>文章草稿已生成<small>文章已保存到文章库；公众号接口尚未完成配置。</small></span>{articleLink}</div>}{workflow.status === 'succeeded' && <div className="success-banner"><CheckCheck size={17} /><span>发布已完成<small>微信公众号状态查询已确认发布完成。</small></span></div>}{workflow.status !== 'draft_ready' && workflow.status !== 'succeeded' && articleLink && <div className="history-actions">{articleLink}</div>}<div className="history-actions"><button className="button secondary-button" onClick={() => onReplay(workflow.id)} disabled={busy}><Activity size={14} />复制参数并重新运行</button><span>新运行会保留与本次记录的关联，仍需单独审批发布。</span></div></div>;
+  return <div className="workflow-detail"><div className="workflow-heading"><div><div className="eyebrow">执行记录 / {workflow.id.slice(0, 8)}{workflow.replayOf && <span className="replay-link-label"> · 来源 {workflow.replayOf.slice(0, 8)}</span>}</div><h2>{workflow.prompt}</h2></div><StatePill status={workflow.status} /></div><div className="workflow-context"><span>工作流类型</span><strong>{workflow.kind === 'topic_to_draft' ? '选题转文章' : '内容任务'}</strong><i /><span>已用步骤</span><strong>{workflow.steps.length} 步</strong><i /><span>触发时间</span><strong>{formatDate(workflow.createdAt)}</strong></div>{activeStep && <div className="live-run-banner"><LoaderCircle size={15} className="spin" /><span><strong>Agent 正在执行：{activeStep.name}</strong><small>{activeStep.detail}</small></span><i className="live-pulse" /></div>}{workflow.status === 'failed' && <div className="wechat-error" role="alert"><CircleHelp size={18} /><span>{workflow.steps.findLast(step => step.status === 'failed')?.detail || '任务执行失败，请检查配置后重试。'}</span></div>}<details className="workflow-steps"><summary>执行过程 · {workflow.steps.length} 个步骤<span>展开查看详细记录</span></summary><div className="timeline"><div className="timeline-line" />{workflow.steps.map((step, index) => <div className={`timeline-step ${step.status}`} key={step.id}><div className="timeline-marker">{step.status === 'completed' ? <Check size={12} /> : step.status === 'running' ? <LoaderCircle size={11} className="spin" /> : <span>{index + 1}</span>}</div><div className="timeline-copy"><div><strong>{step.name}</strong><time>{formatClock(step.at)}</time></div><p>{step.detail}</p>{step.plan && <div className="plan-chips">{step.plan.map((item, planIndex) => <span key={item}><i>{String(planIndex + 1).padStart(2, '0')}</i>{item}</span>)}</div>}{step.reasoningSummary && <div className="reasoning-summary"><Sparkles size={13} /><div><strong>决策依据摘要</strong><p>{step.reasoningSummary}</p></div></div>}{step.output?.checks && <div className="check-grid">{step.output.checks.map(check => <span className={check.status} key={check.name}><i />{check.name}<small>{check.detail}</small></span>)}</div>}{(step.input || step.output) && <details className="step-io"><summary>查看本步输入与输出</summary>{step.input && <pre>{JSON.stringify(step.input, null, 2)}</pre>}{step.output && <pre>{JSON.stringify(step.output, null, 2)}</pre>}</details>}</div></div>)}</div></details>{workflow.publication && <div className="publication-summary"><div className="wechat-badge">W</div><div><strong>微信公众号草稿</strong><span>{workflow.publication.draftId}</span></div><StatePill status={workflow.status} /></div>}{requiresApproval && <div className="approval-bar"><div><ShieldCheck size={17} /><span><strong>需要你的确认</strong><small>正式发布会面向公众号读者</small></span></div><div className="approval-actions"><button className="button secondary-button" onClick={() => onDecide(workflow.id, 'reject')} disabled={busy}><ThumbsDown size={14} />退回修改</button><button className="button primary-button" onClick={() => onDecide(workflow.id, 'approve')} disabled={busy}>{busy ? <LoaderCircle className="spin" size={14} /> : <ThumbsUp size={14} />}批准发布</button></div></div>}{workflow.status === 'draft_ready' && <div className="success-banner"><CheckCheck size={17} /><span>文章草稿已生成<small>文章已保存到文章库；公众号接口尚未完成配置。</small></span>{articleLink}</div>}{workflow.status === 'succeeded' && <div className="success-banner"><CheckCheck size={17} /><span>发布已完成<small>微信公众号状态查询已确认发布完成。</small></span></div>}{workflow.status !== 'draft_ready' && workflow.status !== 'succeeded' && articleLink && <div className="history-actions">{articleLink}</div>}<div className="history-actions"><button className="button secondary-button" onClick={() => onReplay(workflow.id)} disabled={busy}><Activity size={14} />复制参数并重新运行</button><span>新运行会保留与本次记录的关联，仍需单独审批发布。</span></div></div>;
 }
 
 function PluginsPage({ plugins, onChange }) {
-  const types = { source: ['选题来源', 'source'], publisher: ['发布渠道', 'channels'], analyzer: ['内容分析', 'analyzers'] };
-  return <><SectionTitle eyebrow="扩展能力 / EXTENSIONS" title="插件中心" subtitle="通过稳定接口扩展选题、分析、内容转换和发布能力。" action={<button className="button secondary-button" onClick={() => alert('首版仅展示内置插件。插件安装将在隔离运行时完成后开放。')}><Plus size={15} />安装插件</button>} /><div className="plugin-notice"><div className="notice-icon"><ShieldCheck size={17} /></div><div><strong>插件以最小权限运行</strong><span>每个插件都声明可访问的内容、账号能力与工具动作。外部代码隔离运行即将开放。</span></div><button className="text-action">插件开发文档<ArrowUpRightFromSquare size={13} /></button></div>{Object.entries(types).map(([type, [title, anchor]]) => <section className="plugin-section" id={anchor} key={type}><div className="section-heading"><div><div className="eyebrow">{type.toUpperCase()} PLUGINS</div><h2>{title}</h2></div><span className="count-label">{plugins.filter(plugin => plugin.manifest.type === type).length} 个插件</span></div><div className="plugin-list">{plugins.filter(plugin => plugin.manifest.type === type).map(plugin => <PluginRow key={plugin.manifest.id} plugin={plugin} onChange={onChange} />)}</div></section>)}</>;
+  const types = { 'article-generator':['文章生成','article-generators'], 'article-enhancer':['文章增强','article-enhancers'], 'topic-generator': ['选题生成', 'topic-generators'], source: ['选题来源', 'source'], publisher: ['发布渠道', 'channels'], analyzer: ['内容分析', 'analyzers'] };
+  return <><SectionTitle eyebrow="扩展能力 / EXTENSIONS" title="插件中心" subtitle="通过稳定接口扩展选题、分析、内容转换和发布能力。"  /><div className="plugin-notice"><div className="notice-icon"><ShieldCheck size={17} /></div><div><strong>管理内置能力</strong><span>按需启用选题、内容分析与发布插件。以下权限为插件声明，当前仅支持内置插件。</span></div></div>{Object.entries(types).map(([type, [title, anchor]]) => <section className="plugin-section" id={anchor} key={type}><div className="section-heading"><div><div className="eyebrow">{type.toUpperCase()} PLUGINS</div><h2>{title}</h2></div><span className="count-label">{plugins.filter(plugin => plugin.manifest.type === type).length} 个插件</span></div><div className="plugin-list">{plugins.filter(plugin => plugin.manifest.type === type).map(plugin => <PluginRow key={plugin.manifest.id} plugin={plugin} onChange={onChange} />)}</div></section>)}</>;
 }
 
 function PluginRow({ plugin, onChange }) {
   const { manifest } = plugin;
-  const Icon = manifest.type === 'publisher' ? ArrowUpRight : manifest.type === 'source' ? TrendingUp : FileCheck2;
+  const Icon = manifest.type === 'publisher' ? ArrowUpRight : ['source','topic-generator'].includes(manifest.type) ? TrendingUp : FileCheck2;
   const configured = manifest.configured !== false;
   return <div className="plugin-row"><div className={`plugin-icon plugin-${manifest.type}`}><Icon size={19} /></div><div className="plugin-main"><div className="plugin-name"><strong>{manifest.name}</strong><span>v{manifest.version}</span><span className="verified-mark"><Check size={10} /></span></div><p>{manifest.description}</p><div className="plugin-permissions">{manifest.permissions.map(permission => <code key={permission}>{permission}</code>)}</div></div><div className="plugin-health"><span className={plugin.enabled && configured ? 'health-dot' : 'health-dot disabled'} />{!plugin.enabled ? '已停用' : configured ? '运行正常' : '未配置'}</div><Toggle checked={plugin.enabled} onChange={enabled => onChange(manifest.id, enabled)} label={`${plugin.enabled ? '停用' : '启用'}${manifest.name}`} /></div>;
-}
-
-function SettingsPageLegacy({ account, onSave }) {
-  const [name, setName] = useState(account?.name ?? '稿序实验室');
-  const [type, setType] = useState(account?.type ?? '服务号');
-  const [profile, setProfile] = useState(account?.profile ?? '');
-  useEffect(() => { setName(account?.name ?? '稿序实验室'); setType(account?.type ?? '服务号'); setProfile(account?.profile ?? ''); }, [account]);
-  return <><SectionTitle eyebrow="账号与偏好 / SETTINGS" title="公众号设置" subtitle="管理账号定位、接口接入状态和发布确认策略。" /><div className="settings-layout"><div className="settings-main"><section className="settings-section"><div className="settings-heading"><div><h2>公众号账号</h2><p>账号信息用于生成更符合定位的选题和文章。</p></div><span className={`account-state ${account?.publisherReady ? 'is-connected' : ''}`}><i />{account?.publisherReady ? '公众号已连接' : '开发者模式'}</span></div><div className="form-grid"><label className="form-field"><span>账号名称</span><input value={name} onChange={event => setName(event.target.value)} /></label><label className="form-field"><span>账号类型</span><select value={type} onChange={event => setType(event.target.value)}><option>服务号</option><option>订阅号</option></select></label><label className="form-field full-field"><span>账号定位</span><textarea value={profile} onChange={event => setProfile(event.target.value)} rows={3} placeholder="填写账号定位" /></label></div><div className="settings-save"><span>设置保存在本地 SQLite 数据库。</span><button className="button primary-button" onClick={() => onSave({ name, type, profile })}><Check size={15} />保存设置</button></div></section><section className="settings-section"><div className="settings-heading"><div><h2>模型服务</h2><p>模型通过服务端环境变量连接，密钥不会发送到浏览器。</p></div><div className={`credential-indicator ${account?.modelConfigured ? 'good' : ''}`}><span />{account?.modelConfigured ? '已连接' : '未配置'}</div></div><div className="credential-box"><div className="credential-key"><span>服务商</span><strong>{account?.modelConfigured ? 'RelayCore · deepseek-v4.1-flash-1017' : '尚未配置'}</strong></div><div className="credential-help">任务运行会保存模型名称、耗时、输入摘要、生成结果和可审阅的决策依据。</div></div></section><section className="settings-section"><div className="settings-heading"><div><h2>微信公众号接口</h2><p>公众号接口凭据只从服务端环境变量读取。</p></div><div className={`credential-indicator ${account?.credentialConfigured ? 'good' : ''}`}><span />{account?.credentialConfigured ? '已配置' : '未配置'}</div></div><div className="credential-box"><div className="credential-key"><span>WECHAT_APP_ID</span><strong>{account?.credentialConfigured ? '••••••••••••••••' : '尚未设置'}</strong></div><div className="credential-key"><span>WECHAT_APP_SECRET</span><strong>{account?.credentialConfigured ? '••••••••••••••••' : '尚未设置'}</strong></div><div className="credential-key"><span>WECHAT_THUMB_MEDIA_ID</span><strong>{account?.coverConfigured ? '••••••••••••••••' : '尚未设置'}</strong></div><div className="credential-help">正式创建草稿需要配置公众号凭据、上传封面素材，并将服务器 IP 加入公众号后台白名单。</div></div></section></div><aside className="settings-side"><div className="policy-header"><div className="policy-icon"><ShieldCheck size={18} /></div><div><strong>发布安全策略</strong><span>账号级策略</span></div></div><div className="policy-item"><div><strong>正式发布前审批</strong><span>发布动作需要人工确认</span></div><Toggle checked disabled label="正式发布审批" /></div><div className="policy-item"><div><strong>公众号草稿创建</strong><span>{account?.publisherReady ? 'Agent 按审批策略创建草稿' : '配置公众号凭据和封面素材后启用'}</span></div><Toggle checked={Boolean(account?.publisherReady)} disabled label="公众号草稿创建" /></div><div className="policy-item"><div><strong>记录操作审计</strong><span>保存 Agent 与插件调用记录</span></div><Toggle checked disabled label="记录操作审计" /></div><div className="policy-foot"><ShieldCheck size={14} />发布审批策略暂不可关闭</div></aside></div></>;
 }
 
 function SettingsPage({ account, onSave, desktopSupported, desktopConfig, onSaveDesktopConfig, onImportDesktopConfig, desktopConfigBusy }) {
@@ -599,12 +661,16 @@ function SettingsPage({ account, onSave, desktopSupported, desktopConfig, onSave
   const [profile, setProfile] = useState(account?.profile ?? '');
   useEffect(() => { setName(account?.name ?? '稿序实验室'); setType(account?.type ?? '服务号'); setProfile(account?.profile ?? ''); }, [account]);
   return <><SectionTitle eyebrow="账号与偏好 / SETTINGS" title="公众号设置" subtitle="配置模型、公众号接口与发布确认策略。" /><div className="settings-layout"><div className="settings-main">
-    <section className="settings-section"><div className="settings-heading"><div><h2>公众号账号</h2><p>账号信息用于生成更符合定位的选题和文章。</p></div><span className={`account-state ${account?.publisherReady ? 'is-connected' : ''}`}><i />{account?.publisherReady ? '发布接口就绪' : '开发者模式'}</span></div><div className="form-grid"><label className="form-field"><span>账号名称</span><input value={name} onChange={event => setName(event.target.value)} /></label><label className="form-field"><span>账号类型</span><select value={type} onChange={event => setType(event.target.value)}><option>服务号</option><option>订阅号</option></select></label><label className="form-field full-field"><span>账号定位</span><textarea value={profile} onChange={event => setProfile(event.target.value)} rows={3} placeholder="填写账号定位" /></label></div><div className="settings-save"><span>账号定位保存在本地数据库。</span><button className="button primary-button" onClick={() => onSave({ name, type, profile })}><Check size={15} />保存账号设置</button></div></section>
+    <section className="settings-section"><div className="settings-heading"><div><h2>公众号账号</h2><p>账号信息用于生成更符合定位的选题和文章。</p></div><span className={`account-state ${account?.publisherReady ? 'is-connected' : ''}`}><i />{account?.publisherReady ? '发布接口就绪' : '发布接口未配置'}</span></div><div className="form-grid"><label className="form-field"><span>账号名称</span><input value={name} onChange={event => setName(event.target.value)} /></label><label className="form-field"><span>账号类型</span><select value={type} onChange={event => setType(event.target.value)}><option>服务号</option><option>订阅号</option></select></label><label className="form-field full-field"><span>账号定位</span><textarea value={profile} onChange={event => setProfile(event.target.value)} rows={3} placeholder="填写账号定位" /></label></div><div className="settings-save"><span>账号定位保存在本地数据库。</span><button className="button primary-button" onClick={() => onSave({ name, type, profile })}><Check size={15} />保存账号设置</button></div></section>
     <DesktopConfigForm supported={desktopSupported} config={desktopConfig} busy={desktopConfigBusy} onSave={onSaveDesktopConfig} onImport={onImportDesktopConfig} />
   </div><aside className="settings-side"><div className="policy-header"><div className="policy-icon"><ShieldCheck size={18} /></div><div><strong>发布策略</strong><span>公众号账号级</span></div></div><div className="policy-item"><div><strong>正式发布前审批</strong><span>发布接口就绪后也需人工确认</span></div><Toggle checked disabled label="正式发布审批" /></div><div className="policy-item"><div><strong>草稿创建</strong><span>{account?.publisherReady ? '接口与封面素材已配置' : '配置凭据和封面素材后可用'}</span></div><Toggle checked={Boolean(account?.publisherReady)} disabled label="公众号草稿创建" /></div><div className="policy-item"><div><strong>操作审计</strong><span>保存 Agent 与同步记录</span></div><Toggle checked disabled label="操作审计" /></div><div className="policy-foot"><ShieldCheck size={14} />发布前审批策略不能关闭</div></aside></div></>;
 }
 
 function DesktopConfigForm({ supported, config, busy, onSave, onImport }) {
+  const [imageBaseUrl,setImageBaseUrl]=useState(config?.imageBaseUrl??'');
+  const [imageModel,setImageModel]=useState(config?.imageModel??'');
+  const [imageApiKey,setImageApiKey]=useState('');
+  const [clearImageApiKey,setClearImageApiKey]=useState(false);
   const [modelBaseUrl, setModelBaseUrl] = useState(config?.modelBaseUrl ?? '');
   const [modelName, setModelName] = useState(config?.modelName ?? '');
   const [modelApiKey, setModelApiKey] = useState('');
@@ -616,6 +682,7 @@ function DesktopConfigForm({ supported, config, busy, onSave, onImport }) {
   const [clearWechatThumbMediaId, setClearWechatThumbMediaId] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
+    setImageBaseUrl(config?.imageBaseUrl??'');setImageModel(config?.imageModel??'');setImageApiKey('');setClearImageApiKey(false);
     setModelBaseUrl(config?.modelBaseUrl ?? '');
     setModelName(config?.modelName ?? '');
     setWechatAppId(config?.wechatAppId ?? '');
@@ -625,7 +692,7 @@ function DesktopConfigForm({ supported, config, busy, onSave, onImport }) {
   const save = async () => {
     setError('');
     try {
-      await onSave({ modelBaseUrl, modelName, modelApiKey, wechatAppId, wechatAppSecret, wechatThumbMediaId, clearModelApiKey, clearWechatAppSecret, clearWechatThumbMediaId });
+      await onSave({ imageBaseUrl,imageModel,imageApiKey,clearImageApiKey,modelBaseUrl, modelName, modelApiKey, wechatAppId, wechatAppSecret, wechatThumbMediaId, clearModelApiKey, clearWechatAppSecret, clearWechatThumbMediaId });
       setModelApiKey(''); setWechatAppSecret(''); setWechatThumbMediaId('');
       setClearModelApiKey(false); setClearWechatAppSecret(false); setClearWechatThumbMediaId(false);
     } catch (saveError) { setError(saveError.message); }
@@ -633,6 +700,7 @@ function DesktopConfigForm({ supported, config, busy, onSave, onImport }) {
   return <section className="settings-section"><div className="settings-heading"><div><h2>模型与公众号凭据</h2><p>密钥只在 Electron 主进程加密保存；不会回显到页面或 SQLite。</p></div><div className={`credential-indicator ${config?.modelApiKeyConfigured ? 'good' : ''}`}><span />{config?.modelApiKeyConfigured ? '模型已配置' : '模型未配置'}</div></div>
     {!supported ? <div className="credential-box"><strong>请使用 Electron 桌面应用配置凭据</strong><div className="credential-help">浏览器模式不会收集或保存 API Key、AppSecret。模型与公众号配置仅在桌面应用中通过系统安全存储管理。</div></div> : <>
       <div className="desktop-import-row"><span>可从本机已有环境配置导入，只读取支持的模型与公众号字段。</span><button className="button secondary-button" onClick={onImport} disabled={busy}><FileText size={14} />导入 .env</button></div>
+      <details className="studio-media"><summary>AI 配图服务（可选）{config?.imageApiKeyConfigured?' · 已配置':''}</summary><div className="desktop-config-grid"><label className="form-field"><span>图片服务地址</span><input value={imageBaseUrl} onChange={e=>setImageBaseUrl(e.target.value)} placeholder="https://provider.example/v1"/></label><label className="form-field"><span>图片模型</span><input value={imageModel} onChange={e=>setImageModel(e.target.value)}/></label><label className="form-field"><span>图片 API Key · 留空保留已存密钥</span><input type="password" autoComplete="new-password" value={imageApiKey} onChange={e=>{setImageApiKey(e.target.value);setClearImageApiKey(false);}}/></label><label><input type="checkbox" checked={clearImageApiKey} onChange={e=>{setClearImageApiKey(e.target.checked);if(e.target.checked){setImageBaseUrl('');setImageModel('');setImageApiKey('');}}}/>清除图片服务配置</label></div><p>支持 images/generations 接口，需返回 b64_json；生成的插图会标注 AI 来源。</p></details>
       <div className="desktop-config-grid"><label className="form-field"><span>模型服务地址</span><input value={modelBaseUrl} onChange={event => setModelBaseUrl(event.target.value)} placeholder="https://provider.example/v1" /></label><label className="form-field"><span>模型名称</span><input value={modelName} onChange={event => setModelName(event.target.value)} placeholder="deepseek-v4.1-flash-1017" /></label><label className="form-field full-field"><span>模型 API Key {config?.modelApiKeyConfigured && <small>已加密保存；留空保持原值</small>}</span><input type="password" autoComplete="new-password" value={modelApiKey} onChange={event => { setModelApiKey(event.target.value); setClearModelApiKey(false); }} placeholder={config?.modelApiKeyConfigured ? '已保存，留空保持不变' : '输入模型 API Key'} /></label>{config?.modelApiKeyConfigured && <label className="desktop-clear-secret"><input type="checkbox" checked={clearModelApiKey} onChange={event => { const checked = event.target.checked; setClearModelApiKey(checked); if (checked) { setModelBaseUrl(''); setModelName(''); setModelApiKey(''); } }} />清除模型 API Key 和模型服务配置</label>}
         <label className="form-field"><span>微信公众号 AppID</span><input value={wechatAppId} onChange={event => setWechatAppId(event.target.value)} placeholder="wx..." /></label><label className="form-field"><span>微信公众号 AppSecret {config?.wechatAppSecretConfigured && <small>已加密保存；留空保持原值</small>}</span><input type="password" autoComplete="new-password" value={wechatAppSecret} onChange={event => { setWechatAppSecret(event.target.value); setClearWechatAppSecret(false); }} placeholder={config?.wechatAppSecretConfigured ? '已保存，留空保持不变' : '输入微信公众号 AppSecret'} /></label>{config?.wechatAppSecretConfigured && <label className="desktop-clear-secret"><input type="checkbox" checked={clearWechatAppSecret} onChange={event => { const checked = event.target.checked; setClearWechatAppSecret(checked); if (checked) { setWechatAppId(''); setWechatAppSecret(''); } }} />清除公众号 AppID 和 AppSecret</label>}
         <label className="form-field full-field"><span>草稿封面素材 ID {config?.wechatThumbMediaIdConfigured && <small>已配置；留空保持原值</small>}</span><input value={wechatThumbMediaId} onChange={event => { setWechatThumbMediaId(event.target.value); setClearWechatThumbMediaId(false); }} placeholder={config?.wechatThumbMediaIdConfigured ? '已配置，留空保持不变' : '输入已上传到公众号的永久图片素材 ID'} /></label>{config?.wechatThumbMediaIdConfigured && <label className="desktop-clear-secret"><input type="checkbox" checked={clearWechatThumbMediaId} onChange={event => setClearWechatThumbMediaId(event.target.checked)} />清除已保存的封面素材 ID</label>}
@@ -644,12 +712,34 @@ function DesktopConfigForm({ supported, config, busy, onSave, onImport }) {
 }
 
 function ArticleEditor({ article, onClose, onSave }) {
+  const editorRef = useRef(null);
   const [form, setForm] = useState(article);
   const [preview, setPreview] = useState(false);
   const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    const previousFocus = document.activeElement;
+    editorRef.current?.querySelector('input')?.focus();
+    return () => previousFocus?.focus();
+  }, []);
   const update = (key, value) => setForm(current => ({ ...current, [key]: value }));
-  const save = async () => { setSaving(true); await onSave(form); setSaving(false); };
-  return <div className="modal-scrim" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}><div className="editor-modal"><header className="editor-top"><div><span className="eyebrow">文章编辑</span><strong>{preview ? '公众号预览' : '编辑文章'}</strong></div><div className="editor-top-actions"><button className={`seg-icon ${preview ? '' : 'on'}`} onClick={() => setPreview(false)}><FileText size={14} />编辑</button><button className={`seg-icon ${preview ? 'on' : ''}`} onClick={() => setPreview(true)}><BookOpenText size={14} />预览</button><button className="icon-button" aria-label="关闭" onClick={onClose}><X size={17} /></button></div></header><div className="editor-body">{preview ? <div className="phone-frame"><div className="phone-status">微信 · 公众号文章</div><article className="wechat-preview"><h1>{form.title}</h1><div className="preview-byline">{form.author}</div><p className="preview-digest">{form.digest}</p><div className="wechat-markdown" dangerouslySetInnerHTML={renderMarkdown(form.content, form.title)} /></article></div> : <div className="editor-fields"><label className="form-field"><span>文章标题</span><input value={form.title} onChange={event => update('title', event.target.value)} maxLength={64} /></label><div className="editor-meta-grid"><label className="form-field"><span>作者</span><input value={form.author} onChange={event => update('author', event.target.value)} /></label><label className="form-field"><span>摘要</span><input value={form.digest} onChange={event => update('digest', event.target.value)} maxLength={120} /></label></div><label className="form-field"><span>正文 · Markdown</span><textarea className="article-editor-text" value={form.content} onChange={event => update('content', event.target.value)} /></label><div className="editor-count">约 {form.content.length.toLocaleString()} 字 <span>·</span> Markdown 格式</div></div>}</div><footer className="editor-footer"><span><i />已自动保存到本地草稿</span><div><button className="button secondary-button" onClick={onClose}>关闭</button><button className="button primary-button" onClick={save} disabled={saving}>{saving ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}保存修改</button></div></footer></div></div>;
+  const dirty = ['title', 'author', 'digest', 'content', 'styleId', 'revisions', 'media'].some(key => form[key] !== article[key]);
+  const [confirmClose, setConfirmClose] = useState(false);
+  const close = () => { if (saving) return; if (dirty) setConfirmClose(true); else onClose(); };
+  useEffect(() => {
+    const beforeUnload = event => { if (dirty) { event.preventDefault(); event.returnValue = ''; } };
+    window.addEventListener('beforeunload', beforeUnload);
+    return () => window.removeEventListener('beforeunload', beforeUnload);
+  }, [dirty]);
+  const save = async () => { setSaving(true); try { await onSave(form); } finally { setSaving(false); } };
+  return <div className="modal-scrim" onMouseDown={event => { if (event.target === event.currentTarget) close(); }}><div className="editor-modal" ref={editorRef} onKeyDown={event => {
+    if (event.key === 'Escape') { event.stopPropagation(); close(); }
+    if (event.key === 'Tab') {
+      const controls = [...editorRef.current.querySelectorAll('button:not(:disabled), input, textarea, select, a[href]')];
+      const first = controls[0], last = controls.at(-1);
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+    }
+  }} role="dialog" aria-modal="true" aria-label="编辑文章"><header className="editor-top"><div><span className="eyebrow">文章编辑</span><strong>{preview ? '公众号预览' : '编辑文章'}</strong></div><div className="editor-top-actions"><button className={`seg-icon ${preview ? '' : 'on'}`} onClick={() => setPreview(false)}><FileText size={14} />编辑</button><button className={`seg-icon ${preview ? 'on' : ''}`} onClick={() => setPreview(true)}><BookOpenText size={14} />预览</button><button className="icon-button" aria-label="关闭" onClick={close} disabled={saving}><X size={17} /></button></div></header><div className="editor-body">{preview ? <div className="phone-frame"><div className="phone-status">微信 · 公众号文章</div><article className="wechat-preview"><h1>{form.title}</h1><div className="preview-byline">{form.author}</div><p className="preview-digest">{form.digest}</p><ArticlePreview article={form}/></article></div> : <div className="editor-fields"><ArticleTools article={form} onChange={setForm} onBusy={setSaving}/><label className="form-field"><span>文章标题</span><input disabled={saving} value={form.title} onChange={event => update('title', event.target.value)} maxLength={64} /></label><div className="editor-meta-grid"><label className="form-field"><span>作者</span><input disabled={saving} value={form.author} onChange={event => update('author', event.target.value)} /></label><label className="form-field"><span>摘要</span><input disabled={saving} value={form.digest} onChange={event => update('digest', event.target.value)} maxLength={120} /></label></div><label className="form-field"><span>正文 · Markdown</span><textarea disabled={saving} className="article-editor-text" value={form.content} onChange={event => update('content', event.target.value)} /></label><div className="editor-count">约 {form.content.length.toLocaleString()} 字 <span>·</span> Markdown 格式</div></div>}</div><footer className="editor-footer">{confirmClose ? <div className="unsaved-confirm" role="alert"><span>修改尚未保存，确定放弃吗？</span><button className="button secondary-button" onClick={() => setConfirmClose(false)}>继续编辑</button><button className="button danger-button" onClick={onClose}>放弃修改</button></div> : <><span><i />{saving ? '正在保存…' : dirty ? '有未保存的修改' : '当前内容已保存'}</span><div><button className="button secondary-button" onClick={close} disabled={saving}>关闭</button><button className="button primary-button" onClick={save} disabled={saving || !dirty}>{saving ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}保存修改</button></div></>}</footer></div></div>;
 }
 
 function WorkflowDrawer({ workflow, onClose, onDecide, onReplay, onOpenArticle, busy }) {

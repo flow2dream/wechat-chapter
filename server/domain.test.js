@@ -188,3 +188,14 @@ test('topic generation returns explicit AI suggestions without claiming live new
     globalThis.fetch = originalFetch;
   }
 });
+
+test('evidence-aware topic generation passes references to model and preserves citation IDs',async()=>{
+ const originalFetch=globalThis.fetch;let input;
+ globalThis.fetch=async(_url,options)=>{input=JSON.parse(options.body);return new Response(JSON.stringify({choices:[{message:{content:JSON.stringify({topics:[{title:'有依据的选题',category:'科技',summary:'测试',angle:'实际案例',hotspotIds:['hot-1'],articleIds:['article-a'],reasoningSummary:'参考提供的阅读记录。',verificationNotes:'核实原始新闻'}]})}}]}));};
+ try {
+  const gateway=new ModelGateway({baseUrl:'https://model.example/v1',apiKey:'test',model:'test'});
+  const [topic]=await gateway.generateTopics({evidence:{hotspots:[{id:'hot-1'}],articles:[{id:'article-a'}]}});
+  assert.deepEqual(topic.hotspotIds,['hot-1']);assert.deepEqual(topic.articleIds,['article-a']);
+  assert.equal(JSON.parse(input.messages.at(-1).content).evidence.hotspots[0].id,'hot-1');
+ }finally{globalThis.fetch=originalFetch;}
+});

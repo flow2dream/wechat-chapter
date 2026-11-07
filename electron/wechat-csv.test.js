@@ -65,3 +65,10 @@ test('WeChat export XLSX reads the first worksheet and shares CSV validation', (
   assert.equal(payload.items[0].metrics[0].value, 18);
   assert.equal(validateWechatSyncPayload(payload).items.length, 1);
 });
+
+test('daily imports require a statistics date rather than the publication date',()=>{
+ const total=parseWechatCsv('文章标题,发布时间,阅读次数\n文章甲,2026-10-01,100');
+ assert.equal(total.items[0].metrics[0].period,null);
+ const daily=parseWechatCsv('文章标题,统计日期,阅读次数\n文章甲,2026-11-01,12');
+ assert.equal(daily.items[0].metrics[0].period,'day:2026-11-01');
+});

@@ -1,10 +1,11 @@
+import { isWechatArticleTitle } from '../server/wechat-content-filter.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import vm from 'node:vm';
 import { parse } from '@babel/parser';
-import { filterWechatItemsByDays, normalizeCollectionDays, uniqueWechatMetrics } from './wechat-collection.mjs';
+import { filterWechatItemsByDays, normalizeCollectionDays, uniqueWechatMetrics, wechatMetricPeriod } from './wechat-collection.mjs';
 import {
   extractWechatArticleTitle, extractWechatDateLabel, inferWechatMetricName,
   inferWechatPageType, isWechatAuthenticatedEvidence, parseWechatArticleDate,
@@ -340,7 +341,7 @@ for (const direct of [false, true]) test(`hidden collection reaches and saves ar
     },
     readWechatStatus: async () => ({ loggedIn: true, visible: false, status: 'page_loaded' }),
     isAllowedWechatUrl: () => true,
-    normalizeCollectionDays, filterWechatItemsByDays, uniqueWechatMetrics,
+    normalizeCollectionDays, filterWechatItemsByDays, uniqueWechatMetrics, wechatMetricPeriod, isWechatArticleTitle,
     inferWechatPageType, extractWechatArticleTitle, extractWechatDateLabel,
     parseWechatArticleDate, inferWechatMetricName,
     syncPageIdentity: mainFunction('syncPageIdentity', {}),

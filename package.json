@@ -14,7 +14,8 @@
     "build:desktop": "npm run build && electron-builder --mac dir",
     "dist:mac": "npm run build && electron-builder --mac dmg zip",
     "start": "node --env-file-if-exists=.env server/index.js",
-    "test": "node --test server/*.test.js electron/*.test.js"
+    "test": "node --test server/*.test.js electron/*.test.js",
+    "test:ui": "npm run build && electron scripts/check-ui.cjs"
   },
   "dependencies": {
     "@e965/xlsx": "^0.20.3",

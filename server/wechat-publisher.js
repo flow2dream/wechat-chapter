@@ -1,3 +1,5 @@
+import {renderArticle} from './article-renderer.js';
+import {readMedia} from './article-media.js';
 import { marked } from 'marked';
 import sanitizeHtml from 'sanitize-html';
 
@@ -83,12 +85,25 @@ export class WechatPublisher {
       this.#requireCredentials();
       if (!this.thumbMediaId) throw new Error('缺少草稿封面素材 ID；请设置 WECHAT_THUMB_MEDIA_ID');
       const { article } = input;
+      const imageMap = new Map();
+      for (const match of String(article.content).matchAll(/\/api\/media\/([a-f0-9-]{36})\/file/g)) {
+        if(imageMap.has(match[0]))continue;
+        const image=readMedia(match[1]);
+        const url=new URL('https://api.weixin.qq.com/cgi-bin/media/uploadimg');
+        url.searchParams.set('access_token',await this.#accessToken());
+        const body=new FormData();body.append('media',new Blob([image.buffer],{type:image.mime}),image.id+(image.mime==='image/png'?'.png':'.jpg'));
+        const response=await this.fetch(url,{method:'POST',body,signal:AbortSignal.timeout(30000)});
+        const result=await response.json();
+        if(!response.ok||result.errcode||!/^https?:\/\/(?:[a-z0-9-]+\.)*qpic\.cn\//i.test(result.url||''))throw new Error(result.errmsg||'正文图片上传失败，原文已保留');
+        imageMap.set(match[0],result.url.replace(/^http:/,'https:'));
+      }
+      const content=article.styleId||imageMap.size ? renderArticle(article,{resolveImage:url=>imageMap.get(url)||url}) : markdownToWechatHtml(article.content,article.title);
       const result = await this.#post('draft/add', {
         articles: [{
           title: article.title,
           author: article.author,
           digest: article.digest,
-          content: markdownToWechatHtml(article.content, article.title),
+          content,
           content_source_url: '',
           thumb_media_id: this.thumbMediaId,
           need_open_comment: 0,

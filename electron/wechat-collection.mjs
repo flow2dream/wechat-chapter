@@ -40,3 +40,8 @@ export function uniqueWechatMetrics(metrics = []) {
   }
   return [...byNameAndPeriod.values()];
 }
+
+// A publication date does not turn cumulative list counters into daily metrics.
+export function wechatMetricPeriod(pageType, publishedAt) {
+  return pageType === 'analytics' && publishedAt ? 'day:' + publishedAt.slice(0, 10) : null;
+}

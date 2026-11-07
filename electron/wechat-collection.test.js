@@ -34,3 +34,9 @@ test('visible metric snapshots keep one value per metric name and period', () =>
     ['阅读人数', 6, 'day:2026-10-31'],
   ]);
 });
+
+ test('publication dates do not hide cumulative list counters as daily metrics', async () => {
+  const { wechatMetricPeriod } = await import('./wechat-collection.mjs');
+  assert.equal(wechatMetricPeriod('published', '2026-04-25T00:00:00Z'), null);
+  assert.equal(wechatMetricPeriod('analytics', '2026-04-25T00:00:00Z'), 'day:2026-04-25');
+ });

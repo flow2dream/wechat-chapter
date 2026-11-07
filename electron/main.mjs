@@ -1,10 +1,11 @@
+import { isWechatArticleTitle } from '../server/wechat-content-filter.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { app, BrowserWindow, WebContentsView, dialog, ipcMain, safeStorage, session, shell, utilityProcess } from 'electron';
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { parseWechatSpreadsheet } from './wechat-csv.mjs';
-import { filterWechatItemsByDays, normalizeCollectionDays, uniqueWechatMetrics } from './wechat-collection.mjs';
+import { filterWechatItemsByDays, normalizeCollectionDays, uniqueWechatMetrics, wechatMetricPeriod } from './wechat-collection.mjs';
 import { validateDesktopConfig } from './desktop-config.mjs';
 import {
   extractWechatArticleTitle,
@@ -80,7 +81,7 @@ const WECHAT_LIST_ADVANCE_SCRIPT = `(() => {
   const dateLike = text => /(?:20[0-9]{2}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?|[0-9]{1,2}月[0-9]{1,2}日)/.test(text);
   const statusLike = text => /已发表|已群发|已发送|已发布|草稿|发布成功/.test(text);
   const titleLike = text => text.length >= 2 && text.length <= 200
-    && !/^(全部|文章|图文|置顶|搜索|编辑|预览|数据统计|内容管理|文章管理|账号设置|公众号内容|公众号后台|关于腾讯|规则中心|腾讯客服)$/.test(text)
+    && !/^(全部|文章|图文|置顶|搜索|编辑|预览|数据统计|内容管理|文章管理|互动管理|素材库|已删除|账号设置|公众号内容|公众号后台|关于腾讯|规则中心|腾讯客服)$/.test(text)
     && !/^(收起|展开|关闭|删除|编辑|复制|预览|更多|查看)$/i.test(text)
     && !/版权|copyright|all rights reserved|服务协议|侵权投诉|上传日志|首页/i.test(text);
   const articleNodes = [...document.querySelectorAll('article,li,[role="listitem"],[class*="list-item"],[class*="item-row"],[class*="content-item"],[class*="published-item"],[class*="draft-item"],div')]
@@ -325,6 +326,9 @@ function desktopConfigPath() {
 
 async function loadDesktopConfig() {
   desktopConfig = {
+    imageBaseUrl: process.env.IMAGE_BASE_URL ?? '',
+    imageModel: process.env.IMAGE_MODEL ?? '',
+    imageApiKey: process.env.IMAGE_API_KEY ?? '',
     modelBaseUrl: process.env.MODEL_BASE_URL ?? '',
     modelName: process.env.MODEL_NAME ?? '',
     modelApiKey: process.env.MODEL_API_KEY ?? '',
@@ -339,13 +343,16 @@ async function loadDesktopConfig() {
   let saved;
   try { saved = JSON.parse(safeStorage.decryptString(encrypted)); }
   catch { throw new Error('桌面配置无法解密，请重新保存接口配置'); }
-  for (const key of ['modelBaseUrl', 'modelName', 'modelApiKey', 'wechatAppId', 'wechatAppSecret', 'wechatThumbMediaId']) {
+  for (const key of ['imageBaseUrl', 'imageModel', 'imageApiKey', 'modelBaseUrl', 'modelName', 'modelApiKey', 'wechatAppId', 'wechatAppSecret', 'wechatThumbMediaId']) {
     if (typeof saved[key] === 'string') desktopConfig[key] = saved[key];
   }
   applyDesktopConfigToEnvironment();
 }
 
 function applyDesktopConfigToEnvironment() {
+  process.env.IMAGE_BASE_URL = desktopConfig.imageBaseUrl??'';
+  process.env.IMAGE_MODEL = desktopConfig.imageModel??'';
+  process.env.IMAGE_API_KEY = desktopConfig.imageApiKey??'';
   process.env.MODEL_BASE_URL = desktopConfig.modelBaseUrl;
   process.env.MODEL_NAME = desktopConfig.modelName;
   process.env.MODEL_API_KEY = desktopConfig.modelApiKey;
@@ -356,6 +363,9 @@ function applyDesktopConfigToEnvironment() {
 
 function publicDesktopConfig() {
   return {
+    imageBaseUrl: desktopConfig.imageBaseUrl,
+    imageModel: desktopConfig.imageModel,
+    imageApiKeyConfigured: Boolean(desktopConfig.imageApiKey),
     modelBaseUrl: desktopConfig.modelBaseUrl,
     modelName: desktopConfig.modelName,
     modelApiKeyConfigured: Boolean(desktopConfig.modelApiKey),
@@ -501,6 +511,7 @@ async function syncWechatCurrentPage({ pageType: requestedPageType = '', days = 
 
   const extractorScript = `(() => {
     const visible = element => {
+      if (element.closest?.('nav,header,footer,aside,[role="navigation"],[role="menu"],[role="menubar"],[role="contentinfo"],.weui-desktop-menu')) return false;
       const rect = element.getBoundingClientRect();
       const style = getComputedStyle(element);
       return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
@@ -540,14 +551,14 @@ async function syncWechatCurrentPage({ pageType: requestedPageType = '', days = 
       });
     const dateLike = line => /^(?:(?:20[0-9]{2})[-/.年])?[0-9]{1,2}[-/.月][0-9]{1,2}日?$/.test(line);
     const statusLike = line => /^(已发表|已群发|已发送|已发布|发布成功|群发成功|草稿|发布失败|审核中|待发布)$/.test(line);
-    const dateToken = line => String(line || '').match(/(?:20[0-9]{2}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?|[0-9]{1,2}月[0-9]{1,2}日)/)?.[0] || '';
+    const dateToken = line => String(line || '').match(/^(?:20[0-9]{2}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?|[0-9]{1,2}月[0-9]{1,2}日)(?:[ ]+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)?$/)?.[0] || '';
     const candidateTitle = lines => lines.map(line => line
       .replace(/^(?:(?:20[0-9]{2}[-/.年])?[0-9]{1,2}[-/.月][0-9]{1,2}日?)[ ]*/, '')
       .replace(/^(已发表|已群发|已发送|已发布|草稿)[ ]*/, '')
       .trim()).find(line => line.length >= 2 && line.length <= 200 && !dateLike(line) && !statusLike(line)
         && !/^[0-9][0-9,.]*[ ]*万?$/.test(line) && !/^发表了[ ]*[0-9]+[ ]*次文章$/.test(line)
         && !/^(?:[0-2]?[0-9]):[0-5][0-9](?::[0-5][0-9])?$/.test(line)
-        && !/^(全部|文章|图文|置顶|搜索|编辑|预览|数据统计|内容管理|文章管理|账号设置|公众号内容|公众号后台|关于腾讯|规则中心|腾讯客服|首页|公众号)$/.test(line)
+        && !/^(全部|文章|图文|置顶|搜索|编辑|预览|数据统计|内容管理|文章管理|互动管理|素材库|已删除|账号设置|公众号内容|公众号后台|关于腾讯|规则中心|腾讯客服|首页|公众号)$/.test(line)
         && !/^(收起|展开|关闭|删除|编辑|复制|预览|更多|查看)$/i.test(line)
         && !/(copyright|all rights reserved|版权所有|关于腾讯|服务协议|规则中心|腾讯客服|侵权投诉|反馈官号|上传日志)/i.test(line)
         ) || '';
@@ -598,15 +609,18 @@ async function syncWechatCurrentPage({ pageType: requestedPageType = '', days = 
           return url.protocol === 'https:' && url.hostname === 'mp.weixin.qq.com' && (url.pathname === '/s' || url.pathname.startsWith('/s/'));
         } catch { return false; }
       });
-      if (!title || (!dateLabel && !hasStatus && !rowId && !hasArticleLink)) return null;
       const metricHints = readMetricHints(element);
+      const draftIdentity = element.hasAttribute('data-media-id');
+      if (!title || (!hasArticleLink && !((dateLabel || hasStatus) && metricHints.length) && !draftIdentity)) return null;
       let depth = 0;
       for (let node = element; node && node !== document.body && depth < 100; node = node.parentElement) depth += 1;
-      return { depth, row: { title, dateLabel, cells: lines, links, rowId, metricHints } };
+      return { element, depth, row: { title, dateLabel, cells: lines, links, rowId, metricHints } };
     }).filter(Boolean);
     const genericByIdentity = new Map();
-    const candidateScore = candidate => candidate.depth * 10 + Math.min(candidate.row.metricHints.length, 5);
+    const candidateScore = candidate => Math.min(candidate.row.metricHints.length, 10) * 1000 + candidate.depth;
     for (const candidate of genericCandidates) {
+      // A list container may contain metrics belonging to several articles.
+      if (genericCandidates.some(child => child !== candidate && candidate.element.contains(child.element) && child.row.title !== candidate.row.title)) continue;
       const key = candidate.row.title + '|' + candidate.row.dateLabel;
       const current = genericByIdentity.get(key);
       if (!current || candidateScore(candidate) > candidateScore(current)) {
@@ -697,16 +711,18 @@ async function syncWechatCurrentPage({ pageType: requestedPageType = '', days = 
         const titleIndex = table.headers.findIndex(header => /标题|文章|内容名称/.test(header));
         const dateIndex = table.headers.findIndex(header => /时间|日期/.test(header));
         const title = link?.text || row.title || extractWechatArticleTitle([row.cells[titleIndex], ...row.cells].filter(Boolean));
-        if (!title) continue;
+        if (!isWechatArticleTitle(title)) continue;
         const dateLabel = row.dateLabel || extractWechatDateLabel([dateIndex >= 0 ? row.cells[dateIndex] : '', ...row.cells]);
         const publishedAt = parseWechatArticleDate(dateIndex >= 0 ? row.cells[dateIndex] : '') ?? parseWechatArticleDate(dateLabel);
         const articleUrl = link ? safeWechatArticleUrl(link.href) : '';
+        // Arbitrary DOM ids and status text alone are not evidence of an article.
+        if (!articleUrl && titleIndex < 0 && !(row.metricHints?.length) && !dateLabel && !(pageTypeForView === 'drafts' && row.rowId)) continue;
         const identity = articleUrl || pageType + '\n' + title + '\n' + (publishedAt ?? dateLabel);
         const metrics = (row.metricHints ?? []).map(metric => ({
           name: inferWechatMetricName(metric.name) || metric.name,
           value: metric.value,
           unit: 'count',
-          period: publishedAt ? 'day:' + publishedAt.slice(0, 10) : null,
+          period: wechatMetricPeriod(pageTypeForView, publishedAt),
           measuredAt: extracted.capturedAt,
         }));
         for (let index = 0; index < Math.min(table.headers.length, row.cells.length); index += 1) {
@@ -715,7 +731,7 @@ async function syncWechatCurrentPage({ pageType: requestedPageType = '', days = 
           const normalized = String(row.cells[index] ?? '').replace(/,/g, '').trim();
           const match = normalized.match(/^([0-9]+(?:[.][0-9]+)?)(\s*万)?$/);
           if (!match) continue;
-          metrics.push({ name, value: Number(match[1]) * (match[2] ? 10000 : 1), unit: 'count', period: publishedAt ? 'day:' + publishedAt.slice(0, 10) : null, measuredAt: extracted.capturedAt });
+          metrics.push({ name, value: Number(match[1]) * (match[2] ? 10000 : 1), unit: 'count', period: wechatMetricPeriod(pageTypeForView, publishedAt), measuredAt: extracted.capturedAt });
         }
         const item = {
           externalId: identity.length <= 256 ? identity : createHash('sha256').update(identity).digest('hex'),

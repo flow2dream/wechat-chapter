@@ -1,3 +1,4 @@
+import { isWechatArticleTitle } from '../server/wechat-content-filter.js';
 const dateLabelPattern = /^(?:(?:20\d{2})[-/.年])?\d{1,2}[-/.月]\d{1,2}日?$/;
 const dateValuePattern = /(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})日?/;
 const statusPattern = /^(?:已发表|已群发|已发送|已发布|发布成功|群发成功|草稿|发布失败|审核中|待发布)$/;
@@ -29,7 +30,7 @@ export function extractWechatArticleTitle(lines = []) {
       .replace(/^(?:(?:20\d{2}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?)\s*/, '')
       .replace(/^(?:已发表|已群发|已发送|已发布|草稿)\s*/, '')
       .trim();
-    if (title.length < 2 || title.length > 200) continue;
+    if (!isWechatArticleTitle(title) || title.length < 2 || title.length > 200) continue;
     if (isWechatDateLabel(title) || statusPattern.test(title) || genericLinePattern.test(title) || countLinePattern.test(title) || timeLinePattern.test(title)
       || /(copyright|all rights reserved|版权所有|服务协议|侵权投诉|反馈官号|上传日志)/i.test(title)) continue;
     if (/^发表了\s*\d+\s*次文章$/.test(title)) continue;

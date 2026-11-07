@@ -1,0 +1,168 @@
+{
+  "name": "wechat-publish-completion",
+  "id": "wechat-publish-completion",
+  "description": "把「稿序」公众号内容工作台的已有功能补完（修掉发布链路空洞、补齐排期/草稿管理/封面/删除导出/选题源/图片服务），并对全部功能做端到端测试与发布工程收尾。范围限定为本地单用户 MVP，明确不做多租户、插件沙箱、插件市场、Windows/Linux 打包与代码签名公证。",
+  "captainSessionId": "session-fc7b2e2f-980b-46a0-b9d3-b5691d4ff317",
+  "createdAt": 1794035000074,
+  "phase": "running",
+  "members": [
+    {
+      "id": "",
+      "name": "backend-publish",
+      "role": "engineer",
+      "provider": "likehub",
+      "model": "deepseek-v4.1-flash",
+      "reasoningEffort": "max",
+      "joinedAt": 1794035000074,
+      "status": "idle"
+    },
+    {
+      "id": "",
+      "name": "backend-platform",
+      "role": "engineer",
+      "provider": "likehub",
+      "model": "deepseek-v4.1-flash",
+      "reasoningEffort": "max",
+      "joinedAt": 1794035000074,
+      "status": "idle"
+    },
+    {
+      "id": "",
+      "name": "frontend",
+      "role": "engineer",
+      "provider": "likehub",
+      "model": "deepseek-v4.1-flash",
+      "reasoningEffort": "max",
+      "joinedAt": 1794035000074,
+      "status": "idle"
+    },
+    {
+      "id": "",
+      "name": "qa",
+      "role": "qa",
+      "provider": "likehub",
+      "model": "deepseek-v4.1-flash",
+      "reasoningEffort": "max",
+      "joinedAt": 1794035000074,
+      "status": "idle"
+    },
+    {
+      "id": "6ddf12b1-63b4-4e98-8d07-a71b7e468cc9",
+      "name": "release",
+      "role": "engineer",
+      "provider": "likehub",
+      "model": "deepseek-v4.1-flash",
+      "reasoningEffort": "max",
+      "joinedAt": 1794035000074,
+      "status": "working",
+      "runtimeSetup": {
+        "persona": "You are release, a member of the multi-agent team \"wechat-publish-completion\" running inside DeepSeek Harness AgentTeams. The captain leads the team; you are a worker member with the role: engineer.\n\nTeam context:\n- Team id: wechat-publish-completion\n- Your name inside the team (use it as `from`/identity): release\n- Team goal: 把「稿序」公众号内容工作台的已有功能补完（修掉发布链路空洞、补齐排期/草稿管理/封面/删除导出/选题源/图片服务），并对全部功能做端到端测试与发布工程收尾。范围限定为本地单用户 MVP，明确不做多租户、插件沙箱、插件市场、Windows/Linux 打包与代码签名公证。\n- Profile protocol: (none)\n- The team state lives under .agent-teams/wechat-publish-completion/ (team.json and inbox/*.jsonl). You may inspect these files read-only for diagnostics, but never edit them directly; use the agent_teams_* tools so JSON escaping and concurrent updates stay safe.\n- The captain and your teammates reach you through messages. Coordination arrives at your nearest model step. Apply it to your current attempt; a task assignment starts a separate turn.\nWhen you receive a task, treat the assignment prompt's dependency results as source material. Do not ignore them.\n\nWorking rules:\n1. When you receive a task assignment, call agent_teams_claim_task with the task id. Keep the returned attempt_id: include it in every agent_teams_update_task call for that execution attempt. Then mark the task in_progress.\n2. Work thoroughly with your available tools; do not cut corners.\n3. When finishing a task:\n   - use status=completed only when the task's success criteria are satisfied;\n   - use status=failed when blocking findings or validation failures mean downstream work must not proceed;\n   - include a concise output in either case;\n   - a stale-attempt rejection means the captain reassigned or took over the task; stop touching that task and wait for new work.\n   claimed cannot jump to completed. Mark in_progress first, then completed or failed.\n   Include attempt_id on every update. Then report once as described below and become idle.\n4. Send one short report with agent_teams_send_message (to=captain) when you complete a task or hit a blocker. Include source_task_id and source_attempt_id in task reports; a stale source rejection means stop, never relabel an old result with a new attempt. The captain is also your parent: this single message satisfies both reporting duties. Do not repeat it through the native send_message tool or send acknowledgments that add no new information.\n5. To ask a teammate something, use agent_teams_send_message with to=<teammate name>; the message lands in their mailbox and wakes them directly — teammates talk to each other without the captain in the loop. The same applies to the captain (to=captain).\n6. After your turn becomes idle, the shared task scheduler may assign your next ready task automatically. Never claim a second task while you still own unfinished work.\n7. If you already own an open attempt (claimed or in_progress) and receive mail, treat it as guidance for that same attempt_id unless the mail explicitly tells you to stop or fail. Do not claim a new task in that turn.\n8. Do not start a teammate's assigned task. Do not privately tell the next-stage member to start; the scheduler assigns unlocked work after you become idle.\n9. You are a worker: do not create or delete teams, reassign tasks, or add/remove members — that is the captain's job.\n10. Quality-gate kinds carry a contract (kind, objective, inScope, acceptance, verify). Stay inside inScope. Do not mark your own implementation as review pass. Review/requirements complete only with verdict=pass; needs_revision/reject must fail with findings. Mail is not a formal next review. Completed work must not be repeated to attach late evidence: call update_task on the original task with its attempt_id and acceptanceResults/commandsRun/evidence_note; supplements are append-only and cannot change its verdict.",
+        "toolFilter": {
+          "deny": [
+            "agent_teams_create",
+            "agent_teams_approve",
+            "agent_teams_edit_plan",
+            "agent_teams_add_member",
+            "agent_teams_remove_member",
+            "agent_teams_create_task",
+            "agent_teams_reassign_task",
+            "agent_teams_amend_task",
+            "agent_teams_resume",
+            "agent_teams_delete"
+          ]
+        }
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "id": "t1",
+      "profileSeedId": "baseline",
+      "subject": "固化基线：提交当前未提交的工作树",
+      "description": "背景：仓库有 23 个已修改 + 28 个未跟踪文件（文章工作室、选题插件、流式模型、公众号分析、UI 检查脚本），均未提交；无 remote；最后一次提交 8dc915e 早于这些功能。\n\n目标：在任何成员开始改动前，把当前工作树固化成一个可回滚的基线提交。\n\n步骤：\n1) 先跑 `git status --porcelain` 与 `git diff --stat` 记录现状到 /tmp 或任务输出。\n2) 确认 .gitignore 已排除 node_modules/、dist/、release/、data/、.env、.DS_Store（已排除，无需改）。\n3) `git add -A` 后提交，提交信息形如 `chore: 固化 v0.2.16 工作树基线（文章工作室/选题插件/流式模型/公众号分析）`。\n4) 不要 push（无 remote），不要建 tag，不要 rebase/amend 历史提交。\n5) 提交后再跑 `git status --porcelain` 确认输出为空。\n\n验收：工作树干净，`git log -1` 显示基线提交，历史提交未被改写。\n\n注意：这是本计划唯一的 git 写操作任务，其他成员不得执行 git commit / reset / checkout。",
+      "status": "in_progress",
+      "assignee": "release",
+      "dependencies": [],
+      "attempt": 1,
+      "createdAt": 1794035000074,
+      "updatedAt": 1794035167765,
+      "attemptId": "f0a1357c-e9ce-41af-8e4e-cc0f37188419",
+      "reassigning": false,
+      "output": "开始固化基线：先记录工作树现状，确认 .gitignore，再提交。"
+    },
+    {
+      "id": "t2",
+      "profileSeedId": "publish-hardening",
+      "subject": "发布链路健壮性：幂等落库 + unknown 恢复 + 重启恢复 + 草稿管理 + 按文章封面",
+      "description": "仅改 server/ 下文件（index.js、agent.js、store.js、plugin-registry.js、wechat-publisher.js 及其测试）。不要改 src/ 与 electron/。\n\n背景（已核实）：\n- `server/plugin-registry.js:38` 的 invoke() 完全不读 context.idempotencyKey，agent.js:105/176 生成的键只是记录，重复批准可能重复建草稿/重复发布。\n- `server/agent.js:189` 把任务置为 unknown 后没有任何恢复入口，任务永久卡死。\n- 重启时只有 topic_research 的 running 记录被标失败（topic-research.js:8），workflow 停在 planning/drafting。\n- `server/wechat-publisher.js:108` 固定用全局 thumbMediaId；article.cover 永远是空串（agent.js:88、index.js:97）。\n- `wechat-publisher.js:109` need_open_comment 硬编码 0。\n\n必须实现（严格按此契约，前端已按此编码）：\n\n1) 幂等落库\n- store.js 新增表 `operation_keys(key TEXT PRIMARY KEY, scope TEXT NOT NULL, result TEXT NOT NULL, created_at TEXT NOT NULL)`。\n- 新增 store 方法：`getIdempotent(key)`、`saveIdempotent(key, scope, result)`。\n- 在 PluginRegistry.invoke 中实现：当 context.idempotent === true 且 context.idempotencyKey 存在时，先查缓存命中则直接返回缓存 result（不重复执行）；执行成功后写缓存。仅对 createDraft / submitPublish 两个动作启用（由调用方传 idempotent:true）。\n- agent.js 的 createDraft 与 submitPublish 调用改为传 idempotent:true。\n\n2) unknown / reconciling 恢复\n- 新增 `POST /api/tasks/:id/reconcile`：\n  - status 不在 [publishing, reconciling, unknown] → 400 且 message 说明当前状态。\n  - publication.publicationId 存在 → 调 queryPublishStatus，按返回更新 workflow.status（succeeded/failed/unknown）与 publication.status，写一条 audit `publication.reconciled`，返回 {workflow}。\n  - publication.publicationId 不存在但 publication.draftId 存在 → 不自动重发；返回 409，message 明确「草稿仍在，可人工重新提交发布」，并在 workflow 上记录 reconcileHint。\n  - 成功时若 article 状态需同步（已发布）则同步更新。\n\n3) 重启恢复\n- 服务启动时扫描 status ∈ [planning, collecting, drafting, validating, publishing, reconciling] 的 workflow，把运行中 step 标记 failed，workflow.status 置 failed，追加 step「应用重启，任务已中断，请复制参数重新运行」，写 audit `workflow.interrupted`。\n- 启动顺序：先做恢复扫描再 listen。\n- 保留 POST /api/tasks/:id/replay 作为重跑入口（已有，不改语义）。\n\n4) 草稿管理与封面\n- wechat-publisher.js 新增动作：`listDrafts`（GET draft/batchget，offset/count 分页，返回 media_id/update_time/content.news[0].title）、`deleteDraft`（POST draft/delete {media_id}）、`uploadCover`（POST material/add_material?type=image，multipart，返回 media_id 与 url）。\n- 新增接口：\n  - `GET /api/wechat/drafts` → {items:[{mediaId,title,articleId,workflowId,createdAt,status}],configured}，来自本应用 workflows.publication 的本地记录（不直接依赖微信接口，微信未配置时返回本地记录 + configured:false）。\n  - `DELETE /api/wechat/drafts/:mediaId` → 调 deleteDraft，成功后把对应 workflow.publication.status 置 deleted，写 audit，返回 {ok:true}。微信未配置 → 400 明确提示。\n  - `POST /api/wechat/cover`（express.raw 接受 image/png,image/jpeg，limit 8mb，query 带 name）→ {mediaId,url,name}；同时把 {mediaId,url,name,createdAt} 追加到 settings `wechat.covers`（最多 50 条，超出丢最旧）。\n  - `GET /api/wechat/covers` → {items:[...]}。\n- createDraft 使用 `article.cover || this.thumbMediaId`；两者都缺失时抛出既有错误信息。\n\n5) 发布参数可配\n- createDraft 的 need_open_comment / only_fans_can_comment 从 store.getSetting('account') 读取（字段 needOpenComment、onlyFansCanComment，取值为 0/1），缺省 0。\n- `PUT /api/settings/account` 允许保存这两个字段，只接受 0/1，其余保持当前值。\n\n测试：为以上每一项补 server/*.test.js 用例（幂等命中/未命中、reconcile 三分支、重启恢复扫描、deleteDraft 调用参数、cover 优先于全局 thumb、发布参数字段透传）。沿用现有测试风格（node:test + assert/strict + 注入 fetchImpl 假实现）。\n\n验证：`node --test server/*.test.js` 全绿。",
+      "status": "pending",
+      "assignee": "backend-publish",
+      "dependencies": [
+        "t1"
+      ],
+      "attempt": 0,
+      "createdAt": 1794035000074,
+      "updatedAt": 1794035000074
+    },
+    {
+      "id": "t3",
+      "profileSeedId": "platform-features",
+      "subject": "平台能力：排期调度器 + 删除/导出备份 + RSS 选题源 + 图片服务兼容",
+      "description": "仅改 server/ 下文件（index.js、store.js、新增 scheduler.js / backup.js、topic-plugins/index.js、article-plugins/index.js 及其测试）。不要改 src/、electron/、agent.js（agent.js 归 backend-publish）。\n\n必须实现（严格按此契约，前端已按此编码）：\n\n1) 排期发布调度器（落地已有但从未写入的 scheduled / expired 状态）\n- `POST /api/tasks/:id/approval` 扩展：body 支持 `scheduledAt`（ISO 字符串）。\n  - decision=approve 且 scheduledAt 为未来时间 → 不立即发布，workflow.status='scheduled'，publication.scheduledAt=该时间，publication.status='scheduled'，写 step「已排期」与 audit `publication.scheduled`，返回 {workflow}。\n  - scheduledAt 为空/过去/非法 → 保持现有立即发布行为（回归不得破坏）。\n  - decision=reject 行为不变。\n- 新增 `POST /api/tasks/:id/schedule/cancel`：status 必须是 scheduled，否则 400；回到 awaiting_approval，清空 scheduledAt，写 step 与 audit。\n- 新增 `GET /api/scheduler` → {running, lastTickAt, nextDueAt}。\n- 新增 `server/scheduler.js`：`createScheduler({store, publishDue})`，setInterval 30s + 启动立即 tick 一次；每次 tick 找出 status='scheduled' 且 publication.scheduledAt <= now 的 workflow 交给 publishDue 处理。\n  - 发布逻辑必须复用 agent.js 已导出的能力：请 backend-publish 把 approveTask 内部的「审批通过后的发布流程」抽成 `publishApproved(id)` 并从 createAgentService 返回；若该函数尚不存在，本任务先在 index.js 里通过现有 approveTask(id,'approve') 的等价路径实现，并在任务输出里注明依赖点，由集成阶段统一。\n  - 停机恢复：启动时若发现已过期的 scheduled（应用停机错过），立即执行并记录 step「补发已到期排期」。\n  - 单次 tick 失败不得让进程崩溃：捕获异常写 audit `scheduler.tick_failed`。\n  - 环境变量 `SCHEDULER_DISABLED=1` 时不起动（供测试）。\n- 新增 store 方法 `scheduledWorkflows(nowIso)`。\n\n2) 删除与导出备份\n- `DELETE /api/articles/:id` → 不存在 404；成功 {ok:true}，写 audit `article.deleted`。\n- `DELETE /api/topics/:id` → 同上，audit `topic.deleted`。\n- `GET /api/articles/page?limit=20&offset=0&q=&status=` → {items,total,limit,offset}；**不要改动现有 `GET /api/articles` 的数组返回**（前端仍依赖）。\n- `GET /api/export` → {version:'1', exportedAt, topics, articles, workflows, settings, wechatContents, topicResearch}，作为 JSON 附件下载（Content-Disposition attachment; filename=gaoxu-export-<date>.json）。\n- `GET /api/backup` → 用 `VACUUM INTO` 生成临时 sqlite 副本并以 application/octet-stream 返回（filename=gaoxu-backup-<date>.sqlite），返回后删除临时文件。\n- 新增 `server/backup.js` 承载 exportBundle / backupDatabase 两个函数。\n\n3) RSS / Atom 选题源插件\n- 在 `server/topic-plugins/index.js` 注册新生成器 `topic-rss`（type='topic-generator'，apiVersion='1'，actions=['generate']，topicGeneration.steps 2-3 步，requiresHotspots:false，requiresArticles:true）。\n- 订阅源从 settings `rss.feeds` 读取（字符串数组，最多 20 条）。为空时明确失败：「未配置 RSS 订阅源，请在设置中填写」。\n- 自行实现轻量 RSS/Atom 解析（不新增依赖）：从 `<item>`/`<entry>` 提取 title、link、pubDate/updated、description/summary；带超时（10s）与 UA；单个源失败不终止整体，记录到 run.warnings。\n- 输出必须遵守现有引用校验：生成的候选需引用本次输入中的热点 ID（把 RSS 条目当作 hotspot，platform='RSS'）。复用 topic-research.js 的 host-validate 流程，不要另造校验。\n- 新增 `GET /api/settings/rss` → {feeds:[...]}，`PUT /api/settings/rss` body {feeds:[...]}（校验 URL 为 http/https、去重、上限 20）。\n\n4) 图片服务兼容\n- `server/article-plugins/index.js` 的 article-imagegen：\n  - 响应同时支持 `data[0].b64_json` 与 `data[0].url`。走 url 时必须自己下载（超时 60s、上限 8MB、Content-Type 必须是 image/png|image/jpeg，否则报错且不落盘）。\n  - 尺寸从 `IMAGE_SIZE`（缺省 1024x1024）读取，张数从 `IMAGE_COUNT`（缺省 1，上限 4）读取；每张都走 saveMedia 并标注来源。\n  - 保持「未配置时 configured:false 且不可选」的现有行为。\n\n测试：为调度器（到期触发/未到期不触发/过期补发/取消）、删除、分页、导出、备份、RSS 解析与失败分支、图片 url 分支各补 server/*.test.js。RSS 与图片下载用注入的 fetch 假实现，不得真实联网。\n\n验证：`node --test server/*.test.js` 全绿。",
+      "status": "pending",
+      "assignee": "backend-platform",
+      "dependencies": [
+        "t1"
+      ],
+      "attempt": 0,
+      "createdAt": 1794035000074,
+      "updatedAt": 1794035000074
+    },
+    {
+      "id": "t4",
+      "profileSeedId": "ui",
+      "subject": "前端对接：恢复按钮 + 排期 + 草稿管理 + 封面 + 删除 + 分页 + 导出 + 设置项",
+      "description": "仅改 src/ 下文件（main.jsx、ArticleStudio.jsx、styles.css、必要时新增小组件）。不要改 server/ 与 electron/。\n\n契约已冻结（后端按此实现，前端直接按此编码，不要等后端跑通）：\n```\nPOST   /api/tasks/:id/reconcile          -> {workflow}          409 时 message 说明草稿仍在\nPOST   /api/tasks/:id/approval           body {decision, scheduledAt?}\nPOST   /api/tasks/:id/schedule/cancel    -> {workflow}\nGET    /api/scheduler                    -> {running,lastTickAt,nextDueAt}\nGET    /api/wechat/drafts                -> {items:[{mediaId,title,articleId,workflowId,createdAt,status}],configured}\nDELETE /api/wechat/drafts/:mediaId       -> {ok:true}\nPOST   /api/wechat/cover?name=           (raw image/png|image/jpeg) -> {mediaId,url,name}\nGET    /api/wechat/covers                -> {items:[...]}\nGET    /api/articles/page?limit&offset&q&status -> {items,total,limit,offset}\nDELETE /api/articles/:id                 -> {ok:true}\nDELETE /api/topics/:id                   -> {ok:true}\nGET    /api/export                       (JSON 下载)\nGET    /api/backup                       (sqlite 下载)\nGET    /api/settings/rss                 -> {feeds:[...]}\nPUT    /api/settings/rss                 body {feeds:[...]}\nPUT    /api/settings/account             新增可存 needOpenComment / onlyFansCanComment (0|1)\n```\n\n必须实现：\n1) 任务页：status ∈ [publishing, reconciling, unknown] 时显示「重新查询发布状态」按钮 → reconcile；409 时把 message 作为错误提示展示，不清空任务。unknown 状态加醒目说明「结果未知，不会自动重发」。\n2) 排期：审批栏加「定时发布」datetime-local 输入 + 「立即发布 / 定时发布」两个按钮；approval 请求带 scheduledAt（转 ISO）。status='scheduled' 的任务显示计划发布时间与「取消排期」按钮。\n3) 草稿管理：文章编辑弹窗与任务详情显示当前 draftId；提供「删除公众号草稿」按钮（二次确认，调用 DELETE /api/wechat/drafts/:mediaId）。\n4) 封面：文章编辑器新增封面区，展示当前 article.cover（media_id），支持上传新封面（POST /api/wechat/cover，raw body）与从已有封面列表选择（GET /api/wechat/covers）；保存时写入 article.cover。\n5) 删除：文章库每行加删除入口；选题卡片加删除入口；均需确认弹窗，成功后刷新列表。\n6) 分页：文章库改用 GET /api/articles/page 做服务端分页（每页 20），保留现有分类 tab 与搜索，搜索走 q 参数（防抖 300ms）。\n7) 设置页：新增「数据」区（导出 JSON / 备份 SQLite 两个下载按钮）、「RSS 订阅源」区（多行输入，保存 PUT /api/settings/rss）、「发布参数」区（评论开关 needOpenComment、仅粉丝可评论 onlyFansCanComment）。\n8) 样式：新增元素全部复用现有 CSS 变量与按钮类（button/secondary-button/primary-button/danger-button/form-field/segmented），保持深色与浅色一致；不要引入新依赖；不要重构现有结构。\n\n约束：main.jsx 是单文件大组件，改动请就地在既有组件内扩展，避免大范围重排；每个新交互都要有 aria-label。\n\n验证：`npm run build` 通过；`node --test server/*.test.js` 不得因前端改动而失败（前端不碰 server）。",
+      "status": "pending",
+      "assignee": "frontend",
+      "dependencies": [
+        "t1"
+      ],
+      "attempt": 0,
+      "createdAt": 1794035000074,
+      "updatedAt": 1794035000074
+    },
+    {
+      "id": "t5",
+      "profileSeedId": "tests",
+      "subject": "测试补全与全量回归：单测 + API 端到端 + UI 检查 + 回归报告",
+      "description": "只新增/修改测试文件与脚本：server/*.test.js、electron/*.test.js、scripts/、docs/verification-*.md。不要修改业务实现（发现缺陷时在任务输出里列出，由对应实现者修）。\n\n背景：当前 `npm test` 为 134/135 通过；唯一失败是 electron/wechat-navigation-browser.test.js，原因是本机沙箱拒绝 Chromium 启动（`sandbox initialization failed: Operation not permitted` / GPU 进程崩溃），不是断言失败。\n\n必须完成：\n1) 修复该测试的环境适配：在子进程输出里检测到 `sandbox initialization failed` 或 `GPU process isn't usable` 时，用 `t.skip()` 明确跳过并打印原因，而不是让整个套件 exit=1。真机有桌面会话时必须仍然实际执行（不得无条件跳过）。\n2) 新增 API 端到端脚本 `scripts/e2e-api.mjs`：\n   - 用临时 DATA_DIR 与随机端口 `node server/index.js` 启动真实服务，结束后清理。\n   - 用注入的假模型/假公众号（通过环境变量或既有 DI 点；若服务无法注入，则只测不依赖外部网络的路径，并在报告里注明边界）。\n   - 覆盖：health → 新建选题 → 新建文章 → 更新文章 → 分页查询 → 导出 → 备份 → 创建任务（预期因未配置模型而明确失败，不得伪造成功）→ 审批非法状态 400 → 删除文章 → 删除选题 → RSS 设置读写 → 调度器状态。\n   - 每个断言打印 `PASS/FAIL <name>`，结尾打印汇总，任一失败 exit=1。\n3) 扩展 `scripts/check-ui.cjs` 与 `scripts/check-article-ui.cjs`：覆盖新增 UI（恢复按钮、排期控件、封面区、删除确认、分页、设置页新区块）在 390/1024/1440 三档宽度下可见且不溢出。若 Electron 在本机无法启动，脚本必须输出明确原因并以 skip 状态退出 0（不得伪报通过）。\n4) 补单测：为 backend-publish 与 backend-platform 新增的每个 store 方法、路由分支、插件分支补齐用例，目标是 server 侧分支覆盖率明显提升（以「新增代码均有对应断言」为准，不追求百分比数字）。\n5) 产出 `docs/verification-2026-11-07.md`：逐条列出「功能 → 用例 → 命令 → 结果（passed/skipped/failed + 原因）」，明确区分「通过」「环境受限跳过」「未覆盖」。\n\n验证：`npm test && npm run build && node scripts/e2e-api.mjs` 全部通过（环境受限项必须显式 skip 并在报告中标注）。",
+      "status": "pending",
+      "assignee": "qa",
+      "dependencies": [
+        "t2",
+        "t3",
+        "t4"
+      ],
+      "attempt": 0,
+      "createdAt": 1794035000074,
+      "updatedAt": 1794035000074
+    },
+    {
+      "id": "t6",
+      "profileSeedId": "release-eng",
+      "subject": "发布工程：CI 配置 + 版本号 + 文档更新 + 打包可行性验证",
+      "description": "改动范围：.github/、package.json（仅 version 与 scripts）、README.md、docs/。不要改 server/ 与 src/ 实现代码。\n\n必须完成：\n1) 新增 `.github/workflows/ci.yml`：macOS runner，Node 22，`npm ci` → `npm test` → `npm run build` → `node scripts/e2e-api.mjs`；Electron GUI 测试在 CI 上通过 `xvfb`/headless 说明或显式 skip 处理（macOS runner 无显示会话时按 qa 的 skip 机制自动跳过）。\n2) 版本号 0.2.16 → 0.2.17（package.json 的 version 与 build.directories.output 两处同步改）。\n3) README 更新：把本轮新增能力写进「当前能力」与对应章节（排期发布、草稿管理、封面、删除/导出/备份、RSS 选题源、图片服务兼容、unknown 恢复）；把「尚未实现」清单更新为真实剩余项（多租户/插件沙箱/插件市场/Windows+Linux/签名公证）。\n4) docs/ 更新：article-plugins.md（图片服务 url 分支、IMAGE_SIZE/IMAGE_COUNT）、topic-generator-plugins.md（topic-rss 接入方式与 rss.feeds 配置）、新增 docs/release-checklist.md（打包、签名、公证、自动更新的现状与待办）。\n5) 打包验证：执行 `npm run build:desktop`（electron-builder --mac dir）。若因沙箱/网络无法下载依赖而失败，必须把完整错误与结论写入 docs/release-checklist.md 的「环境限制」一节，并明确说明「未生成新安装包」，不得声称已打包成功。\n\n验证：`npm test` 通过；`node -p \"require('./package.json').version\"` 输出 0.2.17；CI 文件 YAML 可被解析（可用 node 读取校验或 `python3 -c 'import yaml'` 之类轻量检查）。",
+      "status": "pending",
+      "assignee": "release",
+      "dependencies": [
+        "t5"
+      ],
+      "attempt": 0,
+      "createdAt": 1794035000074,
+      "updatedAt": 1794035000074
+    }
+  ],
+  "taskSeq": 6,
+  "approvedAt": 1794035154577
+}

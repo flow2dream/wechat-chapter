@@ -36,3 +36,11 @@ test('desktop settings preserve the existing API key when the input is left blan
   const next = validateDesktopConfig({ modelBaseUrl: existing.modelBaseUrl, modelName: existing.modelName, modelApiKey: '' }, existing);
   assert.equal(next.modelApiKey, existing.modelApiKey);
 });
+
+test('image service is optional, preserves its encrypted secret and validates complete settings',()=>{
+ const image={imageBaseUrl:'https://images.example/v1',imageModel:'illustration',imageApiKey:'private'};
+ assert.equal(validateDesktopConfig({imageApiKey:''},image).imageApiKey,'private');
+ assert.throws(()=>validateDesktopConfig({imageBaseUrl:'https://images.example/v1'}),/图片服务/);
+ assert.throws(()=>validateDesktopConfig({...image,imageBaseUrl:'file:///tmp'}),/HTTP/);
+ const cleared=validateDesktopConfig({imageBaseUrl:'',imageModel:'',clearImageApiKey:true},image);assert.equal(cleared.imageApiKey,'');
+});

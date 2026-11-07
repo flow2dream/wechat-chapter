@@ -1,3 +1,5 @@
+import { createArticlePlugins } from './article-plugins/index.js';
+import { createTopicPlugins } from './topic-plugins/index.js';
 import { WechatPublisher } from './wechat-publisher.js';
 
 export class PluginRegistry {
@@ -7,6 +9,11 @@ export class PluginRegistry {
     if (!plugin?.manifest?.id || !plugin.manifest.apiVersion || typeof plugin.execute !== 'function') {
       throw new Error('Plugin requires manifest.id, manifest.apiVersion, and execute()');
     }
+    if (plugin.manifest.type === 'topic-generator') {
+      const config = plugin.manifest.topicGeneration;
+      if (plugin.manifest.apiVersion !== '1' || !plugin.manifest.actions?.includes('generate') || !config?.steps?.length || config.steps.length > 10 || typeof config.requiresHotspots !== 'boolean' || typeof config.requiresArticles !== 'boolean' || config.steps.some(step => typeof step.id !== 'string' || !step.id || step.id === 'host-validate' || typeof step.label !== 'string' || !step.label) || new Set(config.steps.map(step => step.id)).size !== config.steps.length) throw new Error('Invalid topic generator contract');
+    }
+    if (['article-generator','article-enhancer'].includes(plugin.manifest.type) && (plugin.manifest.apiVersion !== '1' || !plugin.manifest.actions?.includes(plugin.manifest.type === 'article-generator' ? 'generate' : 'transform'))) throw new Error('Invalid article plugin contract');
     if (this.#plugins.has(plugin.manifest.id)) throw new Error(`Plugin already registered: ${plugin.manifest.id}`);
     this.#plugins.set(plugin.manifest.id, { ...plugin, enabled: plugin.enabled !== false });
   }
@@ -35,7 +42,7 @@ export class PluginRegistry {
   }
 }
 
-export function createBuiltInPlugins({ publisher = new WechatPublisher() } = {}) {
+export function createBuiltInPlugins({ publisher = new WechatPublisher(), hotSource } = {}) {
   const registry = new PluginRegistry();
   registry.register({
     manifest: {
@@ -75,5 +82,7 @@ export function createBuiltInPlugins({ publisher = new WechatPublisher() } = {})
       ],
     }),
   });
+  for (const plugin of createTopicPlugins({hotSource})) registry.register(plugin);
+  for (const plugin of createArticlePlugins()) registry.register(plugin);
   return registry;
 }

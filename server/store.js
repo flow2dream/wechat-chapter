@@ -1,3 +1,5 @@
+import { aggregateWechatDays } from './wechat-daily.js';
+import { isWechatArticleTitle } from './wechat-content-filter.js';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -10,6 +12,7 @@ const db = new DatabaseSync(dbPath);
 db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
+  CREATE TABLE IF NOT EXISTS topic_research (id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS topics (id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS articles (id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS workflows (id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -143,10 +146,24 @@ export const store = {
       values.push(`%${query}%`, `%${query}%`);
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    return db.prepare(`SELECT id, data, first_seen_at, last_seen_at FROM wechat_contents ${where} ORDER BY last_seen_at DESC LIMIT ? OFFSET ?`)
-      .all(...values, safeLimit, safeOffset)
-      .map(row => ({ ...JSON.parse(row.data), id: row.id, firstSeenAt: row.first_seen_at, lastSeenAt: row.last_seen_at }));
+    return db.prepare(`SELECT id, data, first_seen_at, last_seen_at FROM wechat_contents ${where} ORDER BY last_seen_at DESC`)
+      .all(...values)
+      .map(row => ({ ...JSON.parse(row.data), id: row.id, firstSeenAt: row.first_seen_at, lastSeenAt: row.last_seen_at }))
+      .filter(item => isWechatArticleTitle(item.title)).slice(safeOffset, safeOffset + safeLimit);
   },
+  wechatDailyAnalytics() {
+    const records = db.prepare(`SELECT s.content_id, s.data, s.captured_at, c.data AS content_data
+      FROM wechat_content_snapshots s JOIN wechat_contents c ON c.id = s.content_id
+      ORDER BY s.captured_at, s.created_at`).all().map(row => ({
+        ...JSON.parse(row.data), title: JSON.parse(row.content_data).title,
+        pageType: JSON.parse(row.content_data).pageType, contentId: row.content_id, capturedAt: row.captured_at,
+      }));
+    return aggregateWechatDays(records);
+  },
+  topicResearchRuns() { return db.prepare('SELECT data FROM topic_research ORDER BY created_at DESC LIMIT 30').all().map(row=>JSON.parse(row.data)); },
+  saveTopicResearch(run) { db.prepare('INSERT OR REPLACE INTO topic_research (id,data,created_at) VALUES (?,?,?)').run(run.id,JSON.stringify(run),run.createdAt); return run; },
+  wechatResearchTitles() { return db.prepare('SELECT data FROM wechat_contents').all().map(row=>JSON.parse(row.data).title).filter(Boolean); },
+  wechatResearchSnapshots() { return db.prepare('SELECT s.content_id,s.data,s.captured_at,c.data AS content_data FROM wechat_content_snapshots s JOIN wechat_contents c ON c.id=s.content_id ORDER BY s.captured_at,s.created_at').all().map(row=>({...JSON.parse(row.data),...Object.fromEntries(Object.entries(JSON.parse(row.content_data)).filter(([key])=>['title','publishedAt','pageType'].includes(key))),contentId:row.content_id,capturedAt:row.captured_at})); },
   wechatSyncRuns({ limit = 50 } = {}) {
     const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
     return db.prepare('SELECT data FROM wechat_sync_runs ORDER BY created_at DESC LIMIT ?')
@@ -196,6 +213,7 @@ export const store = {
       const itemsByIdentity = new Map();
       const aliasesByIdentity = new Map();
       for (const item of normalizedPayload.items) {
+        if (!isWechatArticleTitle(item.title)) { run.skippedCount += 1; continue; }
         const aliases = aliasesByIdentity.get(item.identityKey) || new Set();
         for (const key of wechatContentIdentityKeys(normalizedPayload.accountId, item, normalizedPayload.pageType)) aliases.add(key);
         aliasesByIdentity.set(item.identityKey, aliases);

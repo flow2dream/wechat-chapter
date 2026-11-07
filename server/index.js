@@ -1,3 +1,8 @@
+import {articleStyles,styleSample} from './article-styles.js';
+import {renderArticle} from './article-renderer.js';
+import {saveMedia,listMedia,readMedia} from './article-media.js';
+import {transformArticle,validateArticleOptions} from './article-pipeline.js';
+import { createTopicResearch } from './topic-research.js';
 import express from 'express';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -16,11 +21,27 @@ for (const plugin of plugins.list()) {
   plugins.setEnabled(plugin.manifest.id, store.getSetting(`plugin:${plugin.manifest.id}`, plugin.enabled));
 }
 const modelGateway = new ModelGateway();
+const topicResearch = createTopicResearch({store,modelGateway,registry:plugins});
 const agent = createAgentService({ registry: plugins, store, modelGateway });
 const here = dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT ?? 3001);
 const host = process.env.HOST ?? '127.0.0.1';
 app.use(express.json({ limit: '2mb' }));
+
+app.get('/api/article-options', (_req,res)=>res.json({styles:articleStyles,sample:styleSample,plugins:plugins.list().filter(p=>p.manifest.type.startsWith('article-'))}));
+app.post('/api/article-preview',(req,res)=>{try{res.json({html:renderArticle(req.body)});}catch(e){res.status(400).json({error:e.message});}});
+app.get('/api/media',(_req,res)=>res.json(listMedia()));
+app.post('/api/media',express.raw({type:['image/png','image/jpeg'],limit:'8mb'}),(req,res)=>{
+ try{res.status(201).json(saveMedia(req.body,{name:req.query.name,caption:req.query.caption,source:req.query.source}));}catch(e){res.status(400).json({error:e.message});}
+});
+app.get('/api/media/:id/file',(req,res)=>{try{const media=readMedia(req.params.id);res.set('Content-Type',media.mime).set('X-Content-Type-Options','nosniff').send(media.buffer);}catch{res.status(404).end();}});
+app.post('/api/article-tools/transform',async(req,res)=>{
+ try{
+  const options=validateArticleOptions({...req.body.options,enhancerIds:[req.body.pluginId]},plugins,false);
+  const result=await transformArticle({article:req.body.article,pluginId:req.body.pluginId,options,registry:plugins,model:modelGateway,step:async(_name,fn)=>fn()});
+  res.json(result);
+ }catch(e){res.status(400).json({error:e.message});}
+});
 
 app.get('/api/health', (_request, response) => response.json({ ok: true, service: 'publisher-api', time: new Date().toISOString() }));
 
@@ -45,23 +66,11 @@ app.get('/api/overview', (_request, response) => {
 });
 
 app.get('/api/topics', (_request, response) => response.json(store.topics()));
-app.post('/api/topics/discover', async (request, response) => {
-  try {
-    const prompt = String(request.body.prompt ?? '').trim().slice(0, 500);
-    const accountProfile = store.getSetting('account')?.profile ?? '';
-    const existingTitles = store.topics().map(topic => topic.title);
-    const recommendations = await modelGateway.generateTopics({ prompt, profile: accountProfile, existingTitles });
-    if (!recommendations.length) throw new Error('模型没有生成可用选题，请调整描述后重试');
-    const existing = new Set(existingTitles.map(title => title.toLocaleLowerCase()));
-    const saved = recommendations
-      .filter(topic => !existing.has(topic.title.toLocaleLowerCase()))
-      .map(topic => store.saveTopic({ id: randomUUID(), ...topic }));
-    if (!saved.length) throw new Error('这次建议与选题库现有内容重复，请换个方向再试');
-    store.addAudit({ id: randomUUID(), action: 'topics.discovered', actor: 'agent', targetId: saved[0].id, detail: `生成 ${saved.length} 条 AI 选题建议`, createdAt: new Date().toISOString() });
-    return response.status(201).json({ topics: saved, source: 'relaycore', verifiedLiveNews: false });
-  } catch (error) {
-    return response.status(502).json({ error: error.message || '选题生成失败' });
-  }
+app.get('/api/topics/generators', (_request,response)=>response.json(plugins.list().filter(item=>item.manifest.type==='topic-generator')));
+app.get('/api/topics/research', (_request,response)=>response.json(store.topicResearchRuns()));
+app.post('/api/topics/discover', (request,response)=>{
+  try { return response.status(202).json({run:topicResearch.start(request.body)}); }
+  catch(error){ return response.status(400).json({error:error.message}); }
 });
 app.post('/api/topics/:id/ignore', (request, response) => {
   const topic = store.getTopic(request.params.id);
@@ -103,6 +112,8 @@ app.get('/api/wechat/content', (request, response) => {
   const pageType = String(request.query.pageType ?? '').trim().slice(0, 80);
   return response.json({ items: store.wechatContents({ accountId, pageType, query, limit, offset }), limit, offset });
 });
+app.get('/api/wechat/daily', (_request, response) => response.json(store.wechatDailyAnalytics()));
+
 app.get('/api/wechat/sync-runs', (request, response) => {
   const limit = Math.min(200, Math.max(1, Number.parseInt(request.query.limit, 10) || 50));
   return response.json(store.wechatSyncRuns({ limit }));
@@ -134,7 +145,7 @@ app.post('/api/wechat/sync', (request, response) => {
 app.put('/api/articles/:id', (request, response) => {
   const current = store.getArticle(request.params.id);
   if (!current) return response.status(404).json({ error: '文章不存在' });
-  const allowed = ['title', 'author', 'digest', 'content', 'cover', 'status'];
+  const allowed = ['title', 'author', 'digest', 'content', 'cover', 'status', 'styleId', 'media', 'revisions'];
   const updated = { ...current, ...Object.fromEntries(allowed.filter(key => key in request.body).map(key => [key, request.body[key]])) };
   const article = store.saveArticle(updated);
   store.addAudit({ id: randomUUID(), action: 'article.updated', actor: 'workspace-owner', targetId: article.id, detail: article.title, createdAt: new Date().toISOString() });

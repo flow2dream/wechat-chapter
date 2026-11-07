@@ -27,6 +27,15 @@ export function validateDesktopConfig(input, current = {}) {
   if (input.wechatThumbMediaId === '' && current.wechatThumbMediaId && !input.clearWechatThumbMediaId) next.wechatThumbMediaId = current.wechatThumbMediaId;
   const modelHasAnyField = Boolean(next.modelBaseUrl || next.modelName || next.modelApiKey);
   if (modelHasAnyField && ![next.modelBaseUrl, next.modelName, next.modelApiKey].every(Boolean)) throw new Error('模型服务需要同时配置服务地址、模型名称和 API Key');
+  if (['imageBaseUrl','imageModel','imageApiKey','clearImageApiKey'].some(key=>key in input||key in current)) {
+    next.imageBaseUrl=boundedString(input.imageBaseUrl,'IMAGE_BASE_URL',500,current.imageBaseUrl??'').replace(/\/$/,'');
+    next.imageModel=boundedString(input.imageModel,'IMAGE_MODEL',160,current.imageModel??'');
+    next.imageApiKey=input.clearImageApiKey?'':boundedString(input.imageApiKey,'IMAGE_API_KEY',4096,current.imageApiKey??'');
+    if(input.imageApiKey===''&&current.imageApiKey&&!input.clearImageApiKey)next.imageApiKey=current.imageApiKey;
+    if(next.imageBaseUrl){let url;try{url=new URL(next.imageBaseUrl);}catch{throw new Error('图片服务地址无效');}if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw new Error('图片服务地址必须为 HTTP(S)');}
+    const fields=[next.imageBaseUrl,next.imageModel,next.imageApiKey];
+    if(fields.some(Boolean)&&!fields.every(Boolean))throw new Error('图片服务需要同时配置地址、模型名称和 API Key');
+  }
   if (Boolean(next.wechatAppId) !== Boolean(next.wechatAppSecret)) throw new Error('微信公众号需要同时配置 AppID 和 AppSecret');
   return next;
 }

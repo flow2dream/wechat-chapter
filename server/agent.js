@@ -1,3 +1,4 @@
+import {validateArticleOptions,generateWithPlugins} from './article-pipeline.js';
 import { randomUUID } from 'node:crypto';
 
 const visibleReason = topic => `依据「${topic.title}」的选题摘要和账号定位，采用「${topic.angle}」作为文章切入点，并围绕背景、实践和边界组织正文。`;
@@ -71,21 +72,23 @@ export function createAgentService({ registry, store, modelGateway }) {
 
       workflow.status = 'drafting';
       const accountProfile = workflow.inputSnapshot.accountProfile ?? '';
-      const modelStep = beginStep(workflow, '生成文章初稿', `正在调用 ${modelGateway.model} 生成标题、摘要和正文。`, {
-        model: modelGateway.model, topicId: selectedTopic.id, accountProfile,
-      });
-      const startedAt = Date.now();
-      const generated = await modelGateway.generateArticle(selectedTopic, accountProfile);
-      const article = store.saveArticle({
-        id: randomUUID(), title: generated.title, author: '稿序编辑部', digest: generated.digest,
-        content: generated.content, topicId: selectedTopic.id, status: '草稿', cover: '', sourceReferences: selectedTopic.sources ?? [],
-      });
-      workflow.result = { articleId: article.id, topicId: selectedTopic.id, model: generated.model, provider: generated.provider };
-      updateStep(workflow, modelStep.id, {
-        status: 'completed', detail: `已生成约 ${article.content.length} 字初稿，用时 ${((Date.now() - startedAt) / 1000).toFixed(1)} 秒。`,
-        articleId: article.id, reasoningSummary: generated.reasoningSummary || visibleReason(selectedTopic),
-        output: { title: article.title, digest: article.digest, provider: generated.provider, model: generated.model, durationMs: Date.now() - startedAt },
-      });
+      const articleId = randomUUID();
+      let article;
+      const step = async (name, action) => {
+        const record = beginStep(workflow, name, '正在执行文章插件。');
+        try {
+          const result = await action();
+          updateStep(workflow, record.id, {status:'completed', detail:'已完成', reasoningSummary:result?.reasoningSummary, output: result?.outline ? result : {title:result?.title, model:result?.model}, articleId:article?.id});
+          return result;
+        } catch(error) { updateStep(workflow,record.id,{status:'failed',detail:error.message}); throw error; }
+      };
+      await generateWithPlugins({topic:selectedTopic,profile:accountProfile,
+        options:{...workflow.inputSnapshot.articleOptions,prompt:workflow.prompt},registry,model:modelGateway,step,
+        onDraft:generated=>{
+          article=store.saveArticle({...generated,id:articleId,author:'稿序编辑部',topicId:selectedTopic.id,status:'草稿',cover:'',sourceReferences:selectedTopic.sources??[]});
+          workflow.result={articleId,topicId:selectedTopic.id,model:generated.model,provider:generated.provider,generator:generated.generator,enhancers:generated.enhancers};
+          store.saveWorkflow(workflow);
+        }});
 
       workflow.status = 'validating';
       const validationStep = beginStep(workflow, '执行内容质检', '正在检查标题、摘要和正文结构。', { articleId: article.id });
@@ -123,11 +126,12 @@ export function createAgentService({ registry, store, modelGateway }) {
     const topic = input.topicId ? store.getTopic(input.topicId) : null;
     if (!query && !topic) throw new Error('请描述任务，或先选择一个选题');
     if (input.topicId && !topic) throw new Error('选题不存在或已被删除');
+    const articleOptions = validateArticleOptions(input.articleOptions,registry);
     const now = new Date().toISOString();
     const workflow = store.saveWorkflow({
       id: randomUUID(), kind: topic ? 'topic_to_draft' : 'content_request', prompt: query || `围绕「${topic.title}」生成公众号文章`,
       topicId: topic?.id ?? null, status: 'created', steps: [], approvals: [], createdAt: now,
-      inputSnapshot: { prompt: query, topicId: topic?.id ?? null, accountProfile: input.accountProfile ?? store.getSetting('account')?.profile ?? '' },
+      inputSnapshot: { articleOptions, prompt: query, topicId: topic?.id ?? null, accountProfile: input.accountProfile ?? store.getSetting('account')?.profile ?? '' },
       replayOf: input.replayOf ?? null, result: null, publication: null,
     });
     persistStep(workflow, { name: '接收任务', status: 'completed', detail: workflow.replayOf ? '已从历史任务复制参数并创建新运行记录。' : '已创建持久化工作流。', input: workflow.inputSnapshot });
@@ -143,6 +147,7 @@ export function createAgentService({ registry, store, modelGateway }) {
       prompt: original.inputSnapshot?.prompt ?? original.prompt,
       topicId: original.inputSnapshot?.topicId ?? original.topicId,
       accountProfile: original.inputSnapshot?.accountProfile ?? '',
+      articleOptions: original.inputSnapshot?.articleOptions,
       replayOf: original.id,
     });
   }

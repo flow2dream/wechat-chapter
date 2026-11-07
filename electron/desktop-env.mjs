@@ -1,4 +1,7 @@
 const envKeys = {
+  IMAGE_BASE_URL: 'imageBaseUrl',
+  IMAGE_MODEL: 'imageModel',
+  IMAGE_API_KEY: 'imageApiKey',
   MODEL_BASE_URL: 'modelBaseUrl',
   MODEL_NAME: 'modelName',
   MODEL_API_KEY: 'modelApiKey',

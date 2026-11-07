@@ -1,0 +1,65 @@
+// Stream model output without exposing reasoning deltas or saving partial JSON.
+export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idleMs=120_000,totalMs=600_000}) {
+  const controller=new AbortController();
+  let idleTimer,timeoutReason='';
+  const abort=reason=>{timeoutReason=reason;controller.abort();};
+  const resetIdle=()=>{clearTimeout(idleTimer);idleTimer=setTimeout(()=>abort('模型服务长时间未返回数据，请稍后重试'),idleMs);};
+  const totalTimer=setTimeout(()=>abort('模型生成超过最长等待时间，请缩短文章要求后重试'),totalMs);
+  let reader;
+  try {
+    resetIdle();
+    const response=await fetchImpl(`${baseUrl}/chat/completions`,{
+      method:'POST',headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json',Accept:'text/event-stream'},
+      signal:controller.signal,body:JSON.stringify({...body,stream:true}),
+    });
+    if(!response.ok)throw new Error(response.status===504?'模型服务返回 HTTP 504：上游网关等待超时，流式连接尚未建立或已被网关拒绝':`模型服务返回 HTTP ${response.status}`);
+    // Some compatible services ignore stream:true and return ordinary JSON.
+    if(!response.headers?.get('content-type')?.includes('text/event-stream')){
+      const payload=await response.json();
+      const choice=payload.choices?.[0];
+      if(choice?.finish_reason&&choice.finish_reason!=='stop')throw new Error('模型输出未完整结束，请调整要求后重试');
+      if(typeof choice?.message?.content!=='string'||!choice.message.content.trim())throw new Error('模型服务响应缺少文章内容');
+      return choice.message.content;
+    }
+    if(!response.body)throw new Error('模型服务未返回可读取的数据流');
+    reader=response.body.getReader();
+    const decoder=new TextDecoder();
+    let buffer='',content='',finished=false,done=false;
+    function consume(event){
+      const data=event.split(/\r?\n/).filter(line=>line.startsWith('data:')).map(line=>line.slice(5).replace(/^ /,'')).join('\n');
+      if(!data)return;
+      if(data.trim()==='[DONE]'){done=true;return;}
+      let chunk;try{chunk=JSON.parse(data);}catch{throw new Error('模型流式数据格式无效，未保存不完整结果');}
+      if(chunk.error)throw new Error('模型流式服务返回错误，未保存不完整结果');
+      const choice=chunk.choices?.find(item=>item.index===0)||chunk.choices?.[0];
+      if(!choice)return; // usage-only chunks
+      if(choice.finish_reason){
+        if(choice.finish_reason!=='stop')throw new Error(`模型输出未完整结束（${choice.finish_reason}），未保存不完整结果`);
+        finished=true;
+      }
+      // Never include reasoning_content/tool deltas in article text.
+      if(typeof choice.delta?.content==='string')content+=choice.delta.content;
+      if(content.length>1_000_000)throw new Error('模型输出过长，已停止接收');
+    }
+    while(!done){
+      const result=await reader.read();
+      if(result.done){buffer+=decoder.decode();if(buffer.trim())consume(buffer);break;}
+      resetIdle();buffer+=decoder.decode(result.value,{stream:true});
+      if(buffer.length>2_000_000)throw new Error('模型流式事件过大，已停止接收');
+      let boundary;
+      while((boundary=/\r?\n\r?\n/.exec(buffer))){
+        const event=buffer.slice(0,boundary.index);buffer=buffer.slice(boundary.index+boundary[0].length);consume(event);if(done)break;
+      }
+    }
+    if(!finished)throw new Error('模型流式连接提前中断，未保存不完整结果，请重试此步骤');
+    if(!content.trim())throw new Error('模型服务响应缺少文章内容');
+    return content;
+  } catch(error){
+    if(timeoutReason)throw new Error(timeoutReason);
+    throw error;
+  } finally {
+    clearTimeout(idleTimer);clearTimeout(totalTimer);
+    if(reader){try{await reader.cancel();}catch{}reader.releaseLock();}
+    controller.abort();
+  }
+}

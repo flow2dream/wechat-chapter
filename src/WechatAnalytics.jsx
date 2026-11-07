@@ -1,0 +1,95 @@
+import { readingRange, readingRangeSummary } from './wechat-range.js';
+import React, { useEffect, useId, useMemo, useState } from 'react';
+import { Activity, ArrowUpRight, BookOpenText, ChevronRight, Clock3, Eye, Heart, Share2, TrendingUp, LoaderCircle } from 'lucide-react';
+import { metricDefinitions, metricSummary, metricValue } from './wechat-metrics.js';
+
+const number = value => value === null ? '—' : value.toLocaleString('zh-CN');
+const date = time => new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric' }).format(new Date(time));
+
+export default function WechatAnalytics({ items, refreshKey, onInspect }) {
+  const [mode, setMode] = useState('');
+  const [metric, setMetric] = useState('');
+  const [days, setDays] = useState(0);
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [daily, setDaily] = useState([]);
+  const [selectedDay, setSelectedDay] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+  const published = items.filter(item => item.pageType !== 'drafts');
+  useEffect(() => {
+    const controller = new AbortController();
+    setDaily([]); setError(''); setLoading(true);
+    fetch('/api/wechat/daily', { signal: controller.signal })
+      .then(async response => { if (!response.ok) throw new Error('趋势数据加载失败'); return response.json(); })
+      .then(data => { if (!controller.signal.aborted) setDaily(data); })
+      .catch(error => { if (!controller.signal.aborted) setError(error.message); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [refreshKey, retry]);
+  const activeMode = mode || (daily.some(day => Object.keys(day.daily).length) ? 'daily' : 'cumulative');
+  const activeMetric = metric || (daily.some(day => day[activeMode].reads) ? 'reads' : 'readers');
+  const range = useMemo(() => readingRange(daily, days, startDate, endDate), [daily, days, startDate, endDate]);
+  const points = useMemo(() => range.days.filter(day => day[activeMode][activeMetric])
+    .map(day => ({...day, time:Date.parse(day.day + 'T00:00:00+08:00'), ...day[activeMode][activeMetric]})), [range, activeMode, activeMetric]);
+  const rangeValue = readingRangeSummary(points, activeMode);
+  const selected = points.find(point => point.day === selectedDay) || points.at(-1);
+  const label = `${activeMode === 'daily' ? '当天' : '累计'}${activeMetric === 'reads' ? '阅读量' : '阅读人数'}`;
+  const cards = ['reads', 'likes', 'shares'].map((id, index) => { const fallback = ['readers', 'likers', 'sharers'][index]; return metricDefinitions.find(item => item.id === (metricSummary(published, id).coverage ? id : metricSummary(published, fallback).coverage ? fallback : id)); });
+  const icons = [Eye, Heart, Share2];
+  return <>
+    <section className="insight-metrics" aria-label="公众号内容统计">
+      <div className="insight-stat"><span><BookOpenText size={18} />已发表文章</span><strong>{items.filter(item => item.pageType === 'published').length}</strong></div>
+      {cards.map((definition, index) => { const summary = metricSummary(published, definition.id); const Icon = icons[index]; return <div className={`insight-stat stat-${definition.id}`} key={definition.id}><span><Icon size={18} />{definition.label}</span><strong>{number(summary.value)}</strong></div>; })}
+    </section>
+    <details className="metric-methodology"><summary>统计口径</summary><p>上方概览为全部已采集内容的最新累计值，不限本月；下方趋势可独立选择日期范围。人数为各篇文章人数相加，未跨文章去重；次数为最近累计值之和。缺失指标不计为零。</p><p>{cards.map(definition => `${definition.label}：覆盖 ${metricSummary(published, definition.id).coverage} 篇`).join(' · ')}</p></details>
+    <details className="analytics-disclosure"><summary><span><TrendingUp size={17} />数据分析<small>每日阅读与日期详情</small></span><ChevronRight size={16} /></summary><div className="insight-grid">
+      <section className="insight-panel trend-panel">
+        <header className="insight-heading"><div><h2>每日阅读趋势</h2><p>{activeMode === 'daily' ? '按统计日期汇总已采集数据' : '按日期汇总各篇文章当天最后一次累计读数'}</p></div><TrendingUp size={22} /></header>
+        <div className="trend-controls"><div className="period-tabs" aria-label="统计方式">{[['daily','当天阅读'],['cumulative','累计阅读']].map(([value,text]) => <button key={value} aria-pressed={activeMode===value} className={activeMode===value?'active':''} onClick={()=>setMode(value)}>{text}</button>)}</div><div className="period-tabs" aria-label="趋势时间范围">{[[7,'7 天'],[30,'30 天'],[90,'90 天'],[0,'全部历史'],['custom','自定义']].map(([value,text])=><button key={value} aria-pressed={days===value} className={days===value?'active':''} onClick={()=>{setDays(value);if(value==='custom'){setStartDate(startDate || daily[0]?.day || '');setEndDate(endDate || daily.at(-1)?.day || '');}}}>{text}</button>)}</div></div>
+        {days==='custom' && <div className="reading-date-range"><label>开始日期<input type="date" aria-label="阅读统计开始日期" value={startDate} max={endDate || undefined} onChange={event=>setStartDate(event.target.value)} /></label><span>至</span><label>结束日期<input type="date" aria-label="阅读统计结束日期" value={endDate} min={startDate || undefined} onChange={event=>setEndDate(event.target.value)} /></label></div>}
+        {range.error ? <p className="wechat-error" role="alert">{range.error}</p> : <div className="reading-range-summary"><span>{range.start && range.end ? `${range.start} — ${range.end}` : '全部历史'} · {points.length} 天有数据</span><strong>{activeMode==='cumulative' ? '区间末次累计' : activeMetric==='readers' ? '区间阅读人次合计（跨日未去重）' : '区间阅读量合计'}：{number(rangeValue)}</strong></div>}
+        <div className="chart-metric-tabs">{[['reads','阅读次数'],['readers','阅读人数']].map(([value,text])=><button key={value} className={activeMetric===value?'active':''} aria-pressed={activeMetric===value} onClick={()=>setMetric(value)}>{text}</button>)}</div>
+        {loading ? <div className="chart-empty" role="status"><LoaderCircle className="spin" size={24} /><strong>正在读取每日数据</strong></div> : error ? <div className="chart-empty" role="alert"><strong>{error}</strong><button className="button secondary-button" onClick={()=>setRetry(value=>value+1)}>重新加载</button></div> : <TrendChart points={points} label={label} selectedDay={selected?.day} onSelect={setSelectedDay} />}
+        <div className="chart-footnote"><Clock3 size={13} /><span>{activeMode === 'daily' ? '仅使用带统计日期的日数据；缺失日期不补零。' : '现有快照只能反映累计读数，不能还原当天新增。导入带统计日期的日数据后可查看当天阅读。'}人数为各篇相加，未跨文章去重。</span></div>
+      </section>
+      <section className="insight-panel daily-detail"><header className="insight-heading"><div><h2>{selected ? `${selected.day} 详情` : '日期详情'}</h2><p>点击图表或下方日期查看</p></div></header>
+        {selected ? <><div className="daily-detail-value"><span>{label}</span><strong>{number(selected.value)}</strong><small>覆盖 {selected.coverage} 篇已采集文章</small></div><p className="daily-detail-note">{activeMode==='daily' ? '同一文章、同一天的重复数据仅保留最新记录。' : '当天有采集的文章累计值之和；覆盖范围变化也会影响总数，不代表当日新增。'}</p></> : <div className="empty-small">暂无对应日期的数据</div>}
+        <div className="daily-date-list" aria-label="选择日期">{[...points].reverse().map(point=><button key={point.day} aria-pressed={selected?.day===point.day} onClick={()=>setSelectedDay(point.day)}><span>{point.day}</span><strong>{number(point.value)}</strong></button>)}</div>
+      </section>
+    </div></details>
+  </>;
+}
+
+function TrendChart({ points, label, selectedDay, onSelect }) {
+  const gradientId = useId().replace(/:/g, '');
+  const selected = points.findIndex(point => point.day === selectedDay);
+  const [chartWidth, setChartWidth] = useState(720);
+  useEffect(() => {
+    const smallScreen = window.matchMedia('(max-width: 560px)');
+    const resize = () => setChartWidth(smallScreen.matches ? 360 : 720);
+    resize(); smallScreen.addEventListener('change', resize);
+    return () => smallScreen.removeEventListener('change', resize);
+  }, []);
+  if (!points.length) return <div className="chart-empty"><TrendingUp size={30} /><strong>还没有可绘制的{label}数据</strong><span>请导入带统计日期的日数据，或切换累计阅读与时间范围。</span></div>;
+  const width = chartWidth, height = 240, left = 52, right = 20, top = 24, bottom = 36;
+  const max = Math.max(1, ...points.map(point => point.value)) * 1.15;
+  const start = points[0].time, end = points.at(-1).time;
+  const x = point => points.length === 1 ? (width + left - right) / 2 : left + (point.time - start) / (end - start) * (width - left - right);
+  const y = point => height - bottom - point.value / max * (height - top - bottom);
+  const path = points.map((point, index) => `${index ? 'L' : 'M'}${x(point)},${y(point)}`).join(' ');
+  const current = points[selected < 0 ? points.length - 1 : selected] || points.at(-1);
+  return <div className="trend-chart"><div className="chart-readout" aria-live="polite"><strong>{number(current.value)}<small>{label}</small></strong><span>{date(current.time)}</span></div>
+    <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${label}趋势，共 ${points.length} 天`}>
+      <defs><linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#3d8a68" stopOpacity=".2" /><stop offset="100%" stopColor="#3d8a68" stopOpacity="0" /></linearGradient></defs>
+      {[0, 1, 2, 3].map(index => { const value = max * index / 3; const yy = height - bottom - value / max * (height - top - bottom); return <g key={index}><line x1={left} x2={width - right} y1={yy} y2={yy} className="chart-gridline" /><text x={left - 10} y={yy + 4} textAnchor="end">{Math.round(value).toLocaleString('zh-CN')}</text></g>; })}
+      {points.length > 1 && <><path d={`${path} L${x(points.at(-1))},${height - bottom} L${x(points[0])},${height - bottom} Z`} fill={`url(#${gradientId})`} /><path d={path} className="chart-line" /></>}
+      <line x1={x(current)} x2={x(current)} y1={top} y2={height - bottom} className="chart-cursor" />
+      {points.map((point, index) => <circle key={point.time} cx={x(point)} cy={y(point)} r={point === current ? 5 : 3} className="chart-point"><title>{date(point.time)}：{number(point.value)}</title></circle>)}
+      {[points[0], ...(points.length > 1 ? [points.at(-1)] : [])].map((point, index) => <text key={point.time} x={x(point)} y={height - 10} textAnchor={points.length === 1 ? 'middle' : index ? 'end' : 'start'}>{date(point.time)}</text>)}
+      <rect x={left} y={top} width={width-left-right} height={height-top-bottom} fill="transparent" onClick={event => { const rect = event.currentTarget.ownerSVGElement.getBoundingClientRect(); const position = (event.clientX - rect.left) / rect.width * width; let closest = 0; points.forEach((point, index) => { if (Math.abs(x(point) - position) < Math.abs(x(points[closest]) - position)) closest = index; }); onSelect(points[closest].day); }} />
+    </svg>
+    <div className="chart-access"><label>选择日期<input type="range" aria-label="选择日期" min="0" max={points.length - 1} value={selected < 0 ? points.length - 1 : selected} onChange={event => onSelect(points[Number(event.target.value)].day)} /></label><span>{points.length === 1 ? '仅 1 天数据' : `${points.length} 天数据`}</span></div>
+  </div>;
+}

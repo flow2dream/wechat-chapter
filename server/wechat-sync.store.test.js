@@ -227,3 +227,45 @@ test('a WeChat observation without URL updates the canonical owner instead of an
     assert.equal(store.wechatContentSnapshots('earlier-legacy-duplicate').length, 1);
   `));
 });
+
+test('interface records are skipped on save and legacy noise is filtered before pagination', () => {
+  temporaryDatabase(dataDir => runInDatabase(dataDir, `
+    const noise = ['收起', '互动管理', '素材库', '已删除', 'Copyright © 2012-2026 Tencent. All Rights Reserved.'];
+    const run = sync({...base, items:[...base.items, ...noise.map(title=>({title,metrics:[]}))]});
+    assert.equal(run.insertedCount,1);
+    assert.equal(run.skippedCount,5);
+    const { DatabaseSync } = await import('node:sqlite');
+    const { resolve } = await import('node:path');
+    const legacy = new DatabaseSync(resolve(process.env.DATA_DIR,'publisher.sqlite'));
+    legacy.prepare('INSERT INTO wechat_contents (id,identity_key,account_id,page_type,source_url,data,first_seen_at,last_seen_at) VALUES (?,?,?,?,?,?,?,?)').run('noise','noise',accountId,'published','',JSON.stringify({title:'收起',pageType:'published',metrics:[]}),'2026-11-02','2026-11-02');
+    legacy.close();
+    assert.deepEqual(store.wechatContents({accountId,limit:1}).map(item=>item.title),['持久化文章']);
+    assert.equal(store.wechatContents({accountId,query:'收起'}).length,0);
+  `));
+});
+
+test('daily analytics reads persisted snapshots and merges repeated same-day collection', () => {
+  temporaryDatabase(dataDir => runInDatabase(dataDir, `
+    sync(base);
+    sync({...base,capturedAt:'2026-11-01T09:00:00.000Z',items:[{...base.items[0],metrics:[{name:'阅读人数',value:18}]}]});
+    const days=store.wechatDailyAnalytics();
+    assert.equal(days.length,1);
+    assert.equal(days[0].day,'2026-11-01');
+    assert.deepEqual(days[0].cumulative.readers,{value:18,coverage:1});
+    assert.deepEqual(days[0].daily,{});
+  `));
+});
+
+test('topic research records and input snapshot queries persist independently of topics',()=>{
+ temporaryDatabase(dataDir=>runInDatabase(dataDir,`
+  sync(base);
+  const records=store.wechatResearchSnapshots();
+  assert.equal(records.length,1);
+  assert.equal(records[0].title,'持久化文章');
+  assert.equal(records[0].metrics[0].value,10);
+  const run={id:'research-record',status:'running',createdAt:'2026-11-02T00:00:00Z',steps:[],hotspots:[]};
+  store.saveTopicResearch(run);store.saveTopicResearch({...run,status:'failed',error:'测试失败'});
+  assert.equal(store.topicResearchRuns().length,1);
+  assert.equal(store.topicResearchRuns()[0].error,'测试失败');
+ `));
+});
