@@ -1,10 +1,20 @@
 // Stream model output without exposing reasoning deltas or saving partial JSON.
-export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idleMs=120_000,totalMs=600_000}) {
+export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idleMs=120_000,totalMs=600_000,mustStartWith=null}) {
   const controller=new AbortController();
   let idleTimer,timeoutReason='';
   const abort=reason=>{timeoutReason=reason;controller.abort();};
   const resetIdle=()=>{clearTimeout(idleTimer);idleTimer=setTimeout(()=>abort('模型服务长时间未返回数据，请稍后重试'),idleMs);};
   const totalTimer=setTimeout(()=>abort('模型生成超过最长等待时间，请缩短文章要求后重试'),totalMs);
+  // 有些网关（含本项目实测的 relaycore）接受 response_format 却不真正约束结构。
+  // 这类漂移往往在第一个字符就能看出来，提前中止比等满超时再报错划算得多。
+  let startChecked=!Array.isArray(mustStartWith)||!mustStartWith.length;
+  const checkStart=text=>{
+    if(startChecked)return;
+    const lead=String(text??'').trimStart();
+    if(!lead)return;
+    startChecked=true;
+    if(!mustStartWith.includes(lead[0]))throw new Error('模型返回了非 JSON 文本，已中止本次生成并准备重试');
+  };
   let reader;
   try {
     resetIdle();
@@ -19,6 +29,7 @@ export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idle
       const choice=payload.choices?.[0];
       if(choice?.finish_reason&&choice.finish_reason!=='stop')throw new Error('模型输出未完整结束，请调整要求后重试');
       if(typeof choice?.message?.content!=='string'||!choice.message.content.trim())throw new Error('模型服务响应缺少文章内容');
+      checkStart(choice.message.content);
       return choice.message.content;
     }
     if(!response.body)throw new Error('模型服务未返回可读取的数据流');
@@ -38,7 +49,7 @@ export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idle
         finished=true;
       }
       // Never include reasoning_content/tool deltas in article text.
-      if(typeof choice.delta?.content==='string')content+=choice.delta.content;
+      if(typeof choice.delta?.content==='string'){content+=choice.delta.content;checkStart(content);}
       if(content.length>1_000_000)throw new Error('模型输出过长，已停止接收');
     }
     while(!done){

@@ -64,3 +64,70 @@ test('提取失败时报错并带出实际字段，便于区分模型漂移与�
   assert.throws(() => extractTopicArray(JSON.stringify({})), /缺少 topics 数组/);
   assert.throws(() => extractTopicArray('not json at all'), /没有返回有效选题 JSON/);
 });
+
+test('选题数组提取兼容模型自造的报告型结构（本次线上失败的原始形态）', () => {
+  const item = { title: 'T', category: 'C', summary: 'S', angle: 'A' };
+  const report = {
+    accountProfileInference: { positioning: 'AI 工具实操' },
+    recommendations: [item, { ...item, title: 'T2' }],
+    seriesStructure: { stages: ['入门', '进阶'] },
+    avoidListCheck: [],
+    cautions: ['不要硬蹭热点'],
+    priorityOrder: [{ id: 1, why: '先做能量密度高的' }],
+  };
+  const topics = extractTopicArray(JSON.stringify(report));
+  assert.equal(topics.length, 2);
+  assert.equal(topics[0].title, 'T');
+  // 键名完全自造时，按「元素像选题」兜底
+  assert.equal(extractTopicArray(JSON.stringify({ plan: { bag: [item] } })).length, 1);
+  // 只有对象、没有选题数组时仍然报错，并说明每个字段的结构
+  assert.throws(
+    () => extractTopicArray(JSON.stringify({ precautions: ['x'], priorityOrder: [{ id: 1 }] })),
+    /缺少 topics 数组.*precautions\[1\],priorityOrder\[1\]/,
+  );
+});
+
+const sse = content => `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content }, finish_reason: null }] })}\r\n\r\n`
+  + `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\r\n\r\ndata: [DONE]\r\n\r\n`;
+const sseResponse = text => new Response(sse(text), { headers: { 'Content-Type': 'text/event-stream' } });
+
+test('选题生成容忍字段缺失：只有 title 也能入库，category 走宿主兜底', async () => {
+  const gateway = new ModelGateway({
+    baseUrl: 'https://example.test', apiKey: 'test', model: 'fixture',
+    fetchImpl: async () => sseResponse(JSON.stringify({ topics: [{ title: '只有标题的选题', angle: '角度即摘要' }] })),
+  });
+  const topics = await gateway.generateTopics({ existingTitles: [] });
+  assert.equal(topics.length, 1);
+  assert.equal(topics[0].category, '创作灵感');
+  assert.equal(topics[0].summary, '角度即摘要');
+  assert.equal(topics[0].angle, '角度即摘要');
+});
+
+test('选题生成在模型开口就是解释性文字时立刻中止并重试，成功即返回', async () => {
+  const bodies = [];
+  const gateway = new ModelGateway({
+    baseUrl: 'https://example.test', apiKey: 'test', model: 'fixture',
+    fetchImpl: async (_url, init) => {
+      bodies.push(JSON.parse(init.body));
+      if (bodies.length === 1) return sseResponse('以下是 4 个选题建议：\n\n1. 第一个选题');
+      return sseResponse(JSON.stringify({ topics: [{ title: '重试成功的选题', category: 'AI', summary: 'S', angle: 'A' }] }));
+    },
+  });
+  const started = Date.now();
+  const topics = await gateway.generateTopics({});
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].stream, true);
+  assert.equal(topics[0].title, '重试成功的选题');
+  // 首字符就判断出来，不应该等满超时
+  assert.ok(Date.now() - started < 10_000);
+});
+
+test('流式首字符校验只接受 JSON 起点，且不误伤代码围栏', async () => {
+  const run = (text, mustStartWith) => streamCompletion({
+    baseUrl: 'https://example.test', apiKey: 'test', body: {}, mustStartWith,
+    fetchImpl: async () => sseResponse(text),
+  });
+  await assert.rejects(run('以下是选题：', ['{', '[', '`']), /非 JSON 文本/);
+  assert.equal(await run('```json\n{"topics":[]}\n```', ['{', '[', '`']), '```json\n{"topics":[]}\n```');
+  assert.equal(await run('  {"topics":[]}', ['{']), '  {"topics":[]}');
+});
