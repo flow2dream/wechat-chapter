@@ -41,8 +41,38 @@ function parseJsonObject(content, label) {
  */
 const topicArrayKeys = ['topics', 'recommendations', 'items', 'list', 'results', 'candidates', 'suggestions', 'topicList', 'topicCandidates', 'data', '选题', '选题建议', '候选选题'];
 
+/**
+ * 模型对字段名也会漂移：实测同一份提示词下 4/6 次把 title 写成「标题」。
+ * 这里只做键名映射，取不到就当作没有，不猜内容。
+ */
+const topicFieldAliases = {
+  title: ['title', '标题', '题目', 'topic', 'name'],
+  category: ['category', '分类', '类别', '频道'],
+  summary: ['summary', '摘要', '概述', '简介'],
+  angle: ['angle', '角度', '切入角度'],
+  reasoningSummary: ['reasoningSummary', '理由', '推荐理由', 'reason'],
+  tags: ['tags', '标签'],
+  score: ['score', '评分', '匹配度'],
+  hotspotIds: ['hotspotIds', '热点ID', '热点'],
+  articleIds: ['articleIds', '文章ID', '文章'],
+  verificationNotes: ['verificationNotes', '核实说明', '备注'],
+};
+
+function pickField(item, field) {
+  for (const key of topicFieldAliases[field]) {
+    const value = item?.[key];
+    if (value !== undefined && value !== null) return value;
+  }
+  return undefined;
+}
+
+function topicTitle(item) {
+  const value = pickField(item, 'title');
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 function isTopicLike(item) {
-  return Boolean(item) && typeof item === 'object' && !Array.isArray(item) && typeof item.title === 'string' && Boolean(item.title.trim());
+  return Boolean(item) && typeof item === 'object' && !Array.isArray(item) && Boolean(topicTitle(item));
 }
 
 function findTopicArray(value) {
@@ -105,19 +135,27 @@ export function extractTopicArray(content) {
 function normalizeTopicItem(topic, model) {
   if (!isTopicLike(topic)) return null;
   const text = value => (typeof value === 'string' ? value.trim() : '');
-  const summary = text(topic.summary) || text(topic.angle) || text(topic.reasoningSummary);
-  const angle = text(topic.angle) || text(topic.summary);
+  const rawSummary = text(pickField(topic, 'summary'));
+  const rawAngle = text(pickField(topic, 'angle'));
+  const rawReason = text(pickField(topic, 'reasoningSummary'));
+  const summary = rawSummary || rawAngle || rawReason;
+  const angle = rawAngle || rawSummary;
+  const tags = pickField(topic, 'tags');
+  const score = pickField(topic, 'score');
+  const hotspotIds = pickField(topic, 'hotspotIds');
+  const articleIds = pickField(topic, 'articleIds');
+  const verificationNotes = pickField(topic, 'verificationNotes');
   return {
-    title: text(topic.title).slice(0, 100),
-    category: text(topic.category).slice(0, 40) || '创作灵感',
+    title: topicTitle(topic).slice(0, 100),
+    category: text(pickField(topic, 'category')).slice(0, 40) || '创作灵感',
     summary: summary.slice(0, 500),
     angle: angle.slice(0, 300),
-    reasoningSummary: text(topic.reasoningSummary).slice(0, 300),
-    tags: Array.isArray(topic.tags) ? topic.tags.filter(tag => typeof tag === 'string').slice(0, 5).map(tag => tag.slice(0, 24)) : [],
-    score: Number.isFinite(Number(topic.score)) ? Math.max(0, Math.min(100, Number(topic.score))) : null,
-    hotspotIds: Array.isArray(topic.hotspotIds) ? topic.hotspotIds.filter(id => typeof id === 'string').slice(0, 5) : [],
-    articleIds: Array.isArray(topic.articleIds) ? topic.articleIds.filter(id => typeof id === 'string').slice(0, 5) : [],
-    verificationNotes: typeof topic.verificationNotes === 'string' ? topic.verificationNotes.slice(0, 500) : '',
+    reasoningSummary: rawReason.slice(0, 300),
+    tags: Array.isArray(tags) ? tags.filter(tag => typeof tag === 'string').slice(0, 5).map(tag => tag.slice(0, 24)) : [],
+    score: Number.isFinite(Number(score)) ? Math.max(0, Math.min(100, Number(score))) : null,
+    hotspotIds: Array.isArray(hotspotIds) ? hotspotIds.filter(id => typeof id === 'string').slice(0, 5) : [],
+    articleIds: Array.isArray(articleIds) ? articleIds.filter(id => typeof id === 'string').slice(0, 5) : [],
+    verificationNotes: typeof verificationNotes === 'string' ? verificationNotes.slice(0, 500) : '',
     status: 'AI推荐',
     sources: [{ label: 'AI 选题建议 · 待核实', url: '', age: '刚刚' }],
     reading: '待评估',

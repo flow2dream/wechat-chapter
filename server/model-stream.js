@@ -12,8 +12,10 @@ export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idle
     if(startChecked)return;
     const lead=String(text??'').trimStart();
     if(!lead)return;
-    startChecked=true;
-    if(!mustStartWith.includes(lead[0]))throw new Error('模型返回了非 JSON 文本，已中止本次生成并准备重试');
+    // 模型常常先写一句「以下是……」再给 JSON，所以不能只看首字符：
+    // 只要在合理篇幅内出现 JSON 起点就继续等，超出篇幅仍没有才判定为散文。
+    if(mustStartWith.some(marker=>lead.includes(marker))){startChecked=true;return;}
+    if(lead.length>1500)throw new Error('模型返回了非 JSON 文本，已中止本次生成并准备重试');
   };
   let reader;
   try {
@@ -37,20 +39,33 @@ export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idle
     const decoder=new TextDecoder();
     let buffer='',content='',finished=false,done=false;
     function consume(event){
-      const data=event.split(/\r?\n/).filter(line=>line.startsWith('data:')).map(line=>line.slice(5).replace(/^ /,'')).join('\n');
-      if(!data)return;
-      if(data.trim()==='[DONE]'){done=true;return;}
-      let chunk;try{chunk=JSON.parse(data);}catch{throw new Error('模型流式数据格式无效，未保存不完整结果');}
-      if(chunk.error)throw new Error('模型流式服务返回错误，未保存不完整结果');
-      const choice=chunk.choices?.find(item=>item.index===0)||chunk.choices?.[0];
-      if(!choice)return; // usage-only chunks
-      if(choice.finish_reason){
-        if(choice.finish_reason!=='stop')throw new Error(`模型输出未完整结束（${choice.finish_reason}），未保存不完整结果`);
-        finished=true;
+      const lines=event.split(/\r?\n/).filter(line=>line.startsWith('data:')).map(line=>line.slice(5).replace(/^ /,''));
+      if(!lines.length)return;
+      // 标准 SSE 一个事件只有一行 data；但实测该网关会把多个 chunk 塞进同一个事件
+      // （`data: A\ndata: B\n\n`），拼成一段再解析必然失败。先按整体解析，失败再逐行解析。
+      let chunks=[];
+      const joined=lines.join('\n');
+      if(joined.trim()==='[DONE]'){done=true;return;}
+      try{chunks=[JSON.parse(joined)];}
+      catch{
+        for(const line of lines){
+          if(!line.trim())continue;
+          if(line.trim()==='[DONE]'){done=true;continue;}
+          try{chunks.push(JSON.parse(line));}catch{throw new Error('模型流式数据格式无效，未保存不完整结果');}
+        }
       }
-      // Never include reasoning_content/tool deltas in article text.
-      if(typeof choice.delta?.content==='string'){content+=choice.delta.content;checkStart(content);}
-      if(content.length>1_000_000)throw new Error('模型输出过长，已停止接收');
+      for(const chunk of chunks){
+        if(chunk.error)throw new Error('模型流式服务返回错误，未保存不完整结果');
+        const choice=chunk.choices?.find(item=>item.index===0)||chunk.choices?.[0];
+        if(!choice)continue; // usage-only chunks
+        if(choice.finish_reason){
+          if(choice.finish_reason!=='stop')throw new Error(`模型输出未完整结束（${choice.finish_reason}），未保存不完整结果`);
+          finished=true;
+        }
+        // Never include reasoning_content/tool deltas in article text.
+        if(typeof choice.delta?.content==='string'){content+=choice.delta.content;checkStart(content);}
+        if(content.length>1_000_000)throw new Error('模型输出过长，已停止接收');
+      }
     }
     while(!done){
       const result=await reader.read();

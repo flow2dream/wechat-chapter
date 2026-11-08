@@ -122,12 +122,40 @@ test('选题生成在模型开口就是解释性文字时立刻中止并重试�
   assert.ok(Date.now() - started < 10_000);
 });
 
-test('流式首字符校验只接受 JSON 起点，且不误伤代码围栏', async () => {
+test('流式 JSON 起点校验容忍前置说明，只在整段散文时中止', async () => {
   const run = (text, mustStartWith) => streamCompletion({
     baseUrl: 'https://example.test', apiKey: 'test', body: {}, mustStartWith,
     fetchImpl: async () => sseResponse(text),
   });
-  await assert.rejects(run('以下是选题：', ['{', '[', '`']), /非 JSON 文本/);
+  // 先写一句说明再给 JSON 是常见输出，必须放行（否则会误杀正常结果）
+  assert.equal(
+    await run('以下是 4 个选题建议：\n{"topics":[]}', ['{', '[', '`']),
+    '以下是 4 个选题建议：\n{"topics":[]}',
+  );
   assert.equal(await run('```json\n{"topics":[]}\n```', ['{', '[', '`']), '```json\n{"topics":[]}\n```');
   assert.equal(await run('  {"topics":[]}', ['{']), '  {"topics":[]}');
+  // 完全没有 JSON 起点的长散文才中止
+  await assert.rejects(run('以下是选题说明：' + '这是一段解释文字。'.repeat(200), ['{', '[', '`']), /非 JSON 文本/);
+});
+
+test('同一 SSE 事件里塞多个 chunk（实测网关行为）也能完整解析', async () => {
+  const event = `data: ${JSON.stringify({choices: [{index: 0, delta: {}, finish_reason: null}]})}\ndata: ${JSON.stringify({choices: [{index: 0, delta: {content: '{"topics":'}, finish_reason: null}]})}\n\n`;
+  const rest = `data: ${JSON.stringify({choices: [{index: 0, delta: {content: '[{"title":"T"}]}'}, finish_reason: null}]})}\n\ndata: ${JSON.stringify({choices: [{index: 0, delta: {}, finish_reason: 'stop'}]})}\n\ndata: [DONE]\n\n`;
+  const text = await streamCompletion({
+    baseUrl: 'https://example.test', apiKey: 'test', body: {},
+    fetchImpl: async () => new Response(event + rest, {headers: {'Content-Type': 'text/event-stream'}}),
+  });
+  assert.equal(text, '{"topics":[{"title":"T"}]}');
+});
+
+test('选题字段支持中文键名（实测模型会把 title 写成「标题」）', async () => {
+  const gateway = new ModelGateway({
+    baseUrl: 'https://example.test', apiKey: 'test', model: 'fixture',
+    fetchImpl: async () => sseResponse(JSON.stringify({topics: [{标题: '中文键选题', 分类: 'AI', 摘要: '摘要文字', 角度: '切入角度'}]})),
+  });
+  const [topic] = await gateway.generateTopics({});
+  assert.equal(topic.title, '中文键选题');
+  assert.equal(topic.category, 'AI');
+  assert.equal(topic.summary, '摘要文字');
+  assert.equal(topic.angle, '切入角度');
 });
