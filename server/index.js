@@ -18,6 +18,7 @@ import { createAgentService, recoverInterruptedWorkflows } from './agent.js';
 import { ModelGateway } from './model-gateway.js';
 import { WechatPublisher } from './wechat-publisher.js';
 import { validateWechatSyncPayload } from './wechat-sync.js';
+import { normalizeArticleInput, normalizeArticlePatch, articleStatuses } from './article-patch.js';
 
 const app = express();
 const wechatPublisher = new WechatPublisher({ store });
@@ -84,8 +85,8 @@ app.get('/api/health', (_request, response) => response.json({ ok: true, service
 
 app.get('/api/overview', (_request, response) => {
   const topics = store.topics();
-  const articles = store.articles();
-  const workflows = store.workflows();
+  const articles = store.articleSummaries();
+  const workflows = store.workflowSummaries();
   response.json({
     stats: {
       topics: topics.filter(item => !['忽略', '已收藏'].includes(item.status)).length,
@@ -205,6 +206,11 @@ app.delete('/api/topics/:id', (request, response) => {
 });
 
 app.get('/api/articles', (_request, response) => response.json(store.articles()));
+// 列表摘要：文章库和工作台轮询只需要元数据，正文按 ID 单独读取。
+app.get('/api/articles/summary', (_request, response) => response.json({
+  items: store.articleSummaries(),
+  statuses: store.articleStatuses(),
+}));
 app.get('/api/articles/page', (request, response) => {
   const limit = Math.min(100, Math.max(1, Number.parseInt(request.query.limit, 10) || 20));
   const offset = Math.max(0, Number.parseInt(request.query.offset, 10) || 0);
@@ -213,14 +219,16 @@ app.get('/api/articles/page', (request, response) => {
   return response.json(store.articlePage({ limit, offset, query, status }));
 });
 app.post('/api/articles', (request, response) => {
-  const title = String(request.body.title ?? '').trim().slice(0, 64);
-  const article = store.saveArticle({
-    id: randomUUID(), title, author: String(request.body.author ?? '稿序编辑部').slice(0, 80),
-    digest: String(request.body.digest ?? '').slice(0, 120), content: String(request.body.content ?? ''),
-    status: '草稿', topicId: null, sourceReferences: [], cover: '',
-  });
-  store.addAudit({ id: randomUUID(), action: 'article.created', actor: 'workspace-owner', targetId: article.id, detail: article.title, createdAt: new Date().toISOString() });
-  return response.status(201).json(article);
+  try {
+    const fields = normalizeArticleInput({ author: '稿序编辑部', ...(request.body ?? {}) }, { status: '草稿' });
+    const article = store.saveArticle({
+      id: randomUUID(), ...fields, topicId: null, sourceReferences: [], cover: '',
+    });
+    store.addAudit({ id: randomUUID(), action: 'article.created', actor: 'workspace-owner', targetId: article.id, detail: article.title, createdAt: new Date().toISOString() });
+    return response.status(201).json(article);
+  } catch (error) {
+    return response.status(400).json({ error: error.message });
+  }
 });
 app.get('/api/articles/:id', (request, response) => {
   const article = store.getArticle(request.params.id);
@@ -331,9 +339,13 @@ app.post('/api/wechat/sync', (request, response) => {
 app.put('/api/articles/:id', (request, response) => {
   const current = store.getArticle(request.params.id);
   if (!current) return response.status(404).json({ error: '文章不存在' });
-  const allowed = ['title', 'author', 'digest', 'content', 'cover', 'status', 'styleId', 'media', 'revisions'];
-  const updated = { ...current, ...Object.fromEntries(allowed.filter(key => key in request.body).map(key => [key, request.body[key]])) };
-  const article = store.saveArticle(updated);
+  let patch;
+  try {
+    patch = normalizeArticlePatch(current, request.body ?? {});
+  } catch (error) {
+    return response.status(400).json({ error: error.message });
+  }
+  const article = store.saveArticle({ ...current, ...patch });
   store.addAudit({ id: randomUUID(), action: 'article.updated', actor: 'workspace-owner', targetId: article.id, detail: article.title, createdAt: new Date().toISOString() });
   return response.json(article);
 });
@@ -346,6 +358,12 @@ app.post('/api/tasks', async (request, response) => {
   }
 });
 app.get('/api/tasks', (_request, response) => response.json(store.workflows()));
+// 任务列表摘要：不含 steps / inputSnapshot / publication 明细，
+// 打开任务详情时按 ID 单独读取完整记录。
+app.get('/api/tasks/summary', (_request, response) => response.json({
+  items: store.workflowSummaries(),
+  awaitingApproval: store.workflowSummaries().filter(item => item.status === 'awaiting_approval').length,
+}));
 app.get('/api/tasks/:id', (request, response) => {
   const workflow = store.getWorkflow(request.params.id);
   return workflow ? response.json(workflow) : response.status(404).json({ error: '任务不存在' });

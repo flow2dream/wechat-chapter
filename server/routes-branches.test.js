@@ -225,6 +225,71 @@ test('POST /api/articles truncates untrusted fields and audits the creation', as
   });
 });
 
+test('GET /api/articles/summary returns list metadata without article bodies', async () => {
+  await withServer({ seedScript: seedArticles }, async ({ call }) => {
+    const summary = await call('/api/articles/summary');
+    assert.equal(summary.status, 200);
+    assert.ok(Array.isArray(summary.body.items));
+    assert.equal(summary.body.items.length, 1);
+    const item = summary.body.items[0];
+    assert.equal(item.id, 'a1');
+    assert.equal(item.contentLength, 3);
+    assert.equal('content' in item, false, '摘要不得带正文');
+    assert.ok(Array.isArray(summary.body.statuses));
+    assert.deepEqual(summary.body.statuses.map(entry => entry.status), ['草稿']);
+    assert.equal(summary.body.statuses[0].count, 1);
+  });
+});
+
+test('GET /api/articles/page returns summaries and keeps total/limit/offset contract', async () => {
+  await withServer({ seedScript: seedArticles }, async ({ call }) => {
+    const page = await call('/api/articles/page?limit=10&offset=0');
+    assert.equal(page.status, 200);
+    assert.equal(page.body.total, 1);
+    assert.equal(page.body.limit, 10);
+    assert.equal(page.body.offset, 0);
+    assert.equal('content' in page.body.items[0], false, '分页结果不得带正文');
+    assert.equal(page.body.items[0].contentLength, 3);
+  });
+});
+
+test('GET /api/tasks/summary returns workflow metadata without steps', async () => {
+  await withServer({ seedScript: seedArticles }, async ({ call }) => {
+    const summary = await call('/api/tasks/summary');
+    assert.equal(summary.status, 200);
+    assert.equal(summary.body.items.length, 3);
+    assert.equal(summary.body.awaitingApproval, 2);
+    const item = summary.body.items.find(entry => entry.id === 'w1');
+    assert.equal(item.prompt, '待审任务');
+    assert.equal(item.status, 'awaiting_approval');
+    assert.equal(item.articleId, 'a1');
+    assert.equal('steps' in item, false, '任务摘要不得带执行步骤');
+    assert.equal('inputSnapshot' in item, false, '任务摘要不得带输入快照');
+  });
+});
+
+test('PUT /api/articles/:id rejects unknown status and oversized content', async () => {
+  await withServer({ seedScript: seedArticles }, async ({ call }) => {
+    const badStatus = await call('/api/articles/a1', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: '审核中' }) });
+    assert.equal(badStatus.status, 400);
+    assert.match(badStatus.body.error, /文章状态无效/);
+
+    const longContent = await call('/api/articles/a1', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: 'x'.repeat(100_001) }) });
+    assert.equal(longContent.status, 400);
+    assert.match(longContent.body.error, /正文超过/);
+
+    // 非法写入不得落库：状态保持草稿，正文保持原样。
+    const article = await call('/api/articles/a1');
+    assert.equal(article.body.status, '草稿');
+    assert.equal(article.body.content, '正文一');
+
+    const ok = await call('/api/articles/a1', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: '待审核', title: '新标题' }) });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.status, '待审核');
+    assert.equal(ok.body.title, '新标题');
+  });
+});
+
 test('GET /api/wechat/content clamps limit/offset and filters by page type and query', async () => {
   await withServer({ seedScript: seedArticles }, async ({ call }) => {
     const clamped = await call('/api/wechat/content?limit=9999&offset=-5');

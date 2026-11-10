@@ -282,6 +282,7 @@ try {
     assert.equal(first.body.limit, 2);
     assert.equal(first.body.offset, 0);
     assert.equal(first.body.items.length, 2);
+    assert.equal('content' in first.body.items[0], false, '分页结果不得携带正文');
 
     const second = await call('/api/articles/page?limit=2&offset=2');
     assert.equal(second.body.items.length, 2);
@@ -301,6 +302,42 @@ try {
 
     const empty = await call('/api/articles/page?q=完全不存在的关键词');
     assert.deepEqual(empty.body, { items: [], total: 0, limit: 20, offset: 0 });
+  });
+
+  await check('GET /api/articles/summary 只返回列表元数据并统计各状态数量', async () => {
+    const summary = await call('/api/articles/summary');
+    assert.equal(summary.status, 200);
+    assert.ok(Array.isArray(summary.body.items));
+    assert.equal(summary.body.items.length, (await call('/api/articles')).body.length);
+    const item = summary.body.items.find(entry => entry.id === createdArticleId);
+    assert.ok(item, '摘要必须包含刚更新的文章');
+    assert.equal(item.status, '待审核');
+    assert.equal(item.contentLength, '## 更新\n\n更新后的正文。'.length);
+    assert.equal('content' in item, false, '摘要不得携带正文');
+    const statusCount = summary.body.statuses.find(entry => entry.status === '待审核');
+    assert.equal(statusCount.count, 1);
+  });
+
+  await check('PUT /api/articles/:id 拒绝非法状态与超长正文', async () => {
+    const badStatus = await call(`/api/articles/${createdArticleId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: '审核中' }) });
+    assert.equal(badStatus.status, 400);
+    assert.match(badStatus.body.error, /文章状态无效/);
+    const longContent = await call(`/api/articles/${createdArticleId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: 'x'.repeat(100_001) }) });
+    assert.equal(longContent.status, 400);
+    assert.match(longContent.body.error, /正文超过/);
+    const unchanged = await call(`/api/articles/${createdArticleId}`);
+    assert.equal(unchanged.body.status, '待审核');
+    assert.equal(unchanged.body.content, '## 更新\n\n更新后的正文。');
+  });
+
+  await check('GET /api/tasks/summary 返回任务元数据且不含执行步骤', async () => {
+    const summary = await call('/api/tasks/summary');
+    assert.equal(summary.status, 200);
+    assert.ok(Array.isArray(summary.body.items));
+    assert.equal(summary.body.items.length, (await call('/api/tasks')).body.length);
+    assert.equal('steps' in (summary.body.items[0] ?? {}), false, '任务摘要不得携带执行步骤');
+    assert.equal('inputSnapshot' in (summary.body.items[0] ?? {}), false, '任务摘要不得携带输入快照');
+    assert.equal(typeof summary.body.awaitingApproval, 'number');
   });
 
   // ── 6. 导出 JSON ─────────────────────────────────────────────────────────
@@ -346,6 +383,16 @@ try {
     const article = await call(`/api/articles/${workflow.result.articleId}`);
     assert.equal(article.status, 200);
     assert.equal(article.body.title, '端到端验证文章');
+    // 任务列表摘要：有提示词和状态，但没有执行步骤和输入快照。
+    const taskSummary = await call('/api/tasks/summary');
+    assert.equal(taskSummary.status, 200);
+    const summaryItem = taskSummary.body.items.find(item => item.id === taskId);
+    assert.ok(summaryItem, '任务摘要必须包含刚创建的任务');
+    assert.equal(summaryItem.prompt, '写一篇关于内容工作流的文章');
+    assert.equal(summaryItem.status, 'draft_ready');
+    assert.ok(Number.isFinite(summaryItem.stepCount));
+    assert.equal('steps' in summaryItem, false, '任务摘要不得携带执行步骤');
+    assert.equal('inputSnapshot' in summaryItem, false, '任务摘要不得携带输入快照');
   });
 
   // ── 8b. 未配置模型时必须明确失败（不伪造成功）───────────────────────────

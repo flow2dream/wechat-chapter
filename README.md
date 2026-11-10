@@ -104,7 +104,7 @@ npm run test:ui       # Electron GUI 检查：公众号统计与导航
 npm run test:ui:article  # Electron GUI 检查：图文创作工作室
 ```
 
-`npm test` 目前 247 条用例全绿。`scripts/e2e-api.mjs` 用 26 项断言走通主链路：健康检查 → RSS 抓取生成选题 → 文章增改 → 分页 → 导出/备份 → 创建任务（未配置模型必须明确失败）→ 审批非法状态 400/409 → 删除 → RSS 设置读写 → 调度器状态 → 草稿/封面未配置拒绝 → reconcile → 批量选题（收藏/忽略/恢复/删除、部分失败、参数校验、汇总审计、批量生成）→ 静态回退。脚本不联网：模型与 RSS 用本机假服务，公众号凭据留空走「未配置」分支，发布链路明确失败而不伪造成功。
+`npm test` 目前 282 条用例全绿。`scripts/e2e-api.mjs` 用 29 项断言走通主链路：健康检查 → RSS 抓取生成选题 → 文章增改 → 分页 → 列表摘要 → 写入校验 → 导出/备份 → 创建任务（未配置模型必须明确失败）→ 审批非法状态 400/409 → 删除 → RSS 设置读写 → 调度器状态 → 草稿/封面未配置拒绝 → reconcile → 批量选题（收藏/忽略/恢复/删除、部分失败、参数校验、汇总审计、批量生成）→ 静态回退。脚本不联网：模型与 RSS 用本机假服务，公众号凭据留空走「未配置」分支，发布链路明确失败而不伪造成功。
 
 `npm run test:ui` 使用隔离的 Electron 页面和演示数据验证公众号统计界面：9 次快照、单次快照、空数据、指标切换、键盘查看快照、分页、失败重试，以及 390 / 1024 / 1440 宽度的布局；同时覆盖文章库分页与删除、编辑器封面与草稿区、unknown 横幅与重新查询、排期横幅与取消、设置页导出/备份/RSS/发布参数开关，以及选题中心多选、全选当前筛选、浮动操作栏、批量收藏/删除/生成与三档宽度无横向溢出。测试不会读取正式数据库；截图输出到临时目录，也可通过 `UI_SCREENSHOT_DIR` 指定保存目录。GUI 检查在缺少显示会话或 Chromium 沙箱受限的环境（含 CI runner）中会打印原因并以 skip 语义退出 0，绝不伪报通过。
 
@@ -127,6 +127,20 @@ CI 配置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：macOS runn
 - `GET /api/wechat/drafts` 列本地记录过的草稿（从 `workflows.publication` 派生）与 `configured` 状态；`DELETE /api/wechat/drafts/:mediaId` 调用微信 `draft/delete`，成功后把对应 publication 标为 `deleted` 并写 `wechat.draft_deleted` 审计。公众号未配置时返回 400，不会假装删除成功。
 - `POST /api/wechat/cover`（原生 PNG/JPEG body，8 MB 上限，`?name=` 命名）上传封面素材到微信素材库，本地在设置 `wechat.covers` 中保留最近 50 条；`GET /api/wechat/covers` 供编辑器选择。文章创建草稿时优先用 `article.cover`，没有再回落到全局 `WECHAT_THUMB_MEDIA_ID`。
 - `DELETE /api/articles/:id` 与 `DELETE /api/topics/:id` 按条删除并写 `article.deleted` / `topic.deleted` 审计；`GET /api/articles/page?limit&offset&q&status` 提供分页（`limit` 上限 100），原有返回数组的 `GET /api/articles` 保持不变。
+
+### 列表摘要与写入校验
+
+文章和任务的列表不再整包传输正文：
+
+- `GET /api/articles/summary` 返回 `{items, statuses}`，每项只含 `id / title / author / digest / status / cover / contentLength / createdAt / updatedAt`；`GET /api/articles/page` 的 `items` 同样只带摘要，字数由 `contentLength` 给出。`GET /api/articles` 仍返回完整数组，仅用于导出与兼容路径。
+- `GET /api/tasks/summary` 返回 `{items, awaitingApproval}`，每项只含 `id / kind / prompt / status / stepCount / articleId / replayOf / scheduledAt / publicationStatus / createdAt / updatedAt`，不带 `steps` 与 `inputSnapshot`。
+- 前端据此轮询：工作台与任务页每 1.2 秒只拉摘要，正文与执行步骤在打开编辑器或任务详情时按 ID 单独读取。
+
+写入侧统一走 `server/article-patch.js`：
+
+- 文章状态只接受 `草稿 / 待审核 / 退回修改 / 已发布`，其它值返回 400 并说明「文章状态无效」。
+- 标题、作者、摘要分别截断到 64 / 80 / 120 字；正文上限 100000 字，超限返回 400 并提示拆分，不做静默截断。
+- `PUT /api/articles/:id` 只接受白名单字段，`id` 与 `createdAt` 不能被请求体覆盖；未知字段忽略。
 - `GET /api/export` 下载 `gaoxu-export-<date>.json`（选题、文章、工作流、设置、公众号内容、选题研究）；`GET /api/backup` 下载 `gaoxu-backup-<date>.sqlite`，用 `VACUUM INTO` 生成临时副本，响应结束后删除临时目录。备份是数据库快照，导出是可读 JSON，两者都不包含环境变量里的密钥。
 
 ### 重启恢复

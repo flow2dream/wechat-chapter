@@ -7,8 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { wechatArticleIdentity, wechatContentIdentityKeys } from './wechat-sync.js';
 
 const dbPath = resolve(process.env.DATA_DIR ?? 'data', 'publisher.sqlite');
-mkdirSync(dirname(dbPath), { recursive: true });
-const db = new DatabaseSync(dbPath);
+mkdirSync(dirname(dbPath), { recursive: true });const db = new DatabaseSync(dbPath);
 db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
@@ -59,6 +58,21 @@ function rows(table, order = 'created_at DESC') {
   return db.prepare(`SELECT data FROM ${table} ORDER BY ${order}`).all().map(row => JSON.parse(row.data));
 }
 
+// 列表用的文章摘要：不带正文，只有展示与排序需要的字段。
+function articleSummary(article) {
+  return {
+    id: article.id,
+    title: article.title ?? '',
+    author: article.author ?? '',
+    digest: article.digest ?? '',
+    status: article.status ?? '草稿',
+    cover: article.cover ?? '',
+    contentLength: typeof article.content === 'string' ? article.content.length : 0,
+    createdAt: article.createdAt ?? null,
+    updatedAt: article.updatedAt ?? null,
+  };
+}
+
 function mergeWechatMetrics(previous = [], incoming = [], previousCapturedAt = '', capturedAt = '') {
   const metrics = new Map();
   for (const [items, fallback] of [[previous, previousCapturedAt], [incoming, capturedAt]]) {
@@ -101,6 +115,15 @@ export const store = {
     return db.prepare('DELETE FROM topics WHERE id = ?').run(id).changes > 0;
   },
   articles: () => rows('articles'),
+  // 列表摘要：不带正文。列表页只需要标题、状态、时间戳和字数，
+  // 正文只应该在打开编辑器时按 ID 读取。
+  articleSummaries() {
+    return db.prepare(`SELECT data FROM articles ORDER BY updated_at DESC`).all().map(row => articleSummary(JSON.parse(row.data)));
+  },
+  articleStatuses() {
+    return db.prepare(`SELECT COALESCE(json_extract(data, '$.status'), '草稿') AS status, COUNT(*) AS count
+      FROM articles GROUP BY status ORDER BY status`).all().map(row => ({ status: row.status, count: row.count }));
+  },
   articlePage({ limit = 20, offset = 0, query = '', status = '' } = {}) {
     const safeLimit = Math.max(1, Math.min(100, Number.parseInt(limit, 10) || 20));
     const safeOffset = Math.max(0, Number.parseInt(offset, 10) || 0);
@@ -112,7 +135,12 @@ export const store = {
       return [article.title, article.digest, article.author, article.content]
         .some(value => typeof value === 'string' && value.toLowerCase().includes(keyword));
     });
-    return { items: filtered.slice(safeOffset, safeOffset + safeLimit), total: filtered.length, limit: safeLimit, offset: safeOffset };
+    return {
+      items: filtered.slice(safeOffset, safeOffset + safeLimit).map(articleSummary),
+      total: filtered.length,
+      limit: safeLimit,
+      offset: safeOffset,
+    };
   },
   getArticle(id) {
     const row = db.prepare('SELECT data FROM articles WHERE id = ?').get(id);
@@ -130,6 +158,26 @@ export const store = {
     return next;
   },
   workflows: () => rows('workflows'),
+  // 任务摘要：列表页只显示状态、提示词和步数，正文级的 steps / inputSnapshot
+  // 在打开任务详情时按 ID 单独读取。
+  workflowSummaries() {
+    return db.prepare(`SELECT data FROM workflows ORDER BY updated_at DESC`).all().map(row => {
+      const workflow = JSON.parse(row.data);
+      return {
+        id: workflow.id,
+        kind: workflow.kind ?? 'content_request',
+        prompt: workflow.prompt ?? '',
+        status: workflow.status ?? 'unknown',
+        stepCount: Array.isArray(workflow.steps) ? workflow.steps.length : 0,
+        articleId: workflow.result?.articleId ?? null,
+        replayOf: workflow.replayOf ?? null,
+        scheduledAt: workflow.scheduledAt ?? workflow.publication?.scheduledAt ?? null,
+        publicationStatus: workflow.publication?.status ?? null,
+        createdAt: workflow.createdAt ?? null,
+        updatedAt: workflow.updatedAt ?? null,
+      };
+    });
+  },
   scheduledWorkflows(nowIso = new Date().toISOString()) {
     const cutoff = Number.isFinite(Date.parse(nowIso)) ? new Date(Date.parse(nowIso)).toISOString() : new Date().toISOString();
     return db.prepare(`SELECT data FROM workflows

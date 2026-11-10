@@ -57,6 +57,16 @@ const coverFixtures = [
   {mediaId:'cover-media-1',name:'封面一.png',url:'',createdAt:'2026-11-07T02:00:00Z'},
   {mediaId:'cover-media-2',name:'封面二.png',url:'',createdAt:'2026-11-07T02:00:00Z'},
 ];
+// 列表接口只返回摘要（不含正文），详情接口返回完整记录。
+const articleSummaries = () => articleFixtures.filter(a=>!deletedArticles.includes(a.id)).map(a=>({
+  id:a.id,title:a.title,author:a.author,digest:a.digest,status:a.status,cover:a.cover,
+  contentLength:(a.content??'').length,createdAt:a.createdAt,updatedAt:a.updatedAt,
+}));
+const taskSummaries = () => taskFixtures.map(t=>({
+  id:t.id,kind:t.kind,prompt:t.prompt,status:t.status,stepCount:(t.steps??[]).length,
+  articleId:t.result?.articleId??null,replayOf:t.replayOf??null,scheduledAt:t.scheduledAt??t.publication?.scheduledAt??null,
+  publicationStatus:t.publication?.status??null,createdAt:t.createdAt,updatedAt:t.updatedAt,
+}));
 let rssFixture = ['https://example.com/feed.xml'];
 let deletedArticles = [];
 let schedulerFixture = {running:true,lastTickAt:'2026-11-07T02:00:00Z',nextDueAt:'2099-01-01T02:30:00.000Z'};
@@ -72,18 +82,21 @@ const server = http.createServer((req,res)=>{
   else if(url.pathname==='/api/media') data=[];
   else if(url.pathname==='/api/export'){res.setHeader('Content-Type','application/json');res.setHeader('Content-Disposition','attachment; filename="gaoxu-export-2026-11-07.json"');res.end(JSON.stringify({version:'1',articles:[],topics:[]}));return;}
   else if(url.pathname==='/api/backup'){res.setHeader('Content-Type','application/octet-stream');res.setHeader('Content-Disposition','attachment; filename="gaoxu-backup-2026-11-07.sqlite"');res.end(Buffer.from('SQLite format 3\0'));return;}
-  else if(url.pathname==='/api/articles/page'){const limit=Number(url.searchParams.get('limit')??20);const offset=Number(url.searchParams.get('offset')??0);const q=(url.searchParams.get('q')??'').toLowerCase();const status=url.searchParams.get('status')??'';let list=articleFixtures.filter(a=>!deletedArticles.includes(a.id));if(status&&status!=='全部')list=list.filter(a=>a.status===status);if(q)list=list.filter(a=>`${a.title} ${a.author}`.toLowerCase().includes(q));res.setHeader('Content-Type','application/json');res.end(JSON.stringify({items:list.slice(offset,offset+limit),total:list.length,limit,offset}));return;}
+  else if(url.pathname==='/api/articles/page'){const limit=Number(url.searchParams.get('limit')??20);const offset=Number(url.searchParams.get('offset')??0);const q=(url.searchParams.get('q')??'').toLowerCase();const status=url.searchParams.get('status')??'';let list=articleSummaries();if(status&&status!=='全部')list=list.filter(a=>a.status===status);if(q)list=list.filter(a=>`${a.title} ${a.author}`.toLowerCase().includes(q));res.setHeader('Content-Type','application/json');res.end(JSON.stringify({items:list.slice(offset,offset+limit),total:list.length,limit,offset}));return;}
   else if(url.pathname==='/api/scheduler') data=schedulerFixture;
   else if(url.pathname==='/api/settings/rss' && req.method==='GET') data={feeds:rssFixture};
   else if(url.pathname==='/api/settings/rss' && req.method==='PUT'){readBody().then(body=>{rssFixture=(JSON.parse(body).feeds??[]).filter(Boolean);res.setHeader('Content-Type','application/json');res.end(JSON.stringify({feeds:rssFixture}));});return;}
   else if(url.pathname==='/api/wechat/covers') data={items:coverFixtures};
   else if(url.pathname==='/api/wechat/drafts') data={items:[{mediaId:'draft-unknown',title:'草稿',articleId:'article-0',workflowId:'task-unknown',createdAt:'2026-11-07T02:00:00Z',status:'unknown'}],configured:false};
   else if(url.pathname.startsWith('/api/articles/') && req.method==='DELETE'){const id=url.pathname.split('/')[3];deletedArticles.push(id);res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ok:true}));return;}
+  else if(url.pathname==='/api/tasks/summary') data={items:taskSummaries(),awaitingApproval:taskSummaries().filter(item=>item.status==='awaiting_approval').length};
   else if(url.pathname.startsWith('/api/tasks/') && (url.pathname.endsWith('/reconcile')||url.pathname.endsWith('/schedule/cancel'))){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({workflow:taskFixtures[0]}));return;}
   else if(url.pathname.startsWith('/api/tasks/')) data=taskFixtures.find(item=>item.id===url.pathname.split('/')[3])??taskFixtures[0];
   else if(url.pathname==='/api/tasks') data=taskFixtures;
   else if(url.pathname==='/api/articles') data=articleFixtures.filter(a=>!deletedArticles.includes(a.id));
-  else if(url.pathname==='/api/overview') data={stats:{topics:0,articles:0,pendingApproval:0,published:0},model:{configured:false}};
+  else if(url.pathname==='/api/articles/summary') data={items:articleSummaries(),statuses:articleSummaries().reduce((acc,item)=>{acc[item.status]=(acc[item.status]??0)+1;return acc;},{})};
+  else if(url.pathname.startsWith('/api/articles/') && req.method==='GET') data=articleFixtures.find(item=>item.id===url.pathname.split('/')[3])??articleFixtures[0];
+  else if(url.pathname==='/api/overview') data={stats:{topics:0,articles:0,pendingApproval:0,published:0},topics:[],articles:articleSummaries().slice(0,5),workflows:taskSummaries().slice(0,6),model:{configured:false}};
   else if(url.pathname==='/api/settings/account') data=account;
   else if(url.pathname==='/api/topics') data=topicFixtures.filter(item=>!removedTopicIds.includes(item.id));
   else if(url.pathname==='/api/topics/generators') data=generatorFixtures;
@@ -360,17 +373,20 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
   assert.equal(await run("document.querySelectorAll('.article-table tbody tr').length"),20,'文章库第一页应为 20 行');
   assert.ok(await run("document.querySelector('[aria-label=\"文章分页\"]').textContent.includes('共 26 篇 · 第 1 / 2 页')"),'分页信息应显示 26 篇 / 2 页');
   assert.equal(await run("document.querySelectorAll('.article-row-actions [aria-label^=\"删除文章\"]').length"),20,'每行都要有删除入口');
+  // 字数来自摘要里的 contentLength，不再依赖整段正文。
+  assert.equal(await run("document.querySelector('.article-table tbody tr td:nth-child(3)').textContent.trim()"),'30 字','字数应来自摘要的 contentLength');
   await run("document.querySelector('.article-row-actions [aria-label^=\"删除文章\"]').click()");await pause(200);
   assert.ok(await run("Boolean(document.querySelector('.confirm-dialog[aria-label=\"删除这篇文章？\"]'))"),'删除需二次确认');
   await run("document.querySelector('.confirm-actions [aria-label=\"取消\"]').click()");await pause(150);
   assert.equal(await run("document.querySelectorAll('.confirm-dialog').length"),0,'取消后确认框应关闭');
 
-  // ② 文章编辑器：封面区 + 公众号草稿区
+  // ② 文章编辑器：封面区 + 公众号草稿区（正文按 ID 单独读取后才有内容）
   await run("document.querySelector('.article-cell').click()");await pause(400);
   assert.ok(await run("Boolean(document.querySelector('.editor-cover'))"),'文章编辑器需有封面区');
   assert.ok(await run("document.querySelector('.editor-cover').textContent.includes('上传新封面')"),'封面区应有上传入口');
   assert.equal(await run("document.querySelectorAll('.editor-cover-grid [aria-label^=\"选择封面\"]').length"),2,'已有封面列表应渲染 2 项');
   assert.ok(await run("Boolean(document.querySelector('.editor-draft [aria-label=\"删除公众号草稿\"]'))"),'草稿区需有删除草稿入口');
+  assert.ok(await run("document.querySelector('.article-editor-text').value.includes('段落。')"),'编辑器正文应来自详情接口');
   await run("document.querySelector('[aria-label=\"关闭\"]').click()");await pause(200);
 
   // ③ Agent 任务：unknown 恢复 + 排期横幅 + 审批排期控件
