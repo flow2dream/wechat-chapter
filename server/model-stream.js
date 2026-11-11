@@ -1,5 +1,5 @@
 // Stream model output without exposing reasoning deltas or saving partial JSON.
-export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idleMs=120_000,totalMs=600_000,mustStartWith=null}) {
+export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idleMs=120_000,totalMs=600_000,mustStartWith=null,proseLimit=1500}) {
   const controller=new AbortController();
   let idleTimer,timeoutReason='';
   const abort=reason=>{timeoutReason=reason;controller.abort();};
@@ -14,8 +14,9 @@ export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idle
     if(!lead)return;
     // 模型常常先写一句「以下是……」再给 JSON，所以不能只看首字符：
     // 只要在合理篇幅内出现 JSON 起点就继续等，超出篇幅仍没有才判定为散文。
+    // 篇幅上限由调用方给：要求短 JSON 的调用可以给得更小，失败得更快。
     if(mustStartWith.some(marker=>lead.includes(marker))){startChecked=true;return;}
-    if(lead.length>1500)throw new Error('模型返回了非 JSON 文本，已中止本次生成并准备重试');
+    if(lead.length>proseLimit)throw new Error('模型返回了非 JSON 文本，已中止本次生成并准备重试');
   };
   let reader;
   try {

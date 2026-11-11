@@ -11,6 +11,15 @@ const weiboPayload = { ok: 1, data: { realtime: [
   { word: '', realpos: 3, num: 1 },
 ] } };
 
+// 实测形状：推广位只有 is_ad，没有 realpos，夹在真实条目中间。
+const weiboPayloadWithAds = { ok: 1, data: { realtime: [
+  { word: '真实话题一', realpos: 1, num: 1589221 },
+  { word: '京东11.11最后1天巅峰直降5折起', num: 635480, is_ad: 1, icon_desc: '大促' },
+  { word: '真实话题二', realpos: 2, num: 880145 },
+  { word: '路同行山河', num: 363303, is_ad: 1, icon_desc: '荐' },
+  { word: '真实话题三', realpos: 3, num: 703904 },
+] } };
+
 const douyinPayload = { data: { word_list: [
   { word: '抖音话题一', position: 1, hot_value: 11667646 },
   { word: '抖音话题二', position: 2, hot_value: 9000000 },
@@ -33,8 +42,15 @@ test('微博热搜解析出排名、热度与可点击链接，并跳过空标�
   assert.match(items[0].url, /^https:\/\/s\.weibo\.com\/weibo\?q=/);
 });
 
-test('抖音热榜解析 position 与 hot_value', () => {
-  const items = parseDouyinHotSearch(douyinPayload);
+test('微博热搜跳过付费推广位，排名不再断层', () => {
+  const items = parseWeiboHotSearch(weiboPayloadWithAds);
+  assert.equal(items.length, 3, '两个推广位必须被丢弃');
+  assert.deepEqual(items.map(item => item.title), ['真实话题一', '真实话题二', '真实话题三']);
+  assert.deepEqual(items.map(item => item.rank), [1, 2, 3], '丢掉推广位后排名连续');
+  assert.ok(items.every(item => item.rank !== null), '真实条目都应有排名');
+});
+
+test('抖音热榜解析 position 与 hot_value', () => {  const items = parseDouyinHotSearch(douyinPayload);
   assert.equal(items.length, 2);
   assert.equal(items[0].title, '抖音话题一');
   assert.equal(items[0].rank, 1);

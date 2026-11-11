@@ -39,7 +39,16 @@ const resetTopicFixtures = () => {
 };
 let submittedPlugin='';
 let researchRequested=false;
-const researchFixture={id:'research-demo',status:'succeeded',createdAt:'2026-11-02T08:00:00Z',range:{start:'2026-10-24',end:'2026-11-02'},profile:'关注效率工具与实用写作',steps:['获取今日热搜','分析近期阅读','AI 综合生成','引用校验与标题去重'].map(label=>({label,status:'succeeded',startedAt:'2026-11-02T08:00:00Z',finishedAt:'2026-11-02T08:00:02Z'})),hotspots:[{id:'hot-demo',title:'AI 工具如何进入日常工作（测试热点）',rank:1,heat:'100',url:'https://www.baidu.com/',fetchedAt:'2026-11-02T08:00:00Z'}],articles:[{id:'a',title:'用 AI 整理会议记录（测试样本）',mode:'区间日数据合计',metric:'阅读次数',value:350,days:3}],articleCount:1,topicIds:['topic-a'],warnings:[],rejected:[],model:'演示模型'};
+const researchFixture={id:'research-demo',status:'succeeded',createdAt:'2026-11-02T08:00:00Z',range:{start:'2026-10-24',end:'2026-11-02'},profile:'关注效率工具与实用写作',steps:['获取今日热搜','分析近期阅读','AI 综合生成','引用校验与标题去重'].map(label=>({label,status:'succeeded',startedAt:'2026-11-02T08:00:00Z',finishedAt:'2026-11-02T08:00:02Z'})),
+ // rank:null 同时覆盖 RSS 条目与热点结构变化：界面不得渲染成「#null」。
+ hotspots:[{id:'hot-demo',title:'AI 工具如何进入日常工作（测试热点）',rank:1,heat:'100',url:'https://www.baidu.com/',fetchedAt:'2026-11-02T08:00:00Z'},{id:'hot-null',title:'没有排名的订阅条目（测试热点）',rank:null,heat:'',url:'https://www.baidu.com/',fetchedAt:'2026-11-02T08:00:00Z'}],
+ articles:[{id:'a',title:'用 AI 整理会议记录（测试样本）',mode:'区间日数据合计',metric:'阅读次数',value:350,days:3}],articleCount:1,topicIds:['topic-a'],warnings:[],rejected:[],model:'演示模型'};
+// 模型漂移失败记录：必须能直接看到模型原文，而不是只有一句结论。
+// 用 topic-hot-reading 的形态（带热点来源），顺带覆盖热点排名缺失的渲染。
+const failedResearchFixture={id:'research-failed',status:'failed',createdAt:'2026-11-01T08:00:00Z',range:{start:'2026-10-24',end:'2026-11-01'},profile:'关注效率工具与实用写作',steps:[{label:'聚合多平台热搜',status:'succeeded',startedAt:'2026-11-01T08:00:00Z',finishedAt:'2026-11-01T08:00:01Z'},{label:'分析近期阅读',status:'succeeded',startedAt:'2026-11-01T08:00:01Z',finishedAt:'2026-11-01T08:00:01Z'},{label:'AI 综合生成',status:'failed',startedAt:'2026-11-01T08:00:01Z',finishedAt:'2026-11-01T08:00:52Z'},{label:'引用校验与标题去重',status:'pending'}],
+ // 微博广告位已过滤；这里保留 rank:null 的条目，验证界面不会渲染成「#null」。
+ hotspots:[{id:'hot-ranked',title:'金鸡奖颁奖典礼（测试热点）',rank:1,heat:'1969693',url:'https://www.baidu.com/',platform:'微博热搜',fetchedAt:'2026-11-01T08:00:00Z'},{id:'hot-null',title:'没有排名的订阅条目（测试热点）',rank:null,heat:'',url:'https://www.baidu.com/',platform:'RSS',fetchedAt:'2026-11-01T08:00:00Z'}],
+ articles:[{id:'a',title:'用 AI 整理会议记录（测试样本）',mode:'区间日数据合计',metric:'阅读次数',value:350,days:3}],articleCount:1,topicIds:[],warnings:[],rejected:[],model:'演示模型',error:'模型没有返回有效选题 JSON：没有找到完整的 JSON 对象。实际返回：1. 选题一 2. 选题二',modelOutput:'1. 选题一\n2. 选题二\n3. 选题三'};
 // ── 新增功能夹具（排期 / 恢复 / 封面 / 草稿 / 分页 / 导出 / RSS / 删除）──────
 // 26 篇文章用于触发 20/页的分页；其中两篇带封面，便于校验封面区。
 const articleFixtures = Array.from({length:26},(_,i)=>({
@@ -100,7 +109,7 @@ const server = http.createServer((req,res)=>{
   else if(url.pathname==='/api/settings/account') data=account;
   else if(url.pathname==='/api/topics') data=topicFixtures.filter(item=>!removedTopicIds.includes(item.id));
   else if(url.pathname==='/api/topics/generators') data=generatorFixtures;
-  else if(url.pathname==='/api/topics/research') data=researchRequested?[researchFixture]:[];
+  else if(url.pathname==='/api/topics/research') data=researchRequested?[researchFixture,failedResearchFixture]:[];
   else if(url.pathname==='/api/topics/discover') {readBody().then(body=>{submittedPlugin=JSON.parse(body).pluginId;researchFixture.plugin=generatorFixtures.find(item=>item.manifest.id===submittedPlugin).manifest;if(submittedPlugin==='topic-reading'){researchFixture.hotspots=[];researchFixture.steps=researchFixture.steps.filter(step=>step.label!=='获取今日热搜');}researchRequested=true;res.setHeader('Content-Type','application/json');res.end(JSON.stringify({run:researchFixture}));});return;}
   // 批量管理：按契约返回 {action,updated,failed} / {created,failed}，并记录请求体供断言。
   else if(url.pathname==='/api/topics/batch/generate'){readBody().then(body=>{const payload=JSON.parse(body||'{}');batchGenerateRequests.push(payload);const created=(payload.ids||[]).map(id=>topicFixtures.find(item=>item.id===id)).filter(Boolean).map(topic=>({topicId:topic.id,workflowId:`batch-task-${topic.id}`,title:topic.title}));res.setHeader('Content-Type','application/json');res.end(JSON.stringify({created,failed:[]}));});return;}
@@ -234,6 +243,18 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
   assert.ok(await run("document.querySelector('.research-evidence').textContent.includes('350')"));
   await shot('topics-research-desktop.png');
   await run("document.querySelector('.research-run details summary').click()");
+  // 生成失败的记录：除了结论，还能展开看到模型原文；热点排名缺失时不得渲染「#null」
+  await run("(()=>{const records=document.querySelector('[aria-label=\"选题生成记录\"]');records.value='research-failed';records.dispatchEvent(new Event('change',{bubbles:true}))})()");await pause(300);
+  assert.ok(await run("document.querySelector('.wechat-error').textContent.includes('没有返回有效选题 JSON')"),'失败记录需给出原因');
+  assert.ok(await run("Boolean(document.querySelector('.model-output pre'))"),'失败记录需可查看模型原文');
+  assert.ok(await run("document.querySelector('.model-output pre').textContent.includes('选题三')"),'模型原文应按原样展示');
+  await run("[...document.querySelectorAll('.research-run details summary')].find(node=>node.textContent.includes('查看本次输入与筛选依据')).click()");await pause(150);
+  assert.equal(await run("document.querySelector('.research-evidence').textContent.includes('#null')"),false,'热点排名缺失时不得显示 #null');
+  assert.ok(await run("document.querySelector('.research-evidence').textContent.includes('#1')"),'有排名的热点仍要显示名次');
+  assert.ok(await run("document.querySelector('.research-evidence').textContent.includes('RSS') && document.querySelector('.research-evidence').textContent.includes('没有排名的订阅条目')"),'无排名热点仍要显示平台与标题');
+  await shot('topics-research-failed.png');
+  await run("(()=>{const records=document.querySelector('[aria-label=\"选题生成记录\"]');records.value='research-demo';records.dispatchEvent(new Event('change',{bubbles:true}))})()");await pause(300);
+  assert.equal(await run("document.querySelectorAll('.model-output').length"),0,'成功记录不显示模型原文区块');
   await run("[...document.querySelectorAll('.topic-toolbar .segmented button')].find(button=>button.textContent.startsWith('全部')).click()");
   await shot('topics-desktop.png');
   await run("[...document.querySelectorAll('.topic-category-filters button')].find(button=>button.textContent==='内容创作').click()");

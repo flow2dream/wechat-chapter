@@ -104,24 +104,56 @@ function describeTopicShape(value) {
   }).join(',');
 }
 
-export function extractTopicArray(content) {
+/** 模型原文预览：出错时把它带出来，否则只剩一句「没有返回有效选题 JSON」没法定位。 */
+function previewOf(text, limit = 160) {
+  const flat = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!flat) return '（空响应）';
+  return flat.length > limit ? `${flat.slice(0, limit)}…（共 ${flat.length} 字）` : flat;
+}
+
+/** 去掉代码块围栏后取最外层 `{...}`；取不到返回空串。 */
+function sliceJsonObject(content) {
   const trimmed = String(content ?? '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   const start = trimmed.indexOf('{');
+  const end = trimmed.lastIndexOf('}');
+  return start < 0 || end <= start ? '' : trimmed.slice(start, end + 1);
+}
+
+export function extractTopicArray(content) {
+  const text = String(content ?? '');
+  const trimmed = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  const start = trimmed.indexOf('{');
   const arrayStart = trimmed.indexOf('[');
-  // 顶层直接是数组：取方括号区间
+  const fail = problems => {
+    throw new Error(`模型没有返回有效选题 JSON：${problems.join('；')}。实际返回：${previewOf(text)}`);
+  };
+  // 顶层直接是数组：取方括号区间。这条分支一旦命中就不再往下按对象解析，
+  // 否则「数组截断」会被报成「缺少 topics 数组」，掩盖真正的原因。
   if (arrayStart >= 0 && (start < 0 || arrayStart < start)) {
     const end = trimmed.lastIndexOf(']');
-    if (end > arrayStart) {
-      try {
-        const direct = JSON.parse(trimmed.slice(arrayStart, end + 1));
-        if (Array.isArray(direct) && direct.some(isTopicLike)) return direct;
-      } catch { /* 落到下面按对象解析 */ }
+    if (end <= arrayStart) fail(['顶层数组缺少闭合的 ]']);
+    let direct;
+    try {
+      direct = JSON.parse(trimmed.slice(arrayStart, end + 1));
+    } catch (error) {
+      // 以前这里静默兜底，于是「顶层数组被截断」也会报成「没有返回有效选题 JSON」。
+      fail([`顶层数组解析失败（${error.message}）`]);
     }
+    if (!Array.isArray(direct)) fail(['顶层既不是对象也不是数组']);
+    if (direct.some(isTopicLike)) return direct;
+    fail([`顶层数组 ${direct.length} 项都没有可用标题`]);
   }
-  const parsed = parseJsonObject(content, '选题');
+  const objectSlice = sliceJsonObject(text);
+  if (!objectSlice) fail(['没有找到完整的 JSON 对象']);
+  let parsed;
+  try {
+    parsed = JSON.parse(objectSlice);
+  } catch (error) {
+    fail([`JSON 对象解析失败（${error.message}）`]);
+  }
   const found = findTopicArray(parsed);
   if (found) return found;
-  throw new Error(`模型响应缺少 topics 数组（实际返回字段：${describeTopicShape(parsed)}）`);
+  fail([`缺少 topics 数组（实际返回字段：${describeTopicShape(parsed)}）`]);
 }
 
 /**
@@ -250,6 +282,9 @@ export class ModelGateway {
       idleMs: 60_000,
       totalMs,
       mustStartWith: ['{', '[', '`'],
+      // 选题要求的是一份短 JSON。模型改写成散文/列表时，越早中止越省时间；
+      // 400 字足够容纳「以下是 4 个选题建议：」这类正常前缀。
+      proseLimit: 400,
       body: {
         model: this.model,
         temperature: 0.7,
@@ -261,10 +296,19 @@ export class ModelGateway {
         ],
       },
     });
-    const topics = extractTopicArray(content);
-    const normalized = topics.map(topic => normalizeTopicItem(topic, this.model)).filter(Boolean).slice(0, 8);
-    if (!normalized.length) throw new Error('模型返回的选题缺少可用标题，请重试或调整补充方向');
-    return normalized;
+    const topics = (() => {
+      try {
+        const extracted = extractTopicArray(content);
+        const normalized = extracted.map(topic => normalizeTopicItem(topic, this.model)).filter(Boolean).slice(0, 8);
+        if (!normalized.length) throw new Error('模型返回的选题缺少可用标题，请重试或调整补充方向');
+        return normalized;
+      } catch (error) {
+        // 带上模型原文：失败界面只有一句结论时，用户无法判断是模型漂移还是提示词问题。
+        error.modelOutput = String(content ?? '').slice(0, 800);
+        throw error;
+      }
+    })();
+    return topics;
   }
 }
 

@@ -45,12 +45,19 @@ async function requestJson(url, { fetchImpl, headers = {}, timeoutMs = defaultTi
   }
 }
 
-/** 微博实时热搜。`realtime` 数组里 realpos 为排名，num 为热度值。 */
+/**
+ * 微博实时热搜。`realtime` 数组里 realpos 为排名，num 为热度值。
+ *
+ * realtime 里混着付费推广位：这类行带 `is_ad: 1`、没有 realpos，夹在真实条目之间
+ * 还会造成排名断层（实测出现 1、2、3、广告、4…）。推广位不是热搜条目，交给模型
+ * 只会消耗预算并产生「蹭广告」的选题，所以在解析阶段就丢掉。
+ */
 export function parseWeiboHotSearch(payload, fetchedAt = new Date().toISOString()) {
   const rows = payload?.data?.realtime;
   if (!Array.isArray(rows)) throw new Error('微博热搜结构已变化，未读取到 realtime 列表');
   const results = [];
   for (const row of rows) {
+    if (row?.is_ad) continue;
     const title = cleanText(row?.word || row?.note);
     if (!title || title.startsWith('#') && title.endsWith('#') && title.length < 3) continue;
     const rank = Number.isFinite(Number(row?.realpos)) ? Number(row.realpos) : null;

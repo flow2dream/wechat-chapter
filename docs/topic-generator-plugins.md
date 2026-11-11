@@ -4,7 +4,7 @@
 
 现有实现：
 
-- `topic-hot-reading`：热点＋阅读分析，使用百度官方热搜及本机阅读记录。
+- `topic-hot-reading`：热点＋阅读分析，使用微博热搜、抖音热榜及本机阅读记录。微博 `realtime` 里的付费推广位（`is_ad`，没有 `realpos`）在解析阶段丢弃：它们不是热搜条目，混入后既会造成排名断层，也会让模型产出蹭推广的选题。
 - `topic-reading`：阅读表现选题，仅使用本机阅读记录，不请求热榜。样本为空会明确失败。
 - `topic-rss`：RSS / Atom 订阅源选题，读取用户配置的订阅源条目，结合本机阅读记录生成选题。见下文「RSS 订阅源接入」。
 - 旧 `topic-radar` 仍负责向文章工作流提供现有选题资料，不是生成器。
@@ -84,7 +84,7 @@ export const plugin = {
 - `step(id, work)`：记录实际开始、完成、失败时间；不能跳步、重复步骤。最多 10 个步骤，`host-validate` 为宿主保留 ID。
 - `readSnapshots()`：读取本机文章快照，不包含公众号登录凭据。
 - `setEvidence({hotspots, articles, articleCount, warnings})`：持久化透明输入，可分次更新。热点与文章各最多 100 条，ID 唯一。
-  - 热点：`{id,title,url,platform,rank,heat,fetchedAt}`；链接须为 HTTP(S)。
+  - 热点：`{id,title,url,platform,rank,heat,fetchedAt}`；链接须为 HTTP(S)。`rank` 允许为 `null`（RSS 条目、榜单结构变化时没有名次），界面在这种情况下只显示平台与标题，不显示名次。
   - 文章：`{id,title,value,metric,mode,days,lastObservedAt,publishedAt}`；value 须为非负有限数字。
 - `generateTopics({prompt,profile,existingTitles,evidence})`：使用已配置模型，记录模型名称。`evidence.requiresHotspots:false` 允许不引用热点。
 - 返回 `recommendations` 最多 20 条：`{title,category,summary,angle,tags,score,reasoningSummary,verificationNotes,hotspotIds,articleIds}`。引用 ID 必须存在于本次 evidence。

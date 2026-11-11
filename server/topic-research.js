@@ -52,7 +52,12 @@ export function createTopicResearch({store,modelGateway,hotSource,registry=creat
         if(!saved.length)throw new Error('没有通过引用校验与标题去重的选题，请调整方向后重试');
       });
       run.status='succeeded';
-    }catch(error){run.status='failed';run.error=error.message;const current=run.steps.find(item=>item.status==='running');if(current){current.status='failed';current.finishedAt=new Date().toISOString();}}
+    }catch(error){
+      run.status='failed';run.error=error.message;
+      // 模型漂移时把原文留下来：失败界面只有一句结论，用户无法判断该改提示词还是重试。
+      if(typeof error?.modelOutput==='string'&&error.modelOutput.trim())run.modelOutput=error.modelOutput.slice(0,800);
+      const current=run.steps.find(item=>item.status==='running');if(current){current.status='failed';current.finishedAt=new Date().toISOString();}
+    }
     finally{run.finishedAt=new Date().toISOString();save(run);active=null;}
   }
   return {start(input={}){

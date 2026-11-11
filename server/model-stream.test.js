@@ -65,6 +65,50 @@ test('提取失败时报错并带出实际字段，便于区分模型漂移与�
   assert.throws(() => extractTopicArray('not json at all'), /没有返回有效选题 JSON/);
 });
 
+test('提取失败时说明真实原因并带出模型原文，避免只报一句结论', () => {
+  // 纯文本列表（本次线上失败的可疑形态之一）：必须说清楚没有 JSON，并附上原文
+  assert.throws(
+    () => extractTopicArray('1. 选题一\n2. 选题二'),
+    error => /没有找到完整的 JSON 对象/.test(error.message) && /实际返回：1\. 选题一 2\. 选题二/.test(error.message),
+  );
+  // 顶层数组被截断：不能再报成「缺少 topics 数组」这种不相干的结论
+  assert.throws(() => extractTopicArray('[{"title":"A"},'), /顶层数组缺少闭合的 \]|顶层数组解析失败/);
+  // 合法 JSON 但不是选题数组：报出实际项数，并附原文
+  assert.throws(() => extractTopicArray(JSON.stringify(['选题一', '选题二'])), /顶层数组 2 项都没有可用标题/);
+  // 空响应也要能区分
+  assert.throws(() => extractTopicArray('   '), /（空响应）/);
+});
+
+test('只有标题的数组式响应仍按实际项数提示，不臆造字段', () => {
+  const message = (() => { try { extractTopicArray(JSON.stringify([{ 标题: '' }, { 标题: '' }])); } catch (error) { return error.message; } return ''; })();
+  assert.match(message, /顶层数组 2 项都没有可用标题/);
+});
+
+test('选题生成失败时把模型原文挂在错误上，供界面展示', async () => {
+  const gateway = new ModelGateway({
+    baseUrl: 'https://example.test', apiKey: 'test', model: 'fixture',
+    fetchImpl: async () => sseResponse('抱歉，我无法按要求输出结构化结果。'),
+  });
+  await assert.rejects(gateway.generateTopics({}), error => {
+    assert.match(error.message, /没有返回有效选题 JSON/);
+    assert.match(error.modelOutput, /抱歉，我无法按要求输出结构化结果/);
+    return true;
+  });
+});
+
+test('proseLimit 可收紧：要求短 JSON 的调用更早中止散文', async () => {
+  const run = (text, proseLimit) => streamCompletion({
+    baseUrl: 'https://example.test', apiKey: 'test', body: {}, mustStartWith: ['{', '[', '`'], proseLimit,
+    fetchImpl: async () => sseResponse(text),
+  });
+  const prose = '这是一段解释文字。'.repeat(60); // 540 字：介于两个上限之间
+  // 默认 1500 字上限放行，400 字上限中止；两者都不该影响正常 JSON
+  assert.equal((await run(prose, 1500)).length, prose.length);
+  await assert.rejects(run(prose, 400), /非 JSON 文本/);
+  assert.equal(await run('{"topics":[]}', 400), '{"topics":[]}');
+  assert.equal(await run('以下是 4 个选题建议：\n{"topics":[]}', 400), '以下是 4 个选题建议：\n{"topics":[]}');
+});
+
 test('选题数组提取兼容模型自造的报告型结构（本次线上失败的原始形态）', () => {
   const item = { title: 'T', category: 'C', summary: 'S', angle: 'A' };
   const report = {

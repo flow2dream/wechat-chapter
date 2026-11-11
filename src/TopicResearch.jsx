@@ -1,6 +1,12 @@
 import React, {useEffect,useState} from 'react';
 import {ChevronDown, LoaderCircle, Sparkles} from 'lucide-react';
 const today=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+// rank 可能是 null（RSS 条目、结构变化的热榜），直接插值会渲染成「#null」。
+const hotspotRank=item=>{
+ const rank=Number(item?.rank);
+ if(item?.rank===null||item?.rank===undefined||item?.rank===''||!Number.isFinite(rank))return '';
+ return rank===0?'置顶':`#${rank}`;
+};
 export default function TopicResearch({onDiscover,onComplete,busy,onManagePlugins}) {
  const [generators,setGenerators]=useState([]),[pluginId,setPluginId]=useState('');
  const initialized=React.useRef(false);
@@ -34,9 +40,10 @@ export default function TopicResearch({onDiscover,onComplete,busy,onManagePlugin
   {run&&<div className="research-run"><div className="research-run-head"><strong>{run.plugin?.name || '热点＋阅读分析（旧记录）'}{run.plugin?.version ? ` v${run.plugin.version}` : ''} · {run.status==='running'?'正在生成':run.status==='succeeded'?'生成完成':'生成未完成'}</strong><select aria-label="选题生成记录" value={run.id} onChange={e=>setSelected(e.target.value)}>{runs.map(item=><option key={item.id} value={item.id}>{new Date(item.createdAt).toLocaleString('zh-CN')} · {item.plugin?.name || '旧版选题'} · {item.status==='succeeded'?'完成':item.status==='running'?'进行中':'失败'}</option>)}</select></div>
    <ol className="research-steps">{run.steps.map(step=><li key={step.label} data-status={step.status}><span>{step.status==='running'?<LoaderCircle size={13} className="spin"/>:step.status==='succeeded'?'✓':step.status==='failed'?'!':'○'}</span><strong>{step.label}</strong><small>{step.finishedAt?`${Math.max(0,Math.round((Date.parse(step.finishedAt)-Date.parse(step.startedAt))/1000))} 秒`:step.status==='running'?'进行中':'等待'}</small></li>)}</ol>
    {run.error&&<p className="wechat-error" role="alert">{run.error}</p>}
+   {run.modelOutput&&<details className="model-output"><summary>查看本次模型原始返回<ChevronDown size={13}/></summary><pre>{run.modelOutput}</pre></details>}
    <p className="research-summary">分析范围 {run.range.start} — {run.range.end} · 热点 {run.hotspots.length} 条 · 阅读样本 {run.articles.length} / {run.articleCount || 0} 篇 · 入库 {run.topicIds.length} 个选题{run.model?` · 模型 ${run.model}`:''}</p>
    {(run.warnings||[]).map(text=><p className="research-warning" key={text}>{text}</p>)}
-   <details><summary>查看本次输入与筛选依据<ChevronDown size={13}/></summary><div className="research-evidence"><section><h3>插件引用的热点来源</h3>{!run.hotspots.length && <p>本次没有引用外部热点。</p>}{run.hotspots.map(item=><p key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.platform || '热点'} · {item.rank===0?'置顶':`#${item.rank}`} {item.title}</a><small>热搜指数 {item.heat || '未提供'} · 抓取于 {new Date(item.fetchedAt).toLocaleString('zh-CN')}</small></p>)}</section><section><h3>阅读样本</h3><p>优先展示日数据；同口径内按读数排序，最多提供 40 篇。累计值不用于判断近期新增。</p>{run.articles.map(item=><p key={item.id}>{item.title}<small>{item.mode} · {item.metric} {item.value} · {item.days} 天数据</small></p>)}<h3>账号定位</h3><p>{run.profile||'尚未填写账号定位'}</p><h3>补充方向</h3><p>{run.prompt || '未指定'}</p><h3>本次生成</h3>{(run.results || []).map(item=><p key={item.id}>{item.title}<small>{item.reasoningSummary}</small></p>)}<h3>筛除候选</h3>{(run.rejected||[]).map((item,index)=><p key={index}>{item.title}<small>{item.reason}</small></p>)}</section></div></details>
+   <details><summary>查看本次输入与筛选依据<ChevronDown size={13}/></summary><div className="research-evidence"><section><h3>插件引用的热点来源</h3>{!run.hotspots.length && <p>本次没有引用外部热点。</p>}{run.hotspots.map(item=><p key={item.id}><a href={item.url} target="_blank" rel="noreferrer">{item.platform || '热点'}{hotspotRank(item)&&` · ${hotspotRank(item)}`} {item.title}</a><small>热搜指数 {item.heat || '未提供'} · 抓取于 {new Date(item.fetchedAt).toLocaleString('zh-CN')}</small></p>)}</section><section><h3>阅读样本</h3><p>优先展示日数据；同口径内按读数排序，最多提供 40 篇。累计值不用于判断近期新增。</p>{run.articles.map(item=><p key={item.id}>{item.title}<small>{item.mode} · {item.metric} {item.value} · {item.days} 天数据</small></p>)}<h3>账号定位</h3><p>{run.profile||'尚未填写账号定位'}</p><h3>补充方向</h3><p>{run.prompt || '未指定'}</p><h3>本次生成</h3>{(run.results || []).map(item=><p key={item.id}>{item.title}<small>{item.reasoningSummary}</small></p>)}<h3>筛除候选</h3>{(run.rejected||[]).map((item,index)=><p key={index}>{item.title}<small>{item.reason}</small></p>)}</section></div></details>
   </div>}
  </section>;
 }

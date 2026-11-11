@@ -34,3 +34,19 @@ test('source failure is persisted without fabricated hotspots or model results',
  const {service,runs,topics}=setup(async()=>{throw new Error('source offline');});const run=service.start();const done=await finish(runs,run.id);
  assert.equal(done.status,'failed');assert.equal(done.steps[0].status,'failed');assert.equal(done.steps[2].status,'pending');assert.equal(topics.length,0);assert.equal(done.error,'source offline');
 });
+test('模型漂移失败时保留下原文与提示词，便于判断该改提示词还是重试',async()=>{
+ const runs=new Map(),topics=[];
+ const store={topicResearchRuns:()=>[...runs.values()],saveTopicResearch:run=>runs.set(run.id,structuredClone(run)),getSetting:()=>({profile:'AI 实用方法'}),wechatResearchSnapshots:()=>rows,wechatResearchTitles:()=>[],topics:()=>topics,saveTopic:topic=>(topics.push(topic),topic)};
+ const modelGateway={configured:true,model:'test',generateTopics:async()=>{const error=new Error('模型没有返回有效选题 JSON：没有找到完整的 JSON 对象。实际返回：1. 选题一');error.modelOutput='1. 选题一\n2. 选题二';throw error;}};
+ const service=createTopicResearch({store,modelGateway,hotSource:async()=>[hot]});
+ const run=service.start();const done=await finish(runs,run.id);
+ assert.equal(done.status,'failed');
+ assert.equal(done.steps[2].status,'failed');
+ assert.match(done.error,/没有返回有效选题 JSON/);
+ assert.equal(done.modelOutput,'1. 选题一\n2. 选题二','模型原文必须留下来供界面展示');
+ assert.equal(topics.length,0);
+});
+test('不泄漏原文的失败不写 modelOutput 字段',async()=>{
+ const {service,runs}=setup(async()=>{throw new Error('source offline');});const run=service.start();const done=await finish(runs,run.id);
+ assert.equal('modelOutput' in done,false);
+});
