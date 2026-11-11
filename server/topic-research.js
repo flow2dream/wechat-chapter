@@ -141,11 +141,18 @@ export function createTopicResearch({store,modelGateway,hotSource,registry=creat
           if(!modelGateway.configured)throw new Error('尚未配置模型服务，请在设置中连接模型后重试');
           run.model=modelGateway.model;
           const startedAt=Date.now();
+          let lastStreamSave=0,lastStreamLength=0;
           let lastTopics=[];
           // 最多 3 次模型调用；每次都是完整的一次生成，超时就停，避免任务无限拖长。
           for(let attempt=0;attempt<3;attempt+=1){
             attempts+=1;
-            lastTopics=await modelGateway.generateTopics({...input,onAttempt:report=>{
+            lastTopics=await modelGateway.generateTopics({...input,onStream:text=>{
+              // 实时回写模型已输出的内容，界面据此逐条展示候选标题；
+              // 节流写库：最多每 250ms 一次，或累计新增 400 字时立即写。
+              const now=Date.now();
+              run.streamText=String(text??'').slice(0,12000);
+              if(now-lastStreamSave>=250||run.streamText.length-lastStreamLength>=400){lastStreamSave=now;lastStreamLength=run.streamText.length;save(run);}
+            },onAttempt:report=>{
               // 每次模型调用都留档，包含提前中止时已经收到的正文。
               const savedReport={...report,attempt:(run.modelAttempts?.length??0)+1};
               run.modelAttempts=[...(run.modelAttempts??[]),savedReport];

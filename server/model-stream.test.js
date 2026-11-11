@@ -150,7 +150,19 @@ test('选题提示只有一条系统消息，并把引用字段与重试纠正�
     const schema = body.response_format.json_schema.schema;
     assert.deepEqual(schema.required, ['topics']);
     assert.deepEqual(schema.properties.topics.items.required, ['title', 'category', 'summary', 'angle', 'tags', 'score', 'reasoningSummary', 'hotspotIds', 'articleIds', 'verificationNotes']);
+    assert.match(body.messages[0].content, /preference 只是选题方向约束/, '补充方向必须被当作约束');
+    assert.match(body.messages[0].content, /不要输出文章正文/, '明确禁止写文章');
   }
+});
+
+test('流式生成过程中通过 onProgress 上报累计正文', async () => {
+  const seen = [];
+  await streamCompletion({
+    baseUrl: 'https://example.test', apiKey: 'test', body: {}, onProgress: text => seen.push(text),
+    fetchImpl: async () => new Response(event('{"topics":[') + event('{"title":"A"}]') + event('', 'stop') + 'data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } }),
+  });
+  assert.ok(seen.length >= 3);
+  assert.equal(seen.at(-1), '{"topics":[{"title":"A"}]');
 });
 
 test('网关内检查引用字段：漏掉阅读样本引用时带原因重试', async () => {

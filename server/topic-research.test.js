@@ -157,3 +157,17 @@ test('每次模型调用都落库，失败界面能逐次看到结果',async()=>
  assert.equal(done.modelAttempts[1].attempt,2);
  assert.equal(done.modelAttempts[1].ok,true);
 });
+
+test('流式内容实时写入 run.streamText，供界面逐条展示候选标题',async()=>{
+ const runs=new Map(),topics=[];
+ const store={topicResearchRuns:()=>[...runs.values()],saveTopicResearch:run=>runs.set(run.id,structuredClone(run)),getSetting:()=>({profile:'AI'}),wechatResearchSnapshots:()=>rows,wechatResearchTitles:()=>[],topics:()=>topics,saveTopic:topic=>(topics.push(topic),topic)};
+ const modelGateway={configured:true,model:'test',generateTopics:async input=>{
+  input.onStream?.('{"topics":[{"title":"第一条"}');
+  input.onStream?.('{"topics":[{"title":"第一条"},{"title":"第二条"}');
+  return [{title:'最终选题',hotspotIds:['hot-1'],articleIds:['a']}];
+ }};
+ const service=createTopicResearch({store,modelGateway,hotSource:async()=>[hot]});
+ const run=service.start();const done=await finish(runs,run.id);
+ assert.equal(done.status,'succeeded');
+ assert.ok(done.streamText.includes('第二条'),'实时正文必须保存');
+});

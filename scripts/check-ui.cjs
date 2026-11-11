@@ -49,6 +49,9 @@ const failedResearchFixture={id:'research-failed',status:'failed',createdAt:'202
  // 微博广告位已过滤；这里保留 rank:null 的条目，验证界面不会渲染成「#null」。
  hotspots:[{id:'hot-ranked',title:'金鸡奖颁奖典礼（测试热点）',rank:1,heat:'1969693',url:'https://www.baidu.com/',platform:'微博热搜',fetchedAt:'2026-11-01T08:00:00Z'},{id:'hot-null',title:'没有排名的订阅条目（测试热点）',rank:null,heat:'',url:'https://www.baidu.com/',platform:'RSS',fetchedAt:'2026-11-01T08:00:00Z'}],
  articles:[{id:'a',title:'用 AI 整理会议记录（测试样本）',mode:'区间日数据合计',metric:'阅读次数',value:350,days:3}],articleCount:1,topicIds:[],warnings:[],rejected:[],model:'演示模型',error:'模型没有返回有效选题 JSON：没有找到完整的 JSON 对象。实际返回：1. 选题一 2. 选题二（已连续尝试 3 次）',modelAttempts:[{attempt:1,ok:false,durationMs:41000,error:'模型返回了非 JSON 文本',modelOutput:'1. 选题一'},{attempt:2,ok:false,durationMs:18000,error:'模型返回了非 JSON 文本',modelOutput:'2. 选题二'},{attempt:3,ok:false,durationMs:12000,error:'模型没有返回有效选题 JSON',modelOutput:'3. 选题三'}],modelOutput:'1. 选题一\n2. 选题二\n3. 选题三'};
+const runningResearchFixture={id:'research-running',status:'running',createdAt:'2026-11-11T08:00:00Z',range:{start:'2026-11-02',end:'2026-11-11'},profile:'',prompt:'',plugin:{id:'topic-hot-reading',name:'热点＋阅读分析',version:'1.1.0'},steps:[{id:'hotspots',label:'聚合多平台热搜',status:'succeeded',startedAt:'2026-11-11T08:00:00Z',finishedAt:'2026-11-11T08:00:01Z'},{id:'reading',label:'分析近期阅读',status:'succeeded',startedAt:'2026-11-11T08:00:01Z',finishedAt:'2026-11-11T08:00:01Z'},{id:'generate',label:'AI 综合生成',status:'running',startedAt:'2026-11-11T08:00:01Z'},{id:'host-validate',label:'引用校验与标题去重',status:'pending'}],hotspots:[],articles:[],articleCount:0,topicIds:[],warnings:[],model:'演示模型',streamText:'{"topics":[{"title":"候选标题甲：用 OpenClaw 做热榜日报"},{"title":"候选标题乙：用 Python 做数据整理"}'};
+let researchMode='done';
+
 // ── 新增功能夹具（排期 / 恢复 / 封面 / 草稿 / 分页 / 导出 / RSS / 删除）──────
 // 26 篇文章用于触发 20/页的分页；其中两篇带封面，便于校验封面区。
 const articleFixtures = Array.from({length:26},(_,i)=>({
@@ -109,7 +112,7 @@ const server = http.createServer((req,res)=>{
   else if(url.pathname==='/api/settings/account') data=account;
   else if(url.pathname==='/api/topics') data=topicFixtures.filter(item=>!removedTopicIds.includes(item.id));
   else if(url.pathname==='/api/topics/generators') data=generatorFixtures;
-  else if(url.pathname==='/api/topics/research') data=researchRequested?[researchFixture,failedResearchFixture]:[];
+  else if(url.pathname==='/api/topics/research') data=researchMode==='running'?[runningResearchFixture]:(researchRequested?[researchFixture,failedResearchFixture]:[]);
   else if(url.pathname==='/api/topics/discover') {readBody().then(body=>{submittedPlugin=JSON.parse(body).pluginId;researchFixture.plugin=generatorFixtures.find(item=>item.manifest.id===submittedPlugin).manifest;if(submittedPlugin==='topic-reading'){researchFixture.hotspots=[];researchFixture.steps=researchFixture.steps.filter(step=>step.label!=='获取今日热搜');}researchRequested=true;res.setHeader('Content-Type','application/json');res.end(JSON.stringify({run:researchFixture}));});return;}
   // 批量管理：按契约返回 {action,updated,failed} / {created,failed}，并记录请求体供断言。
   else if(url.pathname==='/api/topics/batch/generate'){readBody().then(body=>{const payload=JSON.parse(body||'{}');batchGenerateRequests.push(payload);const created=(payload.ids||[]).map(id=>topicFixtures.find(item=>item.id===id)).filter(Boolean).map(topic=>({topicId:topic.id,workflowId:`batch-task-${topic.id}`,title:topic.title}));res.setHeader('Content-Type','application/json');res.end(JSON.stringify({created,failed:[]}));});return;}
@@ -256,8 +259,20 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
   assert.ok(await run("document.querySelector('.research-evidence').textContent.includes('#1')"),'有排名的热点仍要显示名次');
   assert.ok(await run("document.querySelector('.research-evidence').textContent.includes('RSS') && document.querySelector('.research-evidence').textContent.includes('没有排名的订阅条目')"),'无排名热点仍要显示平台与标题');
   await shot('topics-research-failed.png');
+  assert.ok(await run("Boolean(document.querySelector('.model-raw summary'))"),'失败记录需提供原始返回折叠入口');
   await run("(()=>{const records=document.querySelector('[aria-label=\"选题生成记录\"]');records.value='research-demo';records.dispatchEvent(new Event('change',{bubbles:true}))})()");await pause(300);
   assert.equal(await run("document.querySelectorAll('.model-output').length"),0,'成功记录不显示模型原文区块');
+  // 失败记录的原文只在「原始返回（仅调试用）」折叠区，不直接摊在主界面。
+  // 运行中：实时展示当前步骤与逐条出现的候选标题，不展示原始 JSON。
+  researchMode='running';
+  await win.loadURL(`http://127.0.0.1:${server.address().port}/#topics`);await pause(2400);
+  assert.ok(await run("Boolean(document.querySelector('.live-progress'))"),'运行中需显示实时进度面板');
+  assert.equal(await run("document.querySelectorAll('.live-titles li').length"),2,'实时面板需显示已生成的两个候选标题');
+  assert.ok(await run("document.querySelector('.live-titles').textContent.includes('候选标题乙')"),'候选标题应可读展示');
+  assert.equal(await run("document.querySelector('.live-progress').textContent.includes('topics')"),false,'实时面板不得展示原始 JSON');
+  await shot('topics-research-live.png');
+  researchMode='done';
+  await win.loadURL(`http://127.0.0.1:${server.address().port}/#topics`);await pause(500);
   await run("[...document.querySelectorAll('.topic-toolbar .segmented button')].find(button=>button.textContent.startsWith('全部')).click()");
   await shot('topics-desktop.png');
   await run("[...document.querySelectorAll('.topic-category-filters button')].find(button=>button.textContent==='内容创作').click()");

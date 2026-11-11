@@ -1,5 +1,5 @@
 // 流式读取模型输出：reasoning 不混入正文；失败时保留已收到的 content 供诊断。
-export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idleMs=120_000,totalMs=600_000,mustStartWith=null,proseLimit=1500,stream=true}) {
+export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idleMs=120_000,totalMs=600_000,mustStartWith=null,proseLimit=1500,stream=true,onProgress=null}) {
   const controller=new AbortController();
   let idleTimer,timeoutReason='';
   const abort=reason=>{timeoutReason=reason;controller.abort();};
@@ -67,7 +67,7 @@ export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idle
           finished=true;
         }
         // Never include reasoning_content/tool deltas in article text.
-        if(typeof choice.delta?.content==='string'){partialContent+=choice.delta.content;checkStart(partialContent);}
+        if(typeof choice.delta?.content==='string'){partialContent+=choice.delta.content;checkStart(partialContent);if(onProgress)onProgress(partialContent);}
         if(partialContent.length>1_000_000)throw new Error('模型输出过长，已停止接收');
       }
     }
