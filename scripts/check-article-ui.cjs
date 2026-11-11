@@ -29,6 +29,11 @@ const mock=http.createServer((req,res)=>{let body='';req.on('data',c=>body+=c);r
   await win.loadURL(`http://127.0.0.1:${port}/#topics`);await pause(500);
   await click('生成文章','.topic-card-actions button');
   assert.equal(await run("document.querySelectorAll('.studio-styles>button').length"),6);
+  assert.equal(await run("document.querySelectorAll('.style-preview').length"),6,'每个样式都要有独立缩略稿');
+  assert.equal(await run("new Set([...document.querySelectorAll('.style-preview')].map(node=>node.className)).size"),6,'6 个缩略稿结构应各不相同');
+  for(const label of ['杂志式标题','实操教程 · 目标','深度分析','事件关键变化','故事随笔','简洁阅读']){
+   assert.ok(await run(`document.querySelector('.studio-styles').textContent.includes(${JSON.stringify(label)})`),`缩略稿需可辨识：${label}`);
+  }
   await click('杂志图文','.studio-styles button');
   assert.ok(await run("document.querySelector('.studio-preview').textContent.includes('排版示例')"));
   await shot('article-studio-desktop.png');

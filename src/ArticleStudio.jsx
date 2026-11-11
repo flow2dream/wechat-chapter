@@ -5,6 +5,48 @@ export function ArticlePreview({article}){
  useEffect(()=>{let active=true;setError('');request('/article-preview',article).then(data=>{if(active)setHtml(data.html);}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[article.content,article.title,article.styleId]);
  return error?<p role="alert">{error}</p>:<div className="studio-render" dangerouslySetInnerHTML={{__html:html}}/>;
 }
+// 样式卡片缩略稿：用每种排版自己的结构元素画小稿，替代早期统一的色条占位。
+function StylePreview({ id }) {
+  const line = (width = '') => <span className={`sp-line ${width}`} />;
+  if (id === 'magazine') return <div className="style-preview sp-magazine" aria-hidden="true">
+    <div className="sp-hero"><i /><i /><i /><span>封面 / 章节大图</span></div>
+    <strong className="sp-heading">杂志式标题</strong>
+    <div className="sp-pullquote">引言留白，图文章节推进</div>
+    <div className="sp-columns">{line()}{line('short')}{line()}{line('short')}</div>
+  </div>;
+  if (id === 'tutorial') return <div className="style-preview sp-tutorial" aria-hidden="true">
+    <strong className="sp-heading">实操教程 · 目标</strong>
+    <div className="sp-steps"><span><b>01</b>{line('short')}</span><span><b>02</b>{line('short')}</span><span><b>03</b>{line('short')}</span></div>
+    <div className="sp-code"><i /><i /></div>
+    <div className="sp-tip">提示框 · 常见问题</div>
+  </div>;
+  if (id === 'analysis') return <div className="style-preview sp-analysis" aria-hidden="true">
+    <strong className="sp-heading">深度分析</strong>
+    <span className="sp-badge">结论摘要</span>
+    <div className="sp-table"><span /><span /><span /><span /><span /><span /><span /><span /><span /></div>
+    <div className="sp-quote-line">证据引用与对比表格</div>
+    {line()}{line('short')}
+  </div>;
+  if (id === 'news') return <div className="style-preview sp-news" aria-hidden="true">
+    <span className="sp-date">11 / 11 · 资讯</span>
+    <strong className="sp-heading">事件关键变化与影响</strong>
+    <div className="sp-timeline"><span><i />背景</span><span><i />变化</span><span><i />影响</span></div>
+    {line()}{line()}{line('short')}
+  </div>;
+  if (id === 'story') return <div className="style-preview sp-story" aria-hidden="true">
+    <div className="sp-scene"><i /><i /></div>
+    <strong className="sp-heading">故事随笔</strong>
+    <div className="sp-flow">{line()}{line()}{line()}{line('short')}</div>
+    <span className="sp-signature">自然叙述 · 柔和正文</span>
+  </div>;
+  return <div className="style-preview sp-clean" aria-hidden="true">
+    <span className="sp-kicker">轻量标题 · 清晰分段</span>
+    <strong className="sp-heading">简洁阅读</strong>
+    {line()}{line()}{line()}{line('short')}
+    <span className="sp-subheading">实用结尾 / 观点分享</span>
+  </div>;
+}
+
 export function MediaPicker({selected=[],onChange,onInsert}){
  const [items,setItems]=useState([]),[error,setError]=useState(''),[busy,setBusy]=useState(false),[caption,setCaption]=useState(''),[source,setSource]=useState('用户上传');
  useEffect(()=>{request('/media').then(setItems).catch(e=>setError(e.message));},[]);
@@ -21,7 +63,7 @@ export default function ArticleCompose({request:task,onClose,onConfirm,busy,titl
  return <div className="modal-scrim"><section className="studio-modal" role="dialog" aria-modal="true" aria-label={title||"创作工作室"} ref={ref} tabIndex={-1} onKeyDown={e=>{if(e.key==='Escape'&&!busy)onClose();if(e.key==='Tab'){const controls=[...ref.current.querySelectorAll('button:not(:disabled),input:not([hidden]):not(:disabled),select:not(:disabled),summary')];const first=controls[0],last=controls.at(-1);if(e.shiftKey&&(document.activeElement===first||document.activeElement===ref.current)){e.preventDefault();last?.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}}}}>
  <header className="editor-top"><div><span className="eyebrow">ARTICLE STUDIO</span><strong>{title||'让内容拥有自己的样子'}</strong></div><button className="icon-button" aria-label="关闭创作工作室" disabled={busy} onClick={onClose}>×</button></header>
  {error&&<p role="alert">{error}</p>}{!data&&!error&&<p>正在加载创作样式…</p>}
- {data&&<div className="studio-layout"><div className="studio-options"><p className="studio-topic">{task.taskPrompt||'围绕所选选题创作'}</p><h3>01 选择文章样式</h3><div className="studio-styles">{data.styles.map(style=><button key={style.id} className={styleId===style.id?'selected':''} aria-pressed={styleId===style.id} onClick={()=>setStyle(style.id)} style={{'--template-color':style.color,'--template-bg':style.background}}><div className={'template-mini mini-'+style.id}><b/><i/><i/><em/><i/></div><strong>{style.name}</strong><small>{style.description}</small></button>)}</div>
+ {data&&<div className="studio-layout"><div className="studio-options"><p className="studio-topic">{task.taskPrompt||'围绕所选选题创作'}</p><h3>01 选择文章样式</h3><div className="studio-styles">{data.styles.map(style=><button key={style.id} className={styleId===style.id?'selected':''} aria-pressed={styleId===style.id} onClick={()=>setStyle(style.id)} style={{'--template-color':style.color,'--template-bg':style.background}}><StylePreview id={style.id} /><strong>{style.name}</strong><small>{style.description}</small></button>)}</div>
  <h3>02 选择生成方式</h3><select aria-label="文章生成器" value={generatorId} onChange={e=>setGenerator(e.target.value)}>{available.map(p=><option key={p.manifest.id} value={p.manifest.id}>{p.manifest.name} · v{p.manifest.version}</option>)}</select><p className="studio-hint">{data.plugins.find(p=>p.manifest.id===generatorId)?.manifest.description}</p>
  <h3>03 按需增强</h3><div className="studio-enhancers">{data.plugins.filter(p=>p.manifest.type==='article-enhancer').map(p=><label key={p.manifest.id}><input type="checkbox" checked={enhancerIds.includes(p.manifest.id)} disabled={!p.enabled||p.manifest.configured===false} onChange={()=>toggle(p.manifest.id)}/><span><strong>{p.manifest.name}{!p.enabled?' · 已停用':p.manifest.configured===false?' · 待配置':''}</strong><small>{p.manifest.description}</small></span></label>)}</div>
  <MediaPicker selected={mediaIds} onChange={ids=>{setMedia(ids);if(ids.length&&!enhancerIds.includes('article-media'))setEnhancers([...enhancerIds,'article-media']);}}/>
