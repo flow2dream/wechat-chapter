@@ -20,8 +20,8 @@ import { displayedMetric, sortWechatContent } from './wechat-metrics.js';
 const pageIds = ['home', 'topics', 'articles', 'tasks', 'wechat', 'wechat-admin', 'plugins', 'logs', 'settings'];
 const initialPage = () => pageIds.includes(window.location.hash.slice(1)) ? window.location.hash.slice(1) : 'home';
 const navGroups = [
-  { label: '工作区', items: [{ id: 'home', label: '工作台', icon: Gauge }, { id: 'topics', label: '选题中心', icon: TrendingUp }, { id: 'articles', label: '文章库', icon: FileText }, { id: 'tasks', label: 'Agent 任务', icon: Bot }, { id: 'wechat', label: '公众号内容', icon: BookOpenText }, { id: 'wechat-admin', label: '公众号后台', icon: Globe2 }] },
-  { label: '管理', items: [{ id: 'plugins', label: '插件中心', icon: Puzzle }, { id: 'logs', label: '运行日志', icon: ScrollText }] },
+  { label: '工作区', items: [{ id: 'home', label: '工作台', icon: Gauge }, { id: 'topics', label: '选题中心', icon: TrendingUp }, { id: 'articles', label: '文章库', icon: FileText }, { id: 'tasks', label: 'Agent 任务', icon: Bot }, { id: 'logs', label: '运行日志', icon: ScrollText }, { id: 'wechat', label: '公众号内容', icon: BookOpenText }, { id: 'wechat-admin', label: '公众号后台', icon: Globe2 }] },
+  { label: '管理', items: [{ id: 'plugins', label: '插件中心', icon: Puzzle }] },
 ];
 
 const stateLabel = {
