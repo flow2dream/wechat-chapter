@@ -145,7 +145,13 @@ export function createTopicResearch({store,modelGateway,hotSource,registry=creat
           // 最多 3 次模型调用；每次都是完整的一次生成，超时就停，避免任务无限拖长。
           for(let attempt=0;attempt<3;attempt+=1){
             attempts+=1;
-            lastTopics=await modelGateway.generateTopics(input);
+            lastTopics=await modelGateway.generateTopics({...input,onAttempt:report=>{
+              // 每次模型调用都留档，包含提前中止时已经收到的正文。
+              const savedReport={...report,attempt:(run.modelAttempts?.length??0)+1};
+              run.modelAttempts=[...(run.modelAttempts??[]),savedReport];
+              if(report.modelOutput)run.modelOutput=report.modelOutput.slice(0,4000);
+              save(run);
+            }});
             validation=validateCandidates({recommendations:lastTopics,hotspots:run.hotspots,articles:run.articles,existingTitles,config});
             if(validation.accepted.length){delete run.generationRetry;run.rejected=validation.rejected;save(run);return lastTopics;}
             if(attempt>=2||Date.now()-startedAt>150_000)break;
@@ -172,13 +178,13 @@ export function createTopicResearch({store,modelGateway,hotSource,registry=creat
         }
         run.rejected=validation.rejected;
         run.results=saved.map(item=>({id:item.id,title:item.title,reasoningSummary:item.reasoningSummary,hotspotIds:item.hotspotIds,articleIds:item.articleIds}));run.topicIds=saved.map(item=>item.id);
-        if(!saved.length)throw new Error(`本次 ${validation.rejected.length} 个候选都没通过引用校验（模型引用的证据 ID 与本次输入不匹配），已自动重试 ${attempts} 次。请重试或调整补充方向。`);
+        if(!saved.length)throw new Error(`本次 ${validation.rejected.length} 个候选都没通过引用校验（模型引用的证据 ID 与本次输入不匹配），已自动重试 ${Math.max(attempts,run.modelAttempts?.length??0)} 次。请重试或调整补充方向。`);
       });
       run.status='succeeded';
     }catch(error){
       run.status='failed';run.error=error.message;
       // 模型漂移时把原文留下来：失败界面只有一句结论，用户无法判断该改提示词还是重试。
-      if(typeof error?.modelOutput==='string'&&error.modelOutput.trim())run.modelOutput=error.modelOutput.slice(0,800);
+      if(typeof error?.modelOutput==='string'&&error.modelOutput.trim())run.modelOutput=error.modelOutput.slice(0,4000);
       const current=run.steps.find(item=>item.status==='running');if(current){current.status='failed';current.finishedAt=new Date().toISOString();}
     }
     finally{delete run.generationRetry;run.finishedAt=new Date().toISOString();save(run);active=null;}

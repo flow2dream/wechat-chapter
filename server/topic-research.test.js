@@ -138,3 +138,22 @@ test('多次重试仍全部无效时给出准确原因与重试次数，并保�
  assert.equal(done.rejected.length,1);
  assert.deepEqual(done.rejected[0].cited,{hotspotIds:['nope'],articleIds:['nope']});
 });
+
+test('每次模型调用都落库，失败界面能逐次看到结果',async()=>{
+ const runs=new Map(),topics=[];
+ const store={topicResearchRuns:()=>[...runs.values()],saveTopicResearch:run=>runs.set(run.id,structuredClone(run)),getSetting:()=>({profile:'AI'}),wechatResearchSnapshots:()=>rows,wechatResearchTitles:()=>[],topics:()=>topics,saveTopic:topic=>(topics.push(topic),topic)};
+ const modelGateway={configured:true,model:'test',generateTopics:async input=>{
+  input.onAttempt?.({attempt:1,ok:false,durationMs:1500,error:'模型返回了非 JSON 文本',modelOutput:'第一次的散文'});
+  input.onAttempt?.({attempt:2,ok:true,durationMs:2000,modelOutput:'{"topics":[]}'});
+  return [{title:'成功选题',hotspotIds:['hot-1'],articleIds:['a']}];
+ }};
+ const service=createTopicResearch({store,modelGateway,hotSource:async()=>[hot]});
+ const run=service.start();const done=await finish(runs,run.id);
+ assert.equal(done.status,'succeeded');
+ assert.equal(done.modelAttempts.length,2);
+ assert.equal(done.modelAttempts[0].attempt,1);
+ assert.equal(done.modelAttempts[0].ok,false);
+ assert.match(done.modelAttempts[0].error,/非 JSON/);
+ assert.equal(done.modelAttempts[1].attempt,2);
+ assert.equal(done.modelAttempts[1].ok,true);
+});

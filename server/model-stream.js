@@ -1,4 +1,4 @@
-// Stream model output without exposing reasoning deltas or saving partial JSON.
+// 流式读取模型输出：reasoning 不混入正文；失败时保留已收到的 content 供诊断。
 export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idleMs=120_000,totalMs=600_000,mustStartWith=null,proseLimit=1500}) {
   const controller=new AbortController();
   let idleTimer,timeoutReason='';
@@ -16,9 +16,11 @@ export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idle
     // 只要在合理篇幅内出现 JSON 起点就继续等，超出篇幅仍没有才判定为散文。
     // 篇幅上限由调用方给：要求短 JSON 的调用可以给得更小，失败得更快。
     if(mustStartWith.some(marker=>lead.includes(marker))){startChecked=true;return;}
-    if(lead.length>proseLimit)throw new Error('模型返回了非 JSON 文本，已中止本次生成并准备重试');
+    if(lead.length>proseLimit)throw new Error('模型返回了非 JSON 文本');
   };
   let reader;
+  // 提前中止也要留下已收到的正文；否则用户只能看到一句格式错误，无法判断模型写了什么。
+  let partialContent = '';
   try {
     resetIdle();
     const response=await fetchImpl(`${baseUrl}/chat/completions`,{
@@ -32,13 +34,14 @@ export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idle
       const choice=payload.choices?.[0];
       if(choice?.finish_reason&&choice.finish_reason!=='stop')throw new Error('模型输出未完整结束，请调整要求后重试');
       if(typeof choice?.message?.content!=='string'||!choice.message.content.trim())throw new Error('模型服务响应缺少文章内容');
+      partialContent = choice.message.content;
       checkStart(choice.message.content);
       return choice.message.content;
     }
     if(!response.body)throw new Error('模型服务未返回可读取的数据流');
     reader=response.body.getReader();
     const decoder=new TextDecoder();
-    let buffer='',content='',finished=false,done=false;
+    let buffer='',finished=false,done=false;
     function consume(event){
       const lines=event.split(/\r?\n/).filter(line=>line.startsWith('data:')).map(line=>line.slice(5).replace(/^ /,''));
       if(!lines.length)return;
@@ -64,8 +67,8 @@ export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idle
           finished=true;
         }
         // Never include reasoning_content/tool deltas in article text.
-        if(typeof choice.delta?.content==='string'){content+=choice.delta.content;checkStart(content);}
-        if(content.length>1_000_000)throw new Error('模型输出过长，已停止接收');
+        if(typeof choice.delta?.content==='string'){partialContent+=choice.delta.content;checkStart(partialContent);}
+        if(partialContent.length>1_000_000)throw new Error('模型输出过长，已停止接收');
       }
     }
     while(!done){
@@ -79,11 +82,12 @@ export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idle
       }
     }
     if(!finished)throw new Error('模型流式连接提前中断，未保存不完整结果，请重试此步骤');
-    if(!content.trim())throw new Error('模型服务响应缺少文章内容');
-    return content;
+    if(!partialContent.trim())throw new Error('模型服务响应缺少文章内容');
+    return partialContent;
   } catch(error){
-    if(timeoutReason)throw new Error(timeoutReason);
-    throw error;
+    const failure = timeoutReason ? new Error(timeoutReason) : error;
+    if (!failure.modelOutput && partialContent.trim()) failure.modelOutput = partialContent.slice(0, 4000);
+    throw failure;
   } finally {
     clearTimeout(idleTimer);clearTimeout(totalTimer);
     if(reader){try{await reader.cancel();}catch{}reader.releaseLock();}

@@ -48,7 +48,7 @@ const researchFixture={id:'research-demo',status:'succeeded',createdAt:'2026-11-
 const failedResearchFixture={id:'research-failed',status:'failed',createdAt:'2026-11-01T08:00:00Z',range:{start:'2026-10-24',end:'2026-11-01'},profile:'关注效率工具与实用写作',steps:[{label:'聚合多平台热搜',status:'succeeded',startedAt:'2026-11-01T08:00:00Z',finishedAt:'2026-11-01T08:00:01Z'},{label:'分析近期阅读',status:'succeeded',startedAt:'2026-11-01T08:00:01Z',finishedAt:'2026-11-01T08:00:01Z'},{label:'AI 综合生成',status:'failed',startedAt:'2026-11-01T08:00:01Z',finishedAt:'2026-11-01T08:00:52Z'},{label:'引用校验与标题去重',status:'pending'}],
  // 微博广告位已过滤；这里保留 rank:null 的条目，验证界面不会渲染成「#null」。
  hotspots:[{id:'hot-ranked',title:'金鸡奖颁奖典礼（测试热点）',rank:1,heat:'1969693',url:'https://www.baidu.com/',platform:'微博热搜',fetchedAt:'2026-11-01T08:00:00Z'},{id:'hot-null',title:'没有排名的订阅条目（测试热点）',rank:null,heat:'',url:'https://www.baidu.com/',platform:'RSS',fetchedAt:'2026-11-01T08:00:00Z'}],
- articles:[{id:'a',title:'用 AI 整理会议记录（测试样本）',mode:'区间日数据合计',metric:'阅读次数',value:350,days:3}],articleCount:1,topicIds:[],warnings:[],rejected:[],model:'演示模型',error:'模型没有返回有效选题 JSON：没有找到完整的 JSON 对象。实际返回：1. 选题一 2. 选题二',modelOutput:'1. 选题一\n2. 选题二\n3. 选题三'};
+ articles:[{id:'a',title:'用 AI 整理会议记录（测试样本）',mode:'区间日数据合计',metric:'阅读次数',value:350,days:3}],articleCount:1,topicIds:[],warnings:[],rejected:[],model:'演示模型',error:'模型没有返回有效选题 JSON：没有找到完整的 JSON 对象。实际返回：1. 选题一 2. 选题二（已连续尝试 3 次）',modelAttempts:[{attempt:1,ok:false,durationMs:41000,error:'模型返回了非 JSON 文本',modelOutput:'1. 选题一'},{attempt:2,ok:false,durationMs:18000,error:'模型返回了非 JSON 文本',modelOutput:'2. 选题二'},{attempt:3,ok:false,durationMs:12000,error:'模型没有返回有效选题 JSON',modelOutput:'3. 选题三'}],modelOutput:'1. 选题一\n2. 选题二\n3. 选题三'};
 // ── 新增功能夹具（排期 / 恢复 / 封面 / 草稿 / 分页 / 导出 / RSS / 删除）──────
 // 26 篇文章用于触发 20/页的分页；其中两篇带封面，便于校验封面区。
 const articleFixtures = Array.from({length:26},(_,i)=>({
@@ -248,6 +248,9 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
   assert.ok(await run("document.querySelector('.wechat-error').textContent.includes('没有返回有效选题 JSON')"),'失败记录需给出原因');
   assert.ok(await run("Boolean(document.querySelector('.model-output pre'))"),'失败记录需可查看模型原文');
   assert.ok(await run("document.querySelector('.model-output pre').textContent.includes('选题三')"),'模型原文应按原样展示');
+  assert.equal(await run("document.querySelectorAll('.model-attempts p').length"),3,'失败记录需逐次列出模型调用');
+  assert.ok(await run("document.querySelector('.model-attempts').textContent.includes('第 1 次 · 失败 · 41 秒')"),'每次调用需显示序号、结果与耗时');
+  assert.ok(await run("document.querySelector('.model-output summary').textContent.includes('3 次')"),'折叠标题需显示调用次数');
   await run("[...document.querySelectorAll('.research-run details summary')].find(node=>node.textContent.includes('查看本次输入与筛选依据')).click()");await pause(150);
   assert.equal(await run("document.querySelector('.research-evidence').textContent.includes('#null')"),false,'热点排名缺失时不得显示 #null');
   assert.ok(await run("document.querySelector('.research-evidence').textContent.includes('#1')"),'有排名的热点仍要显示名次');

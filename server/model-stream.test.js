@@ -84,19 +84,25 @@ test('只有标题的数组式响应仍按实际项数提示，不臆造字段',
   assert.match(message, /顶层数组 2 项都没有可用标题/);
 });
 
-test('选题生成失败时把模型原文挂在错误上，供界面展示', async () => {
+test('选题生成失败时把模型原文、每次调用结果和真实次数带回', async () => {
+  const reports = [];
   const gateway = new ModelGateway({
     baseUrl: 'https://example.test', apiKey: 'test', model: 'fixture',
     fetchImpl: async () => sseResponse('抱歉，我无法按要求输出结构化结果。'),
   });
-  await assert.rejects(gateway.generateTopics({}), error => {
+  await assert.rejects(gateway.generateTopics({ onAttempt: report => reports.push(report) }), error => {
     assert.match(error.message, /没有返回有效选题 JSON/);
+    assert.match(error.message, /已连续尝试 3 次/, '最终错误必须说明真实尝试次数，而不是「准备重试」');
     assert.match(error.modelOutput, /抱歉，我无法按要求输出结构化结果/);
     return true;
   });
+  assert.equal(reports.length, 3, '每次模型调用都要上报');
+  assert.ok(reports.every(report => report.ok === false));
+  assert.ok(reports.every(report => report.modelOutput.includes('抱歉')));
+  assert.deepEqual(reports.map(report => report.attempt), [1, 2, 3]);
 });
 
-test('proseLimit 可收紧：要求短 JSON 的调用更早中止散文', async () => {
+test('提前中止时也保留已经收到的散文，供失败界面展示', async () => {
   const run = (text, proseLimit) => streamCompletion({
     baseUrl: 'https://example.test', apiKey: 'test', body: {}, mustStartWith: ['{', '[', '`'], proseLimit,
     fetchImpl: async () => sseResponse(text),
@@ -104,9 +110,41 @@ test('proseLimit 可收紧：要求短 JSON 的调用更早中止散文', async 
   const prose = '这是一段解释文字。'.repeat(60); // 540 字：介于两个上限之间
   // 默认 1500 字上限放行，400 字上限中止；两者都不该影响正常 JSON
   assert.equal((await run(prose, 1500)).length, prose.length);
-  await assert.rejects(run(prose, 400), /非 JSON 文本/);
+  await assert.rejects(run(prose, 400), error => {
+    assert.match(error.message, /非 JSON 文本/);
+    assert.equal(/准备重试/.test(error.message), false, '不能再承诺尚未发生的事');
+    assert.match(error.modelOutput, /这是一段解释文字/, '提前中止必须保留已收到的正文');
+    return true;
+  });
   assert.equal(await run('{"topics":[]}', 400), '{"topics":[]}');
   assert.equal(await run('以下是 4 个选题建议：\n{"topics":[]}', 400), '以下是 4 个选题建议：\n{"topics":[]}');
+});
+
+test('选题提示只有一条系统消息，并把引用字段与重试纠正写进同一条', async () => {
+  const bodies = [];
+  const gateway = new ModelGateway({
+    baseUrl: 'https://example.test', apiKey: 'test', model: 'fixture',
+    fetchImpl: async (url, init) => {
+      bodies.push(JSON.parse(init.body));
+      if (bodies.length === 1) return sseResponse('没有 JSON 的散文。');
+      return sseResponse(JSON.stringify({ topics: [{ title: '重试成功', hotspotIds: ['h1'], articleIds: ['a1'] }] }));
+    },
+  });
+  const topics = await gateway.generateTopics({
+    existingTitles: [],
+    evidence: { hotspots: [{ id: 'h1' }], articles: [{ id: 'a1' }], requiresHotspots: true },
+  });
+  assert.equal(topics.length, 1);
+  assert.equal(bodies.length, 2);
+  for (const body of bodies) {
+    const systems = body.messages.filter(message => message.role === 'system');
+    assert.equal(systems.length, 1, '只能有一条系统提示，避免两条指令互相牵制');
+    assert.match(systems[0].content, /hotspotIds/);
+    assert.match(systems[0].content, /articleIds/);
+  }
+  assert.equal(bodies[0].temperature, 0.3);
+  assert.equal(bodies[1].temperature, 0.15, '重试降低随机性');
+  assert.match(bodies[1].messages[0].content, /上一次生成未通过/);
 });
 
 test('选题数组提取兼容模型自造的报告型结构（本次线上失败的原始形态）', () => {
