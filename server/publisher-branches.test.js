@@ -347,3 +347,67 @@ test('recoverInterruptedWorkflows ignores terminal states and returns ids', () =
   assert.equal(store.getWorkflow('c').status, 'succeeded');
   assert.equal(store.audits.filter(item => item.action === 'workflow.interrupted').length, 2);
 });
+test('createDraft falls back to an uploaded cover and rejects external images explicitly', async () => {
+  const requests = [];
+  const publisher = new WechatPublisher({
+    appId: 'id', appSecret: 'secret', thumbMediaId: '',
+    store: { getSetting: (key, fallback) => key === 'wechat.covers' ? [{ mediaId: 'cover-from-library' }] : fallback, saveSetting: () => {} },
+    fetchImpl: async (url, options) => {
+      requests.push({ url: String(url), body: options.body });
+      const route = new URL(String(url)).pathname;
+      if (route.endsWith('/token')) return ok({ access_token: 't' });
+      if (route.endsWith('/draft/add')) return ok({ media_id: 'draft' });
+      return ok({});
+    },
+  });
+  const result = await publisher.execute('createDraft', { article });
+  assert.equal(result.draftId, 'draft');
+  const draft = requests.find(item => item.url.includes('/draft/add'));
+  assert.equal(JSON.parse(draft.body).articles[0].thumb_media_id, 'cover-from-library');
+  await assert.rejects(
+    publisher.execute('createDraft', { article: { ...article, content: '![外部图](https://cdn.example.com/a.png)' } }),
+    /正文包含外部图片.*从链接导入/,
+  );
+  // 普通超链接不在图片拦截范围内。
+  const withLink = await publisher.execute('createDraft', { article: { ...article, content: '[参考资料](https://example.com/doc)' } });
+  assert.equal(withLink.draftId, 'draft');
+});
+
+test('正文图片复用已上传的微信 URL，首次上传会写入缓存', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { saveMedia } = await import('./article-media.js');
+  const previous = process.env.DATA_DIR;
+  const dir = mkdtempSync(join(tmpdir(), 'publisher-image-cache-'));
+  process.env.DATA_DIR = dir;
+  try {
+    const image = saveMedia(png, { name: '插图' });
+    const cache = {};
+    const saved = [];
+    let uploads = 0;
+    let draftBody;
+    const publisher = new WechatPublisher({
+      appId: 'id', appSecret: 'secret', thumbMediaId: 'cover',
+      store: { getSetting: (key, fallback) => key === 'wechat.imageUrls' ? cache : fallback, saveSetting: (key, value) => saved.push({ key, value }) },
+      fetchImpl: async (url, options) => {
+        const route = new URL(String(url)).pathname;
+        if (route.endsWith('/token')) return ok({ access_token: 't' });
+        if (route.endsWith('/uploadimg')) { uploads += 1; return ok({ url: 'http://mmbiz.qpic.cn/demo/cached' }); }
+        draftBody = JSON.parse(options.body);
+        return ok({ media_id: 'draft' });
+      },
+    });
+    const draftArticle = { ...article, styleId: 'clean', content: `![说明](${image.url})` };
+    await publisher.execute('createDraft', { article: draftArticle });
+    assert.equal(uploads, 1);
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].value[`id:${image.id}`], 'https://mmbiz.qpic.cn/demo/cached');
+    assert.match(draftBody.articles[0].content, /https:\/\/mmbiz\.qpic\.cn\/demo\/cached/);
+    await publisher.execute('createDraft', { article: draftArticle });
+    assert.equal(uploads, 1, '第二次创建草稿复用缓存，不再上传同一张图');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    if (previous === undefined) delete process.env.DATA_DIR; else process.env.DATA_DIR = previous;
+  }
+});

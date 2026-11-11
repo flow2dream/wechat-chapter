@@ -29,6 +29,8 @@ const mock=http.createServer((req,res)=>{let body='';req.on('data',c=>body+=c);r
   await win.loadURL(`http://127.0.0.1:${port}/#topics`);await pause(500);
   await click('生成文章','.topic-card-actions button');
   assert.equal(await run("document.querySelectorAll('.studio-styles>button').length"),6);
+  assert.equal(await run("document.querySelectorAll('select[aria-label=\"文章生成器\"]').length"),0,'生成方式选择器已移除');
+  assert.ok(await run("document.querySelector('.studio-auto-generator')?.textContent.includes('结构化图文生成')"),'自动选用结构化图文生成');
   assert.equal(await run("document.querySelectorAll('.style-preview').length"),6,'每个样式都要有独立缩略稿');
   assert.equal(await run("new Set([...document.querySelectorAll('.style-preview')].map(node=>node.className)).size"),6,'6 个缩略稿结构应各不相同');
   for(const label of ['杂志式标题','实操教程 · 目标','深度分析','事件关键变化','故事随笔','简洁阅读']){
@@ -49,7 +51,10 @@ const mock=http.createServer((req,res)=>{let body='';req.on('data',c=>body+=c);r
   assert.ok(image.id);
   // Close/reopen to load persisted material library.
   await run("document.querySelector('[aria-label=\"关闭创作工作室\"]').click()");await pause(100);await click('生成文章','.topic-card-actions button');await click('杂志图文','.studio-styles button');
-  await run("document.querySelector('.studio-media summary').click()");await pause(100);await run("document.querySelector('.studio-media-grid button').click()");
+  await run("document.querySelector('.studio-media summary').click()");await pause(100);
+  assert.ok(await run("Boolean(document.querySelector('[aria-label=\"外部图片链接\"]'))"),'素材库需提供从链接导入入口');
+  assert.ok(await run("document.querySelector('.studio-media').textContent.includes('公众号正文只显示微信素材图片')"),'需说明公众号图片规则');
+  await run("document.querySelector('.studio-media-grid button').click()");
   await click('开始生成文章');await pause(1500);
   const workflows=await run("fetch('/api/tasks').then(r=>r.json())");assert.equal(workflows[0].status,'draft_ready');assert.equal(workflows[0].inputSnapshot.articleOptions.styleId,'magazine');assert.ok(workflows[0].steps.some(s=>s.name==='规划大纲与配图'));
   const articles=await run("fetch('/api/articles').then(r=>r.json())");assert.match(articles[0].content,/\/api\/media/);assert.equal(articles[0].generator.id,'article-structured');

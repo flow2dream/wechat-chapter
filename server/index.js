@@ -1,6 +1,6 @@
 import {articleStyles,styleSample,styleSamples} from './article-styles.js';
 import {renderArticle} from './article-renderer.js';
-import {saveMedia,listMedia,readMedia} from './article-media.js';
+import {saveMedia,listMedia,readMedia,importMediaFromUrl} from './article-media.js';
 import {transformArticle,validateArticleOptions} from './article-pipeline.js';
 import { createTopicResearch } from './topic-research.js';
 import { normalizeRssFeeds } from './topic-plugins/index.js';
@@ -89,6 +89,16 @@ app.post('/api/article-preview',(req,res)=>{try{res.json({html:renderArticle(req
 app.get('/api/media',(_req,res)=>res.json(listMedia()));
 app.post('/api/media',express.raw({type:['image/png','image/jpeg'],limit:'8mb'}),(req,res)=>{
  try{res.status(201).json(saveMedia(req.body,{name:req.query.name,caption:req.query.caption,source:req.query.source}));}catch(e){res.status(400).json({error:e.message});}
+});
+// 外部图片转存为本地素材：公众号正文随后会通过 media/uploadimg 上传到微信。
+app.post('/api/media/import-url',async(req,res)=>{
+ try{
+  const raw=String(req.body?.url??'').trim().slice(0,1000);
+  const item=await importMediaFromUrl(raw,{name:String(req.body?.name||'网络图片').slice(0,100),caption:String(req.body?.caption||'').slice(0,300)});
+  store.addAudit({id:randomUUID(),action:'media.imported',actor:'workspace-owner',targetId:item.id,detail:raw,createdAt:new Date().toISOString()});
+  logger.info('media','导入外部图片',`${item.name} · ${item.size} 字节`);
+  res.status(201).json(item);
+ }catch(e){res.status(400).json({error:e.message});}
 });
 app.get('/api/media/:id/file',(req,res)=>{try{const media=readMedia(req.params.id);res.set('Content-Type',media.mime).set('X-Content-Type-Options','nosniff').send(media.buffer);}catch{res.status(404).end();}});
 app.post('/api/article-tools/transform',async(req,res)=>{

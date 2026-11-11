@@ -239,6 +239,18 @@ try {
     assert.equal((await call('/api/logs')).body.items.length, 0, '清空后不应残留日志');
   });
 
+  await check('POST /api/media/import-url 校验外部图片地址，不写入非法素材', async () => {
+    const empty = await call('/api/media/import-url', json({ url: '' }));
+    assert.equal(empty.status, 400);
+    assert.match(empty.body.error, /图片地址/);
+    const httpUrl = await call('/api/media/import-url', json({ url: 'http://example.com/a.png' }));
+    assert.equal(httpUrl.status, 400);
+    assert.match(httpUrl.body.error, /https/);
+    const local = await call('/api/media/import-url', json({ url: 'https://127.0.0.1/a.png' }));
+    assert.equal(local.status, 400);
+    assert.match(local.body.error, /本机或内网/);
+  });
+
   // ── 2. 新建选题（经 RSS 插件真实抓取 → 引用校验 → 落库）─────────────────
   let createdTopicId = '';
   await check('PUT /api/settings/rss 写入订阅源并可读回', async () => {

@@ -1503,3 +1503,9 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .log-copy summary { margin-top:6px; font-size:11px; color:#8b9c90; cursor:pointer; }
 .log-copy pre { margin:8px 0 0; padding:10px; border:1px solid #eef1ec; border-radius:8px; background:#fbfdfb; color:#6a7d6f; font-size:11px; line-height:1.7; white-space:pre-wrap; word-break:break-word; max-height:220px; overflow:auto; }
 @media(max-width:680px){ .log-row { grid-template-columns:1fr; gap:6px; } .log-row time { order:-1; } }
+.studio-auto-generator { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:22px 0 6px; padding:12px 14px; border:1px solid #e2eae3; border-radius:10px; background:linear-gradient(120deg,#f7fbf7,#fff); }
+.studio-auto-label { font-size:11px; letter-spacing:1px; color:#7d8f82; }
+.studio-auto-generator strong { font-size:13px; color:#2f6349; }
+.studio-auto-generator small { flex:1 1 100%; font-size:11px; color:#8a9a8e; }
+.studio-media-import { margin-top:10px; }
+.studio-media-import input { flex:1; min-width:0; }

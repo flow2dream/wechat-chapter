@@ -31,7 +31,7 @@ test('research saves real stages, evidence and rejects invented references/dupli
  const done=await finish(runs,run.id);assert.equal(done.status,'succeeded');assert.ok(done.steps.every(s=>s.status==='succeeded'&&s.startedAt&&s.finishedAt));assert.equal(topics.length,1);assert.equal(done.rejected.length,2);assert.equal(topics[0].sources[0].url,hot.url);assert.equal(evidence().articles[0].value,10);
 });
 test('source failure is persisted without fabricated hotspots or model results',async()=>{
- const {service,runs,topics}=setup(async()=>{throw new Error('source offline');});const run=service.start();const done=await finish(runs,run.id);
+ const {service,runs,topics}=setup(async()=>{throw new Error('source offline');});const run=service.start({start:'2026-11-01',end:'2026-11-05'});const done=await finish(runs,run.id);
  assert.equal(done.status,'failed');assert.equal(done.steps[0].status,'failed');assert.equal(done.steps[2].status,'pending');assert.equal(topics.length,0);assert.equal(done.error,'source offline');
 });
 test('模型漂移失败时保留下原文与提示词，便于判断该改提示词还是重试',async()=>{
@@ -39,7 +39,7 @@ test('模型漂移失败时保留下原文与提示词，便于判断该改提�
  const store={topicResearchRuns:()=>[...runs.values()],saveTopicResearch:run=>runs.set(run.id,structuredClone(run)),getSetting:()=>({profile:'AI 实用方法'}),wechatResearchSnapshots:()=>rows,wechatResearchTitles:()=>[],topics:()=>topics,saveTopic:topic=>(topics.push(topic),topic)};
  const modelGateway={configured:true,model:'test',generateTopics:async()=>{const error=new Error('模型没有返回有效选题 JSON：没有找到完整的 JSON 对象。实际返回：1. 选题一');error.modelOutput='1. 选题一\n2. 选题二';throw error;}};
  const service=createTopicResearch({store,modelGateway,hotSource:async()=>[hot]});
- const run=service.start();const done=await finish(runs,run.id);
+ const run=service.start({start:'2026-11-01',end:'2026-11-05'});const done=await finish(runs,run.id);
  assert.equal(done.status,'failed');
  assert.equal(done.steps[2].status,'failed');
  assert.match(done.error,/没有返回有效选题 JSON/);
@@ -47,7 +47,7 @@ test('模型漂移失败时保留下原文与提示词，便于判断该改提�
  assert.equal(topics.length,0);
 });
 test('不泄漏原文的失败不写 modelOutput 字段',async()=>{
- const {service,runs}=setup(async()=>{throw new Error('source offline');});const run=service.start();const done=await finish(runs,run.id);
+ const {service,runs}=setup(async()=>{throw new Error('source offline');});const run=service.start({start:'2026-11-01',end:'2026-11-05'});const done=await finish(runs,run.id);
  assert.equal('modelOutput' in done,false);
 });
 
@@ -114,7 +114,7 @@ test('引用校验全失败时自动重试，第二次成功即入库',async()=>
   return [{title:'第二次成功的选题',hotspotIds:['hot-1'],articleIds:['a']}];
  }};
  const service=createTopicResearch({store,modelGateway,hotSource:async()=>[hot]});
- const run=service.start();const done=await finish(runs,run.id);
+ const run=service.start({start:'2026-11-01',end:'2026-11-05'});const done=await finish(runs,run.id);
  assert.equal(calls,2,'第一次引用无效后必须再生成一次');
  assert.equal(done.status,'succeeded');
  assert.equal(topics.length,1);
@@ -128,7 +128,7 @@ test('多次重试仍全部无效时给出准确原因与重试次数，并保�
  let calls=0;
  const modelGateway={configured:true,model:'test',generateTopics:async()=>{calls+=1;return [{title:`坏引用 ${calls}`,hotspotIds:['nope'],articleIds:['nope']}];}};
  const service=createTopicResearch({store,modelGateway,hotSource:async()=>[hot]});
- const run=service.start();const done=await finish(runs,run.id);
+ const run=service.start({start:'2026-11-01',end:'2026-11-05'});const done=await finish(runs,run.id);
  assert.equal(calls,3,'必须用满三次尝试');
  assert.equal(done.status,'failed');
  assert.equal(topics.length,0);
@@ -148,7 +148,7 @@ test('每次模型调用都落库，失败界面能逐次看到结果',async()=>
   return [{title:'成功选题',hotspotIds:['hot-1'],articleIds:['a']}];
  }};
  const service=createTopicResearch({store,modelGateway,hotSource:async()=>[hot]});
- const run=service.start();const done=await finish(runs,run.id);
+ const run=service.start({start:'2026-11-01',end:'2026-11-05'});const done=await finish(runs,run.id);
  assert.equal(done.status,'succeeded');
  assert.equal(done.modelAttempts.length,2);
  assert.equal(done.modelAttempts[0].attempt,1);
@@ -167,7 +167,7 @@ test('流式内容实时写入 run.streamText，供界面逐条展示候选标�
   return [{title:'最终选题',hotspotIds:['hot-1'],articleIds:['a']}];
  }};
  const service=createTopicResearch({store,modelGateway,hotSource:async()=>[hot]});
- const run=service.start();const done=await finish(runs,run.id);
+ const run=service.start({start:'2026-11-01',end:'2026-11-05'});const done=await finish(runs,run.id);
  assert.equal(done.status,'succeeded');
  assert.ok(done.streamText.includes('第二条'),'实时正文必须保存');
 });
