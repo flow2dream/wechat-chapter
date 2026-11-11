@@ -36,6 +36,13 @@ const mock=http.createServer((req,res)=>{let body='';req.on('data',c=>body+=c);r
   }
   await click('杂志图文','.studio-styles button');
   assert.ok(await run("document.querySelector('.studio-preview').textContent.includes('排版示例')"));
+  await pause(400);
+  assert.equal(await run("document.querySelector('.studio-render [data-style]')?.dataset.style"),'magazine','右侧示例需切换到杂志图文版头');
+  assert.ok(await run("document.querySelector('.studio-render').textContent.includes('杂志图文 · 排版示例')"),'右侧示例正文应随样式变化');
+  await click('实操教程','.studio-styles button');await pause(400);
+  assert.equal(await run("document.querySelector('.studio-render [data-style]')?.dataset.style"),'tutorial','切换样式后右侧版头应同步');
+  assert.ok(await run("document.querySelector('.studio-render').textContent.includes('实操教程：三步跑通示例')"),'右侧示例应展示该样式的示例稿');
+  await click('杂志图文','.studio-styles button');await pause(300);
   await shot('article-studio-desktop.png');
   win.setContentSize(390,844);await pause(200);assert.equal(await run('document.documentElement.scrollWidth<=innerWidth'),true);await shot('article-studio-mobile.png');win.setContentSize(1440,1100);
   const image=await run(`(async()=>{const bytes=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j9ZkAAAAASUVORK5CYII='),c=>c.charCodeAt(0));return await (await fetch('/api/media?name=测试图片&caption=概念图&source=测试素材',{method:'POST',headers:{'Content-Type':'image/png'},body:bytes})).json();})()`);

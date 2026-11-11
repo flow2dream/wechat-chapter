@@ -1,4 +1,4 @@
-import {articleStyles,styleSample} from './article-styles.js';
+import {articleStyles,styleSample,styleSamples} from './article-styles.js';
 import {renderArticle} from './article-renderer.js';
 import {saveMedia,listMedia,readMedia} from './article-media.js';
 import {transformArticle,validateArticleOptions} from './article-pipeline.js';
@@ -84,8 +84,8 @@ app.use((request, response, next) => {
   next();
 });
 
-app.get('/api/article-options', (_req,res)=>res.json({styles:articleStyles,sample:styleSample,plugins:plugins.list().filter(p=>p.manifest.type.startsWith('article-'))}));
-app.post('/api/article-preview',(req,res)=>{try{res.json({html:renderArticle(req.body)});}catch(e){res.status(400).json({error:e.message});}});
+app.get('/api/article-options', (_req,res)=>res.json({styles:articleStyles,sample:styleSample,samples:styleSamples,plugins:plugins.list().filter(p=>p.manifest.type.startsWith('article-'))}));
+app.post('/api/article-preview',(req,res)=>{try{res.json({html:renderArticle(req.body,{preview:true})});}catch(e){res.status(400).json({error:e.message});}});
 app.get('/api/media',(_req,res)=>res.json(listMedia()));
 app.post('/api/media',express.raw({type:['image/png','image/jpeg'],limit:'8mb'}),(req,res)=>{
  try{res.status(201).json(saveMedia(req.body,{name:req.query.name,caption:req.query.caption,source:req.query.source}));}catch(e){res.status(400).json({error:e.message});}

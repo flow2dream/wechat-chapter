@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {articleStyles,styleSample} from './article-styles.js';
+import {articleStyles,styleSample,styleSamples} from './article-styles.js';
 import {renderArticle} from './article-renderer.js';
 import {saveMedia,readMedia} from './article-media.js';
 import {validateArticleOptions,generateWithPlugins,transformArticle} from './article-pipeline.js';
@@ -17,6 +17,18 @@ const step=async(_name,fn)=>fn();
 test('six templates render distinct sanitized HTML and reject remote tracking images',()=>{
  const html=articleStyles.map(s=>renderArticle({...article,content:styleSample,styleId:s.id}));assert.equal(new Set(html).size,6);
  const unsafe=renderArticle({...article,content:'# 测试文章\n\n<script>alert(1)</script><img src="https://evilqpic.cn/a" onerror="alert(1)"><a href="javascript:alert(1)" style="background:url(https://bad)">link</a>'});assert.doesNotMatch(unsafe,/<script|onerror|javascript:|evilqpic|background:url/);assert.doesNotMatch(unsafe,/<h1/);
+});
+test('preview renders a distinct sample and chrome for every style; published draft stays clean',()=>{
+ const previews=articleStyles.map(style=>renderArticle({...article,content:styleSamples[style.id],styleId:style.id},{preview:true}));
+ assert.equal(new Set(previews).size,6);
+ for(const style of articleStyles){
+  const html=previews.find(item=>item.includes(`data-style="${style.id}"`));
+  assert.ok(html,`预览应带 ${style.id} 的版头`);
+  assert.ok(html.includes(`paper-${style.id}`),'预览容器需带样式类');
+ }
+ const published=renderArticle({...article,content:styleSample,styleId:'magazine'});
+ assert.equal(/data-style=/.test(published),false,'正式发布草稿不得带预览装饰');
+ assert.equal(/article-paper/.test(published),false);
 });
 test('generator can be replaced; ordered enhancers preserve reversible revisions',async()=>{
  const registry=createBuiltInPlugins();const options=validateArticleOptions({generatorId:'article-editorial',enhancerIds:['article-title','article-humanize']},registry);
