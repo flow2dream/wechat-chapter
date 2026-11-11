@@ -337,8 +337,65 @@ export class ModelGateway {
         await new Promise(resolve => setTimeout(resolve, wait));
       }
     }
+    // JSON 通道全失败时的兜底：该网关会间歇性完全忽略 response_format，
+    // 改为要求纯文本「每行一个选题」，由程序解析并用文本重合度匹配真实证据。
+    try {
+      const fallback = await this.#generateTopicsFromLines({ prompt, profile, existingTitles, evidence, totalMs: 90_000 });
+      const report = { attempt: attempts.length + 1, ok: true, durationMs: fallback.durationMs, requestFormat: 'line_text', topicsCount: fallback.topics.length, modelOutput: String(fallback.content ?? '').slice(0, 12000) };
+      attempts.push(report);
+      if (onAttempt) await onAttempt(report);
+      this.lastRejected = [];
+      return fallback.topics;
+    } catch (fallbackError) {
+      const report = { attempt: attempts.length + 1, ok: false, durationMs: fallbackError.durationMs ?? 0, requestFormat: 'line_text', error: fallbackError.message, modelOutput: String(fallbackError.modelOutput ?? '').slice(0, 12000) };
+      attempts.push(report);
+      if (onAttempt) await onAttempt(report);
+    }
     if (lastError && attempts.length > 1) lastError.message = `${lastError.message}（已连续尝试 ${attempts.length} 次）`;
     throw lastError;
+  }
+
+  /**
+   * 纯文本兜底：每个候选一行，格式 `标题||分类||角度||摘要`。
+   * 不依赖 JSON，也不要求模型返回证据 ID；引用由程序按标题与素材的文字重合度匹配，
+   * 因此不会出现模型编造的引用。
+   */
+  async #generateTopicsFromLines({ prompt = '', profile = '', existingTitles = [], evidence = null, totalMs = 90_000 } = {}) {
+    const startedAt = Date.now();
+    const hotspots = evidence?.hotspots ?? [];
+    const articles = evidence?.articles ?? [];
+    const system = '你是选题数据生成器。按用户要求输出 4 行文本，每行一个候选选题，字段用两个竖线分隔，顺序为：标题||分类||角度||摘要。不要编号、不要解释、不要 Markdown、不要 JSON、不要输出正文。每行只写这四项。';
+    const user = JSON.stringify({
+      topicKeywordFilter: prompt || '',
+      accountProfile: profile || '',
+      avoidRepeatingTitles: existingTitles.slice(0, 40),
+      hotspotTitles: hotspots.slice(0, 20).map(item => item.title),
+      articleTitles: articles.slice(0, 20).map(item => item.title),
+    });
+    let content;
+    try {
+      content = await streamCompletion({
+        baseUrl: this.baseUrl, apiKey: this.apiKey, fetchImpl: this.fetchImpl,
+        idleMs: 120_000, totalMs, stream: false,
+        body: { model: this.model, temperature: 0.3, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] },
+      });
+    } catch (error) {
+      error.durationMs = Date.now() - startedAt;
+      throw error;
+    }
+    const topics = parseTopicLines(content).map(item => normalizeTopicItem(item, this.model)).filter(Boolean).map(item => ({
+      ...item,
+      hotspotIds: matchEvidenceIds(item.title, item.angle, hotspots, 2),
+      articleIds: matchEvidenceIds(item.title, item.angle, articles, 2),
+      verificationNotes: '引用按标题与素材的相关度自动匹配，发布前请核实。',
+    }));
+    if (!topics.length) {
+      const error = new Error('模型没有返回可解析的选题行');
+      error.modelOutput = String(content ?? '').slice(0, 12000);
+      error.durationMs = Date.now() - startedAt;
+      throw error;
+    }
+    return { topics, content, durationMs: Date.now() - startedAt };
   }
 
   async #generateTopicsOnce({ prompt, profile, existingTitles, evidence, totalMs, attempt = 0, previousError = null, onStream = null }) {
@@ -406,6 +463,57 @@ export class ModelGateway {
       throw error;
     }
   }
+}
+
+
+/** 解析 `标题||分类||角度||摘要` 行式输出；容忍编号、项目符号、全角竖线。 */
+export function parseTopicLines(content) {
+  const topics = [];
+  for (const raw of String(content ?? '').split(/\r?\n/)) {
+    const line = raw.trim().replace(/^[-*•\s]+/, '').replace(/^\d+[.、)]\s*/, '');
+    if (!line) continue;
+    const parts = line.split(/\|\||｜｜|\|/).map(part => part.trim());
+    // 必须带字段分隔符，避免把散文句子误当成选题。
+    if (parts.length < 2) continue;
+    const title = (parts[0] ?? '').replace(/^#+\s*/, '').trim();
+    if (!title || title.length > 100) continue;
+    if (/^(标题|title)[:：]?$/i.test(title)) continue;
+    topics.push({
+      title,
+      category: parts[1] || '创作灵感',
+      angle: parts[2] || '',
+      summary: parts[3] || parts[2] || '',
+    });
+  }
+  const seen = new Set();
+  return topics.filter(topic => {
+    const key = topic.title.trim().toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, 8);
+}
+
+/** 用汉字二元组重合度把候选选题匹配到真实证据，保证引用都来自本次素材。 */
+export function matchEvidenceIds(title, angle, list, limit = 2) {
+  if (!Array.isArray(list) || !list.length) return [];
+  const text = `${title ?? ''} ${angle ?? ''}`;
+  const bigrams = value => {
+    const source = String(value ?? '').replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, '');
+    const grams = new Set();
+    for (let index = 0; index < source.length - 1; index += 1) grams.add(source.slice(index, index + 2));
+    return grams;
+  };
+  const target = bigrams(text);
+  const scored = list.map(item => {
+    const candidate = bigrams(item.title);
+    let score = 0;
+    for (const gram of candidate) if (target.has(gram)) score += 1;
+    return { item, score };
+  }).sort((left, right) => right.score - left.score);
+  const matched = scored.filter(entry => entry.score > 0).slice(0, limit).map(entry => entry.item.id);
+  if (matched.length) return matched;
+  return list.slice(0, Math.min(limit, 1)).map(item => item.id);
 }
 
 export { parseArticleJson };

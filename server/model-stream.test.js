@@ -46,7 +46,7 @@ test('generation, planning and polishing use streamed completions',async()=>{
 });
 
 // ---- 选题数组提取容错（模型结构漂移） ----
-import { extractTopicArray } from './model-gateway.js';
+import { extractTopicArray, parseTopicLines } from './model-gateway.js';
 
 test('选题数组提取兼容约定结构与常见别名', () => {
   const item = { title: 'T', category: 'C', summary: 'S', angle: 'A' };
@@ -92,14 +92,14 @@ test('选题生成失败时把模型原文、每次调用结果和真实次数�
   });
   await assert.rejects(gateway.generateTopics({ onAttempt: report => reports.push(report) }), error => {
     assert.match(error.message, /没有返回有效选题 JSON/);
-    assert.match(error.message, /已连续尝试 3 次/, '最终错误必须说明真实尝试次数，而不是「准备重试」');
+    assert.match(error.message, /已连续尝试 4 次/, '最终错误必须说明真实尝试次数（3 次 JSON + 1 次行式兜底）');
     assert.match(error.modelOutput, /抱歉，我无法按要求输出结构化结果/);
     return true;
   });
-  assert.equal(reports.length, 3, '每次模型调用都要上报');
+  assert.equal(reports.length, 4, '3 次 JSON 调用 + 1 次行式兜底都要上报');
   assert.ok(reports.every(report => report.ok === false));
   assert.ok(reports.every(report => report.modelOutput.includes('抱歉')));
-  assert.deepEqual(reports.map(report => report.attempt), [1, 2, 3]);
+  assert.deepEqual(reports.map(report => report.attempt), [1, 2, 3, 4]);
 });
 
 test('提前中止时也保留已经收到的散文，供失败界面展示', async () => {
@@ -344,4 +344,39 @@ test('选题字段支持中文键名（实测模型会把 title 写成「标题�
   assert.equal(topic.category, 'AI');
   assert.equal(topic.summary, '摘要文字');
   assert.equal(topic.angle, '切入角度');
+});
+
+test('JSON 通道全部失效时走行式兜底，并按文字重合度匹配真实证据', async () => {
+  const bodies = [];
+  const gateway = new ModelGateway({
+    baseUrl: 'https://example.test', apiKey: 'test', model: 'fixture',
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init.body);
+      bodies.push(body);
+      const isLineMode = String(body.messages?.[0]?.content ?? '').includes('两个竖线分隔');
+      if (isLineMode) {
+        return Response.json({ choices: [{ message: { content: '羽绒服比价脚本||AI工具||用Python抓价格||做一个比价小工具\n进博会选题||展会观察||看消费趋势||展会带来的机会' }, finish_reason: 'stop' }] });
+      }
+      // schema 通道始终返回散文（模拟网关忽略 response_format）
+      return sseResponse('下面按你的偏好写一篇成稿：# 深度好文\n\n这是一篇很长的文章正文。');
+    },
+  });
+  const topics = await gateway.generateTopics({
+    prompt: 'deepseek harness实战',
+    evidence: {
+      hotspots: [{ id: 'weibo-1', title: '商场看中羽绒服网上便宜一千' }, { id: 'douyin-13', title: '进博会激活消费新活力' }],
+      articles: [{ id: 'a1', title: '用 Python 做比价小工具' }],
+      requiresHotspots: true,
+    },
+  });
+  assert.equal(topics.length, 2);
+  assert.equal(bodies.some(body => String(body.messages?.[0]?.content ?? '').includes('两个竖线分隔')), true, '必须尝试行式兜底');
+  assert.equal(topics[0].hotspotIds.includes('weibo-1'), true, '按标题重合度匹配到羽绒服热点');
+  assert.ok(topics.every(topic => topic.articleIds.length > 0), '每个候选都要有阅读样本引用');
+  assert.ok(topics.every(topic => topic.title.trim().length > 0));
+});
+
+test('行式解析忽略散文与无分隔符行，保留合法选题', () => {
+  const topics = parseTopicLines('1. 羽绒服比价||AI||抓价格||小工具\n这是一句没有分隔符的散文\n\n- 热搜日报||自动化||定时抓取||简报');
+  assert.deepEqual(topics.map(item => item.title), ['羽绒服比价', '热搜日报']);
 });
