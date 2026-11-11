@@ -89,6 +89,10 @@ export const plugin = {
 - `generateTopics({prompt,profile,existingTitles,evidence})`：使用已配置模型，记录模型名称。`evidence.requiresHotspots:false` 允许不引用热点。
 - 返回 `recommendations` 最多 20 条：`{title,category,summary,angle,tags,score,reasoningSummary,verificationNotes,hotspotIds,articleIds}`。引用 ID 必须存在于本次 evidence。
 
-宿主在插件执行结束后统一校验引用、标题精确去重并入库。requiresHotspots/Articles 为 true 时必须引用对应证据；存在文章样本时必须引用文章。未知引用会被拒绝，不能用模型虚构来源。宿主统一补全状态、时间、UUID 和插件归属，不接受插件覆盖这些字段。
+宿主在插件执行结束后统一校验引用、标题精确去重并入库。
+
+引用校验对写法容错：证据 ID、名次（`#1`、`1`）、平台+名次（`weibo#1`、`微博热搜#1`、`微博热搜-1`）、证据标题都能确定性映射回证据 ID；同一写法命中多条证据时视为歧义并按未知处理，不做近似猜测。`hotspotIds` / `articleIds` 传单个字符串也接受。
+
+整批候选都因引用无法匹配被拒时，宿主会自动重新生成（最多 3 次，累计超过 150 秒即停），并在 `run.generationRetry` 里记录当前重试轮次。三次都没通过时错误信息给出候选数量、重试次数，被拒条目在 `rejected[].cited` 中保留模型实际写的引用，便于判断是模型漂移还是输入问题。只要有候选通过校验就正常入库，其余记为 `rejected`。requiresHotspots/Articles 为 true 时必须引用对应证据；存在文章样本时必须引用文章。未知引用会被拒绝，不能用模型虚构来源。宿主统一补全状态、时间、UUID 和插件归属，不接受插件覆盖这些字段。
 
 任务与选题均保存插件 ID、名称、版本。历史记录展示当时插件信息，停用或升级不会改写旧记录。进度、输入、推荐摘要及筛除原因由统一界面展示；这不是模型内部思维过程。旧版没有插件字段的记录仍可查看。

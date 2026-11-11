@@ -3,6 +3,109 @@ import {createBuiltInPlugins} from './plugin-registry.js';
 import {researchRange} from './topic-research-data.js';
 export {researchRange,parseHotBoard,fetchHotBoard,analyzeReading} from './topic-research-data.js';
 
+/** 归一化用于比对的标题/ID：去空白、去首尾 #、转小写。 */
+const normalizeKey = value => String(value ?? '').trim().replace(/^#+|#+$/g, '').replace(/\s+/g, ' ').toLowerCase();
+
+/**
+ * 为一批证据建「引用写法 → 证据 ID」的映射。
+ *
+ * 实测模型并不总是逐字复制 ID：常见写法有名次（`#1`、`1`）、平台+名次（`weibo#1`、
+ * `微博热搜#1`）和标题。这些写法能确定性地映射回证据，映射不唯一时按未知处理，
+ * 不做任何猜测——宁可拒绝，也不凭近似给候选配上不存在的来源。
+ */
+function citationAliases(list, { withRank = false } = {}) {
+  const map = new Map();
+  const add = (key, id) => {
+    if (!key) return;
+    const current = map.get(key);
+    // 同一个写法命中多条证据时标记为歧义，后续一律视为未知。
+    if (current === undefined) map.set(key, id);
+    else if (current !== id) map.set(key, null);
+  };
+  for (const item of list) {
+    add(normalizeKey(item.id), item.id);
+    add(normalizeKey(item.title), item.id);
+    if (withRank && Number.isFinite(Number(item.rank))) {
+      const rank = Number(item.rank);
+      // 证据 ID 自带平台前缀（weibo-1）：模型也常写成「weibo#1」。
+      const idPrefix = /^(.+)-\d+$/.exec(String(item.id))?.[1] ?? '';
+      for (const platform of [idPrefix, item.platform, item.platform ? String(item.platform).replace(/热搜|热榜/g, '') : '']) {
+        if (!platform) continue;
+        add(`${normalizeKey(platform)}#${rank}`, item.id);
+        add(`${normalizeKey(platform)}-${rank}`, item.id);
+      }
+      add(`#${rank}`, item.id);
+      add(String(rank), item.id);
+    }
+  }
+  return map;
+}
+
+/** 引用字段容错：模型可能直接给一个字符串而不是数组。 */
+function toTokenList(value) {
+  if (value === undefined || value === null) return [];
+  if (Array.isArray(value)) return value;
+  if (typeof value === 'string' || typeof value === 'number') return [value];
+  return null; // 其它类型视为格式无效
+}
+
+/** 把模型给的引用数组解析成证据 ID：返回命中的 ID 与无法解析的原始写法。 */
+function resolveCitations(tokens, aliases) {
+  const ids = [];
+  const unknown = [];
+  for (const token of toTokenList(tokens) ?? []) {
+    if (typeof token !== 'string' && typeof token !== 'number') { unknown.push(token); continue; }
+    const id = aliases.get(normalizeKey(token));
+    if (id) { if (!ids.includes(id)) ids.push(id); }
+    else unknown.push(token);
+  }
+  return { ids, unknown };
+}
+
+/**
+ * 校验候选选题：解析引用、去掉重复标题、按插件配置要求证据。
+ *
+ * 纯函数，不写库；生成阶段用它判断「这批候选有没有救」，入库阶段再跑一次同样的
+ * 判定，两处结论必然一致。
+ */
+export function validateCandidates({ recommendations, hotspots, articles, existingTitles, config }) {
+  const existing = new Set((existingTitles ?? []).map(normalizeKey));
+  const hotAliases = citationAliases(hotspots, { withRank: true });
+  const artAliases = citationAliases(articles);
+  const accepted = [];
+  const rejected = [];
+  for (const topic of recommendations ?? []) {
+    const cited = { hotspotIds: topic?.hotspotIds ?? [], articleIds: topic?.articleIds ?? [] };
+    const hotTokens = toTokenList(topic?.hotspotIds);
+    const artTokens = toTokenList(topic?.articleIds);
+    if (typeof topic?.title !== 'string' || !topic.title.trim() || hotTokens === null || artTokens === null) {
+      rejected.push({ title: typeof topic?.title === 'string' ? topic.title : '无标题候选', reason: '输出缺少标题或引用格式无效', cited });
+      continue;
+    }
+    const title = normalizeKey(topic.title);
+    if (existing.has(title)) {
+      rejected.push({ title: topic.title, reason: '与已有标题重复', cited });
+      continue;
+    }
+    const hot = resolveCitations(hotTokens, hotAliases);
+    const art = resolveCitations(artTokens, artAliases);
+    const matchedHotspots = hotspots.filter(item => hot.ids.includes(item.id));
+    const matchedArticles = articles.filter(item => art.ids.includes(item.id));
+    const problems = [];
+    if (hot.unknown.length) problems.push(`热点引用无法匹配：${hot.unknown.slice(0, 3).join('、')}`);
+    if (art.unknown.length) problems.push(`文章引用无法匹配：${art.unknown.slice(0, 3).join('、')}`);
+    if (config.requiresHotspots && !matchedHotspots.length) problems.push('没有引用任何热点');
+    if ((config.requiresArticles || articles.length > 0) && !matchedArticles.length) problems.push('没有引用任何阅读样本');
+    if (problems.length) {
+      rejected.push({ title: topic.title, reason: problems.join('；'), cited });
+      continue;
+    }
+    existing.add(title);
+    accepted.push({ topic, hotspots: matchedHotspots, articles: matchedArticles });
+  }
+  return { accepted, rejected };
+}
+
 export function createTopicResearch({store,modelGateway,hotSource,registry=createBuiltInPlugins({hotSource})}) {
   let active=null;
   for(const run of store.topicResearchRuns())if(run.status==='running'){run.status='failed';run.error='应用重启，任务已中断，请重新生成';store.saveTopicResearch(run);}
@@ -15,9 +118,15 @@ export function createTopicResearch({store,modelGateway,hotSource,registry=creat
       const current=run.steps[index];current.status='running';current.startedAt=new Date().toISOString();save(run);
       await work();current.status='succeeded';current.finishedAt=new Date().toISOString();save(run);
     };
+    const existingTitles=[...store.wechatResearchTitles(),...store.topics().map(item=>item.title)];
+    // 生成 + 引用校验的重试：模型漂移（引用了不存在的证据 ID）与结构漂移一样是随机的，
+    // 同一提示词重试通常就能恢复。以前这种失败直接判死并提示「请调整方向」，
+    // 把模型引用格式的问题错报成用户的选题方向问题。
+    let validation={accepted:[],rejected:[]};
+    let attempts=0;
     try{
       const result=await registry.invoke(plugin.manifest.id,'generate',{
-        prompt:run.prompt,profile:run.profile,range:run.range,existingTitles:[...store.wechatResearchTitles(),...store.topics().map(item=>item.title)],
+        prompt:run.prompt,profile:run.profile,range:run.range,existingTitles,
       },{
         step,
         readSnapshots:()=>store.wechatResearchSnapshots(),
@@ -30,26 +139,40 @@ export function createTopicResearch({store,modelGateway,hotSource,registry=creat
         },
         generateTopics:async input=>{
           if(!modelGateway.configured)throw new Error('尚未配置模型服务，请在设置中连接模型后重试');
-          run.model=modelGateway.model;save(run);return modelGateway.generateTopics(input);
+          run.model=modelGateway.model;
+          const startedAt=Date.now();
+          let lastTopics=[];
+          // 最多 3 次模型调用；每次都是完整的一次生成，超时就停，避免任务无限拖长。
+          for(let attempt=0;attempt<3;attempt+=1){
+            attempts+=1;
+            lastTopics=await modelGateway.generateTopics(input);
+            validation=validateCandidates({recommendations:lastTopics,hotspots:run.hotspots,articles:run.articles,existingTitles,config});
+            if(validation.accepted.length){delete run.generationRetry;run.rejected=validation.rejected;save(run);return lastTopics;}
+            if(attempt>=2||Date.now()-startedAt>150_000)break;
+            run.generationRetry=`引用校验未通过，正在第 ${attempt+2} 次生成`;
+            save(run);
+          }
+          delete run.generationRetry;
+          run.rejected=validation.rejected;
+          save(run);
+          // 返回最后一次候选而不是空数组：宿主校验阶段会重算出同样的拒绝原因，
+          // 错误信息里的候选数量才是真实值。
+          return lastTopics;
         },
       });
       if(!Array.isArray(result?.recommendations)||result.recommendations.length>20)throw new Error('插件必须返回不超过 20 条 recommendations');
       await step('host-validate',async()=>{
-        const existing=new Set([...store.topics().map(item=>item.title),...store.wechatResearchTitles()].map(title=>title.trim().toLowerCase()));
-        const saved=[];run.rejected=[];
-        for(const topic of result.recommendations){
-          if(typeof topic?.title!=='string'||!topic.title.trim()||(topic.hotspotIds!==undefined&&!Array.isArray(topic.hotspotIds))||(topic.articleIds!==undefined&&!Array.isArray(topic.articleIds))){run.rejected.push({title:typeof topic?.title==='string'?topic.title:'无标题候选',reason:'输出缺少标题或引用格式无效'});continue;}
-          const hotspots=run.hotspots.filter(item=>topic.hotspotIds?.includes(item.id));const articles=run.articles.filter(item=>topic.articleIds?.includes(item.id));
-          const unknown=(topic.hotspotIds||[]).some(id=>!run.hotspots.some(item=>item.id===id))||(topic.articleIds||[]).some(id=>!run.articles.some(item=>item.id===id));
-          if(existing.has(topic.title.trim().toLowerCase())||unknown||(config.requiresHotspots&&!hotspots.length)||((config.requiresArticles||run.articles.length>0)&&!articles.length)){
-            run.rejected.push({title:topic.title,reason:existing.has(topic.title.trim().toLowerCase())?'与已有标题重复':'缺少有效证据引用，或引用了不存在的证据'});continue;
-          }
-          existing.add(topic.title.trim().toLowerCase());
+        // 以插件最终返回的 candidates 为准重新校验：插件可以不经过 context.generateTopics
+        // 直接给出 recommendations，只依赖生成阶段算出的结果会漏掉这类插件。
+        validation=validateCandidates({recommendations:result.recommendations,hotspots:run.hotspots,articles:run.articles,existingTitles,config});
+        const saved=[];
+        for(const {topic,hotspots,articles} of validation.accepted){
           const sources=hotspots.length?hotspots.map(item=>({label:`${item.platform} · ${item.title}`,url:item.url,age:item.fetchedAt})):articles.map(item=>({label:`本机阅读记录 · ${item.title}`,url:'',age:item.lastObservedAt}));
           saved.push(store.saveTopic({...topic,title:topic.title.trim().slice(0,100),category:typeof topic.category==='string'?topic.category.slice(0,40):'创作灵感',summary:typeof topic.summary==='string'?topic.summary.slice(0,500):'',angle:typeof topic.angle==='string'?topic.angle.slice(0,300):'',tags:Array.isArray(topic.tags)?topic.tags.filter(tag=>typeof tag==='string').slice(0,5):[],score:Number.isFinite(topic.score)?Math.max(0,Math.min(100,topic.score)):null,status:'AI推荐',createdAt:new Date().toISOString(),id:randomUUID(),researchId:run.id,generator:run.plugin,evidence:{hotspots,articles,range:run.range},sources,verificationNotes:topic.verificationNotes||'推荐依据不等于事实核验，发布前请核实相关内容。'}));
         }
+        run.rejected=validation.rejected;
         run.results=saved.map(item=>({id:item.id,title:item.title,reasoningSummary:item.reasoningSummary,hotspotIds:item.hotspotIds,articleIds:item.articleIds}));run.topicIds=saved.map(item=>item.id);
-        if(!saved.length)throw new Error('没有通过引用校验与标题去重的选题，请调整方向后重试');
+        if(!saved.length)throw new Error(`本次 ${validation.rejected.length} 个候选都没通过引用校验（模型引用的证据 ID 与本次输入不匹配），已自动重试 ${attempts} 次。请重试或调整补充方向。`);
       });
       run.status='succeeded';
     }catch(error){
@@ -58,7 +181,7 @@ export function createTopicResearch({store,modelGateway,hotSource,registry=creat
       if(typeof error?.modelOutput==='string'&&error.modelOutput.trim())run.modelOutput=error.modelOutput.slice(0,800);
       const current=run.steps.find(item=>item.status==='running');if(current){current.status='failed';current.finishedAt=new Date().toISOString();}
     }
-    finally{run.finishedAt=new Date().toISOString();save(run);active=null;}
+    finally{delete run.generationRetry;run.finishedAt=new Date().toISOString();save(run);active=null;}
   }
   return {start(input={}){
     const pluginId=input.pluginId || registry.list().find(item=>item.enabled&&item.manifest.type==='topic-generator')?.manifest.id;

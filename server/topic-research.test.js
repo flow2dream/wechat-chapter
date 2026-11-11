@@ -50,3 +50,91 @@ test('不泄漏原文的失败不写 modelOutput 字段',async()=>{
  const {service,runs}=setup(async()=>{throw new Error('source offline');});const run=service.start();const done=await finish(runs,run.id);
  assert.equal('modelOutput' in done,false);
 });
+
+// ── 引用写法容错：模型不总是逐字复制证据 ID ──────────────────────────────
+import {validateCandidates} from './topic-research.js';
+// 两个平台名次不同，便于单独验证「名次」这一种写法；歧义场景另用 hotAmbiguous。
+const hotList=[{id:'weibo-1',title:'司美格鲁肽副作用',rank:1,platform:'微博热搜'},{id:'douyin-11',title:'金鸡奖颁奖典礼',rank:2,platform:'抖音热榜'}];
+const hotAmbiguous=[{id:'weibo-1',title:'话题甲',rank:1,platform:'微博热搜'},{id:'douyin-11',title:'话题乙',rank:1,platform:'抖音热榜'}];
+const artList=[{id:'a-1',title:'用 AI 整理会议记录',value:10}];
+const cfg={requiresHotspots:true,requiresArticles:false};
+const check=(topic,extra={})=>validateCandidates({recommendations:[topic],hotspots:hotList,articles:artList,existingTitles:[],config:cfg,...extra});
+
+test('引用容错：名次、平台+名次、标题都能确定性映射回证据 ID',()=>{
+ const forms=[['#1'],['1'],['weibo#1'],['微博热搜#1'],['微博热搜-1'],['司美格鲁肽副作用'],['weibo-1']];
+ for(const [form] of forms){
+  const {accepted,rejected}=check({title:`用${form}的选题`,hotspotIds:form,articleIds:['a-1']});
+  assert.equal(accepted.length,1,`写法 ${form} 应能匹配`);
+  assert.equal(accepted[0].hotspots[0].id,'weibo-1');
+  assert.equal(rejected.length,0);
+ }
+});
+
+test('引用容错：名次在不同平台间歧义时视为未知，不发散猜测',()=>{
+ // 两个平台都有 #1：`#1` 与 `1` 无法确定指向哪条，必须拒绝而不是随便挑一个
+ const {accepted,rejected}=validateCandidates({recommendations:[{title:'歧义引用',hotspotIds:['#1'],articleIds:['a-1']}],hotspots:hotAmbiguous,articles:artList,existingTitles:[],config:cfg});
+ assert.equal(accepted.length,0);
+ assert.match(rejected[0].reason,/热点引用无法匹配：#1/);
+});
+
+test('引用容错：无法匹配时记录模型实际写的引用，便于排查',()=>{
+ const {rejected}=check({title:'瞎编引用',hotspotIds:['不存在的热点'],articleIds:['a-1']});
+ assert.equal(rejected.length,1);
+ assert.deepEqual(rejected[0].cited,{hotspotIds:['不存在的热点'],articleIds:['a-1']});
+ assert.match(rejected[0].reason,/热点引用无法匹配：不存在的热点/);
+});
+
+test('引用校验区分「没引用」与「引用了不存在的 ID」两类原因',()=>{
+ const none=check({title:'没有引用',hotspotIds:[],articleIds:['a-1']});
+ assert.match(none.rejected[0].reason,/没有引用任何热点/);
+ const missing=check({title:'缺少阅读样本',hotspotIds:['weibo-1'],articleIds:[]});
+ assert.match(missing.rejected[0].reason,/没有引用任何阅读样本/);
+});
+
+test('引用校验：合法候选与不合法候选可同批共存',()=>{
+ const {accepted,rejected}=validateCandidates({recommendations:[
+  {title:'合法选题',hotspotIds:['weibo-1'],articleIds:['a-1']},
+  {title:'坏引用',hotspotIds:['x-999'],articleIds:['a-1']},
+  {title:'合法选题',hotspotIds:['douyin-11'],articleIds:['a-1']},
+ ],hotspots:hotList,articles:artList,existingTitles:[],config:cfg});
+ assert.equal(accepted.length,1,'同名重复的第三个候选应被去重拒绝');
+ assert.deepEqual(accepted[0].topic.title,'合法选题');
+ assert.equal(rejected.length,2);
+ assert.ok(rejected.some(r=>r.reason==='与已有标题重复'));
+});
+
+// ── 引用失败自动重试：不再把模型引用问题错报成用户方向问题 ────────────────
+test('引用校验全失败时自动重试，第二次成功即入库',async()=>{
+ const runs=new Map(),topics=[];
+ const store={topicResearchRuns:()=>[...runs.values()],saveTopicResearch:run=>runs.set(run.id,structuredClone(run)),getSetting:()=>({profile:'AI 实用方法'}),wechatResearchSnapshots:()=>rows,wechatResearchTitles:()=>[],topics:()=>topics,saveTopic:topic=>(topics.push(topic),topic)};
+ let calls=0;
+ const modelGateway={configured:true,model:'test',generateTopics:async()=>{
+  calls+=1;
+  if(calls===1)return [{title:'引用乱写的选题',hotspotIds:['不存在的ID'],articleIds:['也不存在']}];
+  return [{title:'第二次成功的选题',hotspotIds:['hot-1'],articleIds:['a']}];
+ }};
+ const service=createTopicResearch({store,modelGateway,hotSource:async()=>[hot]});
+ const run=service.start();const done=await finish(runs,run.id);
+ assert.equal(calls,2,'第一次引用无效后必须再生成一次');
+ assert.equal(done.status,'succeeded');
+ assert.equal(topics.length,1);
+ assert.equal(topics[0].title,'第二次成功的选题');
+ assert.equal(done.generationRetry,undefined,'完成后不应残留重试提示');
+});
+
+test('多次重试仍全部无效时给出准确原因与重试次数，并保留模型引用',async()=>{
+ const runs=new Map(),topics=[];
+ const store={topicResearchRuns:()=>[...runs.values()],saveTopicResearch:run=>runs.set(run.id,structuredClone(run)),getSetting:()=>({profile:'AI'}),wechatResearchSnapshots:()=>rows,wechatResearchTitles:()=>[],topics:()=>topics,saveTopic:topic=>(topics.push(topic),topic)};
+ let calls=0;
+ const modelGateway={configured:true,model:'test',generateTopics:async()=>{calls+=1;return [{title:`坏引用 ${calls}`,hotspotIds:['nope'],articleIds:['nope']}];}};
+ const service=createTopicResearch({store,modelGateway,hotSource:async()=>[hot]});
+ const run=service.start();const done=await finish(runs,run.id);
+ assert.equal(calls,3,'必须用满三次尝试');
+ assert.equal(done.status,'failed');
+ assert.equal(topics.length,0);
+ assert.match(done.error,/都没通过引用校验/);
+ assert.match(done.error,/已自动重试 3 次/);
+ assert.ok(!/请调整方向后重试$/.test(done.error),'不再把引用问题说成方向问题');
+ assert.equal(done.rejected.length,1);
+ assert.deepEqual(done.rejected[0].cited,{hotspotIds:['nope'],articleIds:['nope']});
+});
