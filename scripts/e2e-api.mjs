@@ -50,6 +50,12 @@ function startFakeModel() {
     let body = '';
     request.on('data', chunk => { body += chunk; });
     request.on('end', () => {
+      // 模型列表接口：供设置页「获取可用模型」使用。
+      if (String(request.url).endsWith('/models')) {
+        response.setHeader('Content-Type', 'application/json');
+        response.end(JSON.stringify({ data: [{ id: 'e2e-model-a' }, { id: 'e2e-model-b' }, { id: 'e2e-model-a' }] }));
+        return;
+      }
       let payload = {};
       try { payload = JSON.parse(body || '{}'); } catch { /* 非 JSON 请求体直接忽略 */ }
       const system = payload.messages?.[0]?.content ?? '';
@@ -216,6 +222,21 @@ try {
     assert.equal(overview.body.model.configured, true);
     assert.equal(overview.body.account.connected, false);
     assert.equal(overview.body.plugins.length > 0, true);
+  });
+
+  await check('GET /api/logs 记录运行日志，POST /api/model/models 列出可用模型', async () => {
+    const listed = await call('/api/model/models', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+    assert.equal(listed.status, 200);
+    assert.deepEqual(listed.body.models, ['e2e-model-a', 'e2e-model-b'], '模型列表需去重并去掉空项');
+    const logs = await call('/api/logs?limit=50');
+    assert.equal(logs.status, 200);
+    assert.ok(logs.body.items.length > 0, '应已记录接口调用日志');
+    assert.ok(logs.body.items.every(item => ['info', 'warn', 'error'].includes(item.level)));
+    const errors = await call('/api/logs?level=error');
+    assert.ok(errors.body.items.every(item => item.level === 'error'));
+    const cleared = await call('/api/logs', { method: 'DELETE' });
+    assert.equal(cleared.body.ok, true);
+    assert.equal((await call('/api/logs')).body.items.length, 0, '清空后不应残留日志');
   });
 
   // ── 2. 新建选题（经 RSS 插件真实抓取 → 引用校验 → 落库）─────────────────

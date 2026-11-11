@@ -314,3 +314,29 @@ test('backupDatabase rejects an empty copy instead of returning zero bytes', () 
   assert.throws(() => backupDatabase({ vacuumInto: target => writeFileSync(target, Buffer.alloc(0)) }), /备份文件为空/);
   assert.equal(statSync(tmpdir()).isDirectory(), true);
 });
+test('app logs append, filter, cap and clear', () => {
+  const { output } = inDatabase(`
+    store.appendLog({level:'info',source:'http',message:'GET /api/a → 200',detail:'耗时 5ms'});
+    store.appendLog({level:'error',source:'model',message:'模型调用失败',detail:'HTTP 500'});
+    store.appendLog({level:'info',source:'topic',message:'选题生成完成',detail:''});
+    console.log(JSON.stringify({
+      all: store.logs({limit:10}).length,
+      errors: store.logs({level:'error'}).map(item => item.message),
+      search: store.logs({query:'选题'}).map(item => item.message),
+      sourceSearch: store.logs({query:'model'}).length,
+      capped: store.logs({limit:9999}).length,
+      levelText: store.logs({level:'全部'}).length,
+      cleared: store.clearLogs(),
+      after: store.logs({limit:10}).length,
+    }));
+  `);
+  const result = lastJson(output);
+  assert.equal(result.all, 3);
+  assert.deepEqual(result.errors, ['模型调用失败']);
+  assert.deepEqual(result.search, ['选题生成完成']);
+  assert.equal(result.sourceSearch, 1);
+  assert.equal(result.capped, 3);
+  assert.equal(result.levelText, 3);
+  assert.equal(result.cleared, 3);
+  assert.equal(result.after, 0);
+});

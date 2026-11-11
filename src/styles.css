@@ -1463,3 +1463,30 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
   .topic-batch-result-head .icon-button { margin-left: 0; }
   .topic-selection-count { margin-left: 0; width: 100%; }
 }
+
+/* 设置页：模型列表选择 */
+.model-picker-row { display:flex; gap:8px; align-items:center; }
+.model-picker-row input { flex:1; min-width:0; }
+.model-fetch-button { flex:0 0 auto; white-space:nowrap; }
+.model-picker-error { display:block; margin-top:6px; color:#a35551; font-size:11px; }
+.model-option-list { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+.model-option { border:1px solid #dfe6d8; background:#fbfdfa; color:#4f6a58; border-radius:999px; padding:6px 12px; font-size:12px; cursor:pointer; }
+.model-option:hover { border-color:#b9cdbe; }
+.model-option.selected { background:#eef6ef; border-color:#8fb79a; color:#2f6349; font-weight:600; }
+
+/* 运行日志 */
+.log-toolbar { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin:18px 0 16px; }
+.log-toolbar .inline-search { flex:1; min-width:220px; }
+.log-list { display:grid; gap:8px; }
+.log-row { display:grid; grid-template-columns:130px 56px 90px minmax(0,1fr); gap:12px; align-items:start; padding:12px 14px; border:1px solid #e9eee9; border-radius:10px; background:#fff; }
+.log-row time { color:#8b9c90; font-size:11px; font-variant-numeric:tabular-nums; }
+.log-level { display:inline-flex; justify-content:center; font-size:11px; border-radius:999px; padding:2px 8px; background:#eef3ee; color:#57705f; }
+.log-level-info { background:#edf4ee; color:#4a7359; }
+.log-level-warn { background:#fdf3e5; color:#9a6b2f; }
+.log-level-error { background:#fdeceb; color:#a35551; }
+.log-source { font-size:11px; color:#698873; background:#f6f9f5; border-radius:6px; padding:2px 6px; align-self:start; }
+.log-copy { min-width:0; }
+.log-copy strong { display:block; font-size:12px; color:#3f5548; line-height:1.7; word-break:break-word; }
+.log-copy summary { margin-top:6px; font-size:11px; color:#8b9c90; cursor:pointer; }
+.log-copy pre { margin:8px 0 0; padding:10px; border:1px solid #eef1ec; border-radius:8px; background:#fbfdfb; color:#6a7d6f; font-size:11px; line-height:1.7; white-space:pre-wrap; word-break:break-word; max-height:220px; overflow:auto; }
+@media(max-width:680px){ .log-row { grid-template-columns:1fr; gap:6px; } .log-row time { order:-1; } }

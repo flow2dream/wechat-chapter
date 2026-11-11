@@ -20,6 +20,7 @@ import { ModelGateway } from './model-gateway.js';
 import { WechatPublisher } from './wechat-publisher.js';
 import { validateWechatSyncPayload } from './wechat-sync.js';
 import { normalizeArticleInput, normalizeArticlePatch, articleStatuses } from './article-patch.js';
+import { createLogger } from './app-logger.js';
 
 const app = express();
 const wechatPublisher = new WechatPublisher({ store });
@@ -28,7 +29,8 @@ for (const plugin of plugins.list()) {
   plugins.setEnabled(plugin.manifest.id, store.getSetting(`plugin:${plugin.manifest.id}`, plugin.enabled));
 }
 const modelGateway = new ModelGateway();
-const topicResearch = createTopicResearch({store,modelGateway,registry:plugins});
+const logger = createLogger({ store });
+const topicResearch = createTopicResearch({store,modelGateway,registry:plugins,logger});
 const agent = createAgentService({ registry: plugins, store, modelGateway });
 
 // 排期发布：复用审批通过后的发布流程（agent.publishApproved 一旦由发布链路提供即自动改走它）。
@@ -71,6 +73,16 @@ const serviceVersion = (() => {
 const port = Number(process.env.PORT ?? 3001);
 const host = process.env.HOST ?? '127.0.0.1';
 app.use(express.json({ limit: '2mb' }));
+// 请求日志：记录方法、路径、状态码与耗时；不记录头信息与正文。
+app.use((request, response, next) => {
+  const startedAt = Date.now();
+  response.on('finish', () => {
+    if (!String(request.path ?? '').startsWith('/api')) return;
+    if (request.path === '/api/logs') return; // 避免看日志本身产生日志
+    logger.request({ method: request.method, path: request.path, status: response.statusCode, durationMs: Date.now() - startedAt });
+  });
+  next();
+});
 
 app.get('/api/article-options', (_req,res)=>res.json({styles:articleStyles,sample:styleSample,plugins:plugins.list().filter(p=>p.manifest.type.startsWith('article-'))}));
 app.post('/api/article-preview',(req,res)=>{try{res.json({html:renderArticle(req.body)});}catch(e){res.status(400).json({error:e.message});}});
@@ -88,6 +100,46 @@ app.post('/api/article-tools/transform',async(req,res)=>{
 });
 
 app.get('/api/health', (_request, response) => response.json({ ok: true, service: 'publisher-api', version: serviceVersion, time: new Date().toISOString() }));
+
+// 日志页数据：按级别与关键词过滤，默认最近 200 条。
+app.get('/api/logs', (request, response) => {
+  const limit = Math.min(1000, Math.max(1, Number.parseInt(request.query.limit, 10) || 200));
+  const level = String(request.query.level ?? '').trim().slice(0, 20);
+  const query = String(request.query.q ?? '').trim().slice(0, 200);
+  const before = String(request.query.before ?? '').trim().slice(0, 40);
+  return response.json({ items: store.logs({ limit, level, query, before }) });
+});
+app.delete('/api/logs', (_request, response) => {
+  // 清空后不写日志，否则「刚清空就多出一条」会让人以为没清干净。
+  const removed = store.clearLogs();
+  return response.json({ ok: true, removed });
+});
+
+// 读取模型服务提供的可用模型列表，供设置页一键选择。
+app.post('/api/model/models', async (request, response) => {
+  const body = request.body ?? {};
+  const baseUrl = String(body.baseUrl || process.env.MODEL_BASE_URL || '').trim().replace(/\/$/, '');
+  const apiKey = String(body.apiKey || process.env.MODEL_API_KEY || '').trim();
+  if (!baseUrl) return response.status(400).json({ error: '请先填写模型服务地址' });
+  let parsed;
+  try { parsed = new URL(baseUrl); } catch { return response.status(400).json({ error: '模型服务地址无效' }); }
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return response.status(400).json({ error: '模型服务地址必须是 HTTP(S) 地址' });
+  if (!apiKey) return response.status(400).json({ error: '缺少模型 API Key，请先填写或保存密钥' });
+  try {
+    const upstream = await fetch(`${baseUrl}/models`, { headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(15_000) });
+    if (!upstream.ok) throw new Error(`模型服务返回 HTTP ${upstream.status}`);
+    const payload = await upstream.json();
+    const rows = Array.isArray(payload?.data) ? payload.data : Array.isArray(payload?.models) ? payload.models : [];
+    const models = rows.map(item => (typeof item === 'string' ? item : item?.id)).filter(id => typeof id === 'string' && id.trim()).map(id => id.trim());
+    const unique = [...new Set(models)];
+    if (!unique.length) throw new Error('模型服务没有返回可用模型');
+    logger.info('model', '读取可用模型', `${baseUrl} · ${unique.length} 个`);
+    return response.json({ models: unique, baseUrl });
+  } catch (error) {
+    logger.warn('model', '读取可用模型失败', `${baseUrl} · ${error.message}`);
+    return response.status(502).json({ error: `获取模型列表失败：${error.message}` });
+  }
+});
 
 app.get('/api/overview', (_request, response) => {
   const topics = store.topics();

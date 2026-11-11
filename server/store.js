@@ -44,6 +44,15 @@ db.exec(`
     data TEXT NOT NULL,
     created_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS app_logs (
+    id TEXT PRIMARY KEY,
+    level TEXT NOT NULL,
+    source TEXT NOT NULL,
+    message TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS app_logs_created_idx ON app_logs(created_at DESC);
 `);
 
 const staticTopicMigration = 'migration:remove_static_topics';
@@ -201,6 +210,32 @@ export const store = {
     db.prepare('INSERT INTO audit_events (id, data, created_at) VALUES (?, ?, ?)').run(event.id, JSON.stringify(event), event.createdAt);
   },
   audit: () => rows('audit_events'),
+  appendLog(entry) {
+    const record = {
+      id: entry.id ?? randomUUID(),
+      level: entry.level ?? 'info',
+      source: entry.source ?? 'app',
+      message: String(entry.message ?? '').slice(0, 500),
+      detail: String(entry.detail ?? '').slice(0, 4000),
+      createdAt: entry.createdAt ?? new Date().toISOString(),
+    };
+    db.prepare('INSERT INTO app_logs (id, level, source, message, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(record.id, record.level, record.source, record.message, record.detail, record.createdAt);
+    return record;
+  },
+  logs({ limit = 200, level = '', query = '', before = '' } = {}) {
+    const conditions = [];
+    const params = [];
+    if (level && level !== '全部' && level !== 'all') { conditions.push('level = ?'); params.push(level); }
+    if (query) { conditions.push('(message LIKE ? OR source LIKE ? OR detail LIKE ?)'); const like = `%${query}%`; params.push(like, like, like); }
+    if (before) { conditions.push('created_at < ?'); params.push(before); }
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const safeLimit = Math.max(1, Math.min(1000, Number.parseInt(limit, 10) || 200));
+    return db.prepare(`SELECT id, level, source, message, detail, created_at AS createdAt FROM app_logs ${where} ORDER BY created_at DESC LIMIT ${safeLimit}`).all(...params);
+  },
+  clearLogs() {
+    return db.prepare('DELETE FROM app_logs').run().changes;
+  },
   getSetting(key, fallback = null) {
     const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
     return row ? JSON.parse(row.value) : fallback;

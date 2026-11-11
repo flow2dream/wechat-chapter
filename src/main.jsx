@@ -10,18 +10,18 @@ import {
   Check, CheckCheck, ChevronDown, ChevronRight, CircleHelp, Clock3, Command, FileCheck2,
   CalendarClock, DatabaseBackup, Download, FileText, Filter, Gauge, Globe2, Headphones, Images, Layers3,
   LoaderCircle, LogOut, Menu, MoreHorizontal, PanelLeftClose, PauseCircle, Plus, Puzzle, RefreshCw, Rss, Search,
-  Send, Settings2, ShieldCheck, Sparkles, Tags,
+  ScrollText, Send, Settings2, ShieldCheck, Sparkles, Tags,
   ThumbsDown, ThumbsUp, Trash2, TrendingUp, Upload, WandSparkles, X,
 } from 'lucide-react';
 import './styles.css';
 import WechatAnalytics from './WechatAnalytics.jsx';
 import { displayedMetric, sortWechatContent } from './wechat-metrics.js';
 
-const pageIds = ['home', 'topics', 'articles', 'tasks', 'wechat', 'wechat-admin', 'plugins', 'settings'];
+const pageIds = ['home', 'topics', 'articles', 'tasks', 'wechat', 'wechat-admin', 'plugins', 'logs', 'settings'];
 const initialPage = () => pageIds.includes(window.location.hash.slice(1)) ? window.location.hash.slice(1) : 'home';
 const navGroups = [
   { label: '工作区', items: [{ id: 'home', label: '工作台', icon: Gauge }, { id: 'topics', label: '选题中心', icon: TrendingUp }, { id: 'articles', label: '文章库', icon: FileText }, { id: 'tasks', label: 'Agent 任务', icon: Bot }, { id: 'wechat', label: '公众号内容', icon: BookOpenText }, { id: 'wechat-admin', label: '公众号后台', icon: Globe2 }] },
-  { label: '管理', items: [{ id: 'plugins', label: '插件中心', icon: Puzzle }] },
+  { label: '管理', items: [{ id: 'plugins', label: '插件中心', icon: Puzzle }, { id: 'logs', label: '运行日志', icon: ScrollText }] },
 ];
 
 const stateLabel = {
@@ -342,7 +342,7 @@ function App() {
     return () => window.clearTimeout(timeout);
   }, [toast]);
 
-  const pageTitle = useMemo(() => ({ home: '工作台', topics: '选题中心', articles: '文章库', tasks: 'Agent 任务', wechat: '公众号内容', 'wechat-admin': '公众号后台', plugins: '插件中心', settings: '公众号设置' }[page]), [page]);
+  const pageTitle = useMemo(() => ({ home: '工作台', topics: '选题中心', articles: '文章库', tasks: 'Agent 任务', wechat: '公众号内容', 'wechat-admin': '公众号后台', plugins: '插件中心', logs: '运行日志', settings: '公众号设置' }[page]), [page]);
   const discoverTopics = async (topicPrompt = '', options = {}) => {
     setBusy(true);
     try {
@@ -478,6 +478,7 @@ function App() {
           status={wechatStatus} error={wechatError} viewportRef={wechatViewportRef}
           onOpen={openWechatLogin} onClose={() => window.wechatDesktop?.close().then(refreshWechatStatus)} onSignOut={signOutWechat}
         />}
+        {page === 'logs' && <LogsPage />}
         {page === 'plugins' && <PluginsPage plugins={plugins} onChange={async (id, enabled) => { try { await api(`/plugins/${id}`, { method: 'PATCH', body: { enabled } }); await refresh(); setToast(enabled ? '插件已启用' : '插件已停用'); } catch (error) { setToast(error.message, 'error'); } }} />}
         {page === 'settings' && <SettingsPage account={account} onSave={async values => { try { const saved = await api('/settings/account', { method: 'PUT', body: values }); await refresh(); setToast('账号设置已保存'); return saved; } catch (error) { setToast(error.message, 'error'); throw error; } }} desktopSupported={Boolean(window.wechatDesktop)} desktopConfig={desktopConfig} onSaveDesktopConfig={saveDesktopConfig} onImportDesktopConfig={importDesktopConfig} desktopConfigBusy={desktopConfigBusy} notify={setToast} />}
       </div>
@@ -1073,6 +1074,9 @@ function DesktopConfigForm({ supported, config, busy, onSave, onImport }) {
   const [clearImageApiKey,setClearImageApiKey]=useState(false);
   const [modelBaseUrl, setModelBaseUrl] = useState(config?.modelBaseUrl ?? '');
   const [modelName, setModelName] = useState(config?.modelName ?? '');
+  const [modelOptions, setModelOptions] = useState([]);
+  const [modelListBusy, setModelListBusy] = useState(false);
+  const [modelListError, setModelListError] = useState('');
   const [modelApiKey, setModelApiKey] = useState('');
   const [wechatAppId, setWechatAppId] = useState(config?.wechatAppId ?? '');
   const [wechatAppSecret, setWechatAppSecret] = useState('');
@@ -1103,7 +1107,7 @@ function DesktopConfigForm({ supported, config, busy, onSave, onImport }) {
       {config && config.encryptionAvailable === false && <div className="credential-box"><strong>系统安全存储不可用</strong><div className="credential-help">当前无法加密保存新的凭据，修改后可能无法持久化。请先解锁钥匙串或检查系统权限，再保存配置。</div></div>}
       <div className="desktop-import-row"><span>可从本机已有环境配置导入，只读取支持的模型与公众号字段。</span><button className="button secondary-button" onClick={onImport} disabled={busy}><FileText size={14} />导入 .env</button></div>
       <details className="studio-media"><summary>AI 配图服务（可选）{config?.imageApiKeyConfigured?' · 已配置':''}</summary><div className="desktop-config-grid"><label className="form-field"><span>图片服务地址</span><input value={imageBaseUrl} onChange={e=>setImageBaseUrl(e.target.value)} placeholder="https://provider.example/v1"/></label><label className="form-field"><span>图片模型</span><input value={imageModel} onChange={e=>setImageModel(e.target.value)}/></label><label className="form-field"><span>图片 API Key · 留空保留已存密钥</span><input type="password" autoComplete="new-password" value={imageApiKey} onChange={e=>{setImageApiKey(e.target.value);setClearImageApiKey(false);}}/></label><label><input type="checkbox" checked={clearImageApiKey} onChange={e=>{setClearImageApiKey(e.target.checked);if(e.target.checked){setImageBaseUrl('');setImageModel('');setImageApiKey('');}}}/>清除图片服务配置</label></div><p>支持 images/generations 接口，需返回 b64_json；生成的插图会标注 AI 来源。</p></details>
-      <div className="desktop-config-grid"><label className="form-field"><span>模型服务地址</span><input value={modelBaseUrl} onChange={event => setModelBaseUrl(event.target.value)} placeholder="https://provider.example/v1" /></label><label className="form-field"><span>模型名称</span><input value={modelName} onChange={event => setModelName(event.target.value)} placeholder="deepseek-v4.1-flash-1017" /></label><label className="form-field full-field"><span>模型 API Key {config?.modelApiKeyConfigured && <small>已加密保存；留空保持原值</small>}</span><input type="password" autoComplete="new-password" value={modelApiKey} onChange={event => { setModelApiKey(event.target.value); setClearModelApiKey(false); }} placeholder={config?.modelApiKeyConfigured ? '已保存，留空保持不变' : '输入模型 API Key'} /></label>{config?.modelApiKeyConfigured && <label className="desktop-clear-secret"><input type="checkbox" checked={clearModelApiKey} onChange={event => { const checked = event.target.checked; setClearModelApiKey(checked); if (checked) { setModelBaseUrl(''); setModelName(''); setModelApiKey(''); } }} />清除模型 API Key 和模型服务配置</label>}
+      <div className="desktop-config-grid"><label className="form-field"><span>模型服务地址</span><input value={modelBaseUrl} onChange={event => setModelBaseUrl(event.target.value)} placeholder="https://provider.example/v1" /></label><label className="form-field"><span>模型名称</span><div className="model-picker-row"><input value={modelName} onChange={event => setModelName(event.target.value)} placeholder="deepseek-v4.1-flash-1017" /><button type="button" className="button secondary-button model-fetch-button" disabled={modelListBusy} onClick={async () => { setModelListBusy(true); setModelListError(''); try { const result = await api('/model/models', { method: 'POST', body: { baseUrl: modelBaseUrl, apiKey: modelApiKey || undefined } }); const list = Array.isArray(result?.models) ? result.models : []; setModelOptions(list); if (!modelName && list.length) setModelName(list[0]); if (!list.length) setModelListError('模型服务没有返回可用模型'); } catch (error) { setModelListError(error.message); } finally { setModelListBusy(false); } }} aria-label="获取可用模型">{modelListBusy ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}获取可用模型</button></div>{modelListError && <small className="model-picker-error" role="alert">{modelListError}</small>}{modelOptions.length > 0 && <div className="model-option-list">{modelOptions.map(id => <button type="button" key={id} className={`model-option ${modelName === id ? 'selected' : ''}`} onClick={() => setModelName(id)} aria-label={`选择模型 ${id}`}>{id}</button>)}</div>}</label><label className="form-field full-field"><span>模型 API Key {config?.modelApiKeyConfigured && <small>已加密保存；留空保持原值</small>}</span><input type="password" autoComplete="new-password" value={modelApiKey} onChange={event => { setModelApiKey(event.target.value); setClearModelApiKey(false); }} placeholder={config?.modelApiKeyConfigured ? '已保存，留空保持不变' : '输入模型 API Key'} /></label>{config?.modelApiKeyConfigured && <label className="desktop-clear-secret"><input type="checkbox" checked={clearModelApiKey} onChange={event => { const checked = event.target.checked; setClearModelApiKey(checked); if (checked) { setModelBaseUrl(''); setModelName(''); setModelApiKey(''); } }} />清除模型 API Key 和模型服务配置</label>}
         <label className="form-field"><span>微信公众号 AppID</span><input value={wechatAppId} onChange={event => setWechatAppId(event.target.value)} placeholder="wx..." /></label><label className="form-field"><span>微信公众号 AppSecret {config?.wechatAppSecretConfigured && <small>已加密保存；留空保持原值</small>}</span><input type="password" autoComplete="new-password" value={wechatAppSecret} onChange={event => { setWechatAppSecret(event.target.value); setClearWechatAppSecret(false); }} placeholder={config?.wechatAppSecretConfigured ? '已保存，留空保持不变' : '输入微信公众号 AppSecret'} /></label>{config?.wechatAppSecretConfigured && <label className="desktop-clear-secret"><input type="checkbox" checked={clearWechatAppSecret} onChange={event => { const checked = event.target.checked; setClearWechatAppSecret(checked); if (checked) { setWechatAppId(''); setWechatAppSecret(''); } }} />清除公众号 AppID 和 AppSecret</label>}
         <label className="form-field full-field"><span>草稿封面素材 ID {config?.wechatThumbMediaIdConfigured && <small>已配置；留空保持原值</small>}</span><input value={wechatThumbMediaId} onChange={event => { setWechatThumbMediaId(event.target.value); setClearWechatThumbMediaId(false); }} placeholder={config?.wechatThumbMediaIdConfigured ? '已配置，留空保持不变' : '输入已上传到公众号的永久图片素材 ID'} /></label>{config?.wechatThumbMediaIdConfigured && <label className="desktop-clear-secret"><input type="checkbox" checked={clearWechatThumbMediaId} onChange={event => setClearWechatThumbMediaId(event.target.checked)} />清除已保存的封面素材 ID</label>}
       </div>
@@ -1111,6 +1115,61 @@ function DesktopConfigForm({ supported, config, busy, onSave, onImport }) {
       <div className="settings-save desktop-config-save"><span>保存后本地 API 会重启以加载新配置。</span><button className="button primary-button" onClick={save} disabled={busy}>{busy ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}保存加密配置</button></div>
     </>}
   </section>;
+}
+
+
+function LogsPage() {
+  const levels = ['全部', 'info', 'warn', 'error'];
+  const levelLabels = { info: '信息', warn: '警告', error: '错误' };
+  const [items, setItems] = useState([]);
+  const [level, setLevel] = useState('全部');
+  const [keyword, setKeyword] = useState('');
+  const [applied, setApplied] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const load = async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({ limit: '200' });
+      if (level !== '全部') params.set('level', level);
+      if (applied) params.set('q', applied);
+      const result = await api(`/logs?${params.toString()}`);
+      setItems(Array.isArray(result?.items) ? result.items : []);
+      setError('');
+    } catch (loadError) { setError(loadError.message); }
+    finally { setLoading(false); }
+  };
+  useEffect(() => { load(); }, [level, applied]);
+  useEffect(() => { const timer = window.setInterval(() => { load(); }, 5000); return () => window.clearInterval(timer); }, [level, applied]);
+  useEffect(() => { const timer = window.setTimeout(() => setApplied(keyword.trim()), 300); return () => window.clearTimeout(timer); }, [keyword]);
+  const clearAll = async () => {
+    setClearing(true);
+    try { await api('/logs', { method: 'DELETE' }); setConfirmClear(false); await load(); }
+    catch (clearError) { setError(clearError.message); }
+    finally { setClearing(false); }
+  };
+  return <>
+    <SectionTitle eyebrow="运行记录 / LOGS" title="运行日志" subtitle="记录接口请求、模型调用与任务状态，便于排查问题；不包含密钥和请求正文。" action={<button className="button secondary-button" onClick={load} disabled={loading}>{loading ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}刷新</button>} />
+    <div className="log-toolbar">
+      <div className="segmented">{levels.map(item => <button key={item} className={level === item ? 'selected' : ''} onClick={() => setLevel(item)}>{item === '全部' ? '全部' : levelLabels[item]}</button>)}</div>
+      <label className="inline-search"><Search size={15} /><input aria-label="搜索日志" value={keyword} onChange={event => setKeyword(event.target.value)} placeholder="搜索日志内容" /></label>
+      <button className="button danger-button" onClick={() => setConfirmClear(true)} disabled={!items.length}><Trash2 size={14} />清空日志</button>
+    </div>
+    {error && <p className="article-page-note" role="alert">日志加载失败：{error}</p>}
+    <div className="log-list">
+      {items.map(item => <article className={`log-row log-${item.level}`} key={item.id}>
+        <time>{formatDate(item.createdAt)}</time>
+        <span className={`log-level log-level-${item.level}`}>{levelLabels[item.level] ?? item.level}</span>
+        <code className="log-source">{item.source}</code>
+        <div className="log-copy"><strong>{item.message}</strong>{item.detail && <details><summary>详情</summary><pre>{item.detail}</pre></details>}</div>
+      </article>)}
+      {!items.length && !loading && <div className="empty-state"><div className="empty-icon"><ScrollText size={19} /></div><strong>还没有日志</strong><span>生成选题、发布文章或配置模型后，这里会记录运行情况。</span></div>}
+      {loading && !items.length && <div className="empty-state"><div className="empty-icon"><LoaderCircle size={19} className="spin" /></div><strong>正在加载日志…</strong></div>}
+    </div>
+    {confirmClear && <ConfirmDialog title="清空全部日志？" description="所有运行日志将被删除，操作不可撤销；正在运行的任务不受影响。" confirmLabel="清空日志" busy={clearing} onCancel={() => setConfirmClear(false)} onConfirm={clearAll} />}
+  </>;
 }
 
 function ArticleEditor({ article, onClose, onSave, onDeleteDraft, toast }) {

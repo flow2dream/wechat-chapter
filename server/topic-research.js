@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {createBuiltInPlugins} from './plugin-registry.js';
 import {researchRange} from './topic-research-data.js';
+import { nullLogger } from './app-logger.js';
 export {researchRange,parseHotBoard,fetchHotBoard,analyzeReading} from './topic-research-data.js';
 
 /** 归一化用于比对的标题/ID：去空白、去首尾 #、转小写。 */
@@ -106,7 +107,7 @@ export function validateCandidates({ recommendations, hotspots, articles, existi
   return { accepted, rejected };
 }
 
-export function createTopicResearch({store,modelGateway,hotSource,registry=createBuiltInPlugins({hotSource})}) {
+export function createTopicResearch({store,modelGateway,hotSource,registry=createBuiltInPlugins({hotSource}),logger=nullLogger}) {
   let active=null;
   for(const run of store.topicResearchRuns())if(run.status==='running'){run.status='failed';run.error='应用重启，任务已中断，请重新生成';store.saveTopicResearch(run);}
   const save=run=>store.saveTopicResearch(run);
@@ -156,6 +157,8 @@ export function createTopicResearch({store,modelGateway,hotSource,registry=creat
               // 每次模型调用都留档，包含提前中止时已经收到的正文。
               const savedReport={...report,attempt:(run.modelAttempts?.length??0)+1};
               run.modelAttempts=[...(run.modelAttempts??[]),savedReport];
+              const log=report.ok?logger.info:logger.warn;
+              log('model', `选题生成第 ${savedReport.attempt} 次${report.ok?'成功':'失败'}（${report.requestFormat||'json'}）`, String(report.error||'').slice(0,300));
               if(report.modelOutput)run.modelOutput=report.modelOutput.slice(0,12000);
               save(run);
             }});
@@ -187,11 +190,13 @@ export function createTopicResearch({store,modelGateway,hotSource,registry=creat
         }
         run.rejected=validation.rejected;
         run.results=saved.map(item=>({id:item.id,title:item.title,reasoningSummary:item.reasoningSummary,hotspotIds:item.hotspotIds,articleIds:item.articleIds}));run.topicIds=saved.map(item=>item.id);
+        logger.info('topic', `选题生成完成：入库 ${saved.length} 个`, `模式 ${run.plugin?.name} · 模型 ${run.model||'未知'}`);
         if(!saved.length)throw new Error(`本次 ${validation.rejected.length} 个候选都没通过引用校验（模型引用的证据 ID 与本次输入不匹配），已自动重试 ${Math.max(attempts,run.modelAttempts?.length??0)} 次。请重试或调整补充方向。`);
       });
       run.status='succeeded';
     }catch(error){
       run.status='failed';run.error=error.message;
+      logger.error('topic', '选题生成失败', String(error.message||'').slice(0,500));
       // 模型漂移时把原文留下来：失败界面只有一句结论，用户无法判断该改提示词还是重试。
       if(typeof error?.modelOutput==='string'&&error.modelOutput.trim())run.modelOutput=error.modelOutput.slice(0,12000);
       const current=run.steps.find(item=>item.status==='running');if(current){current.status='failed';current.finishedAt=new Date().toISOString();}
@@ -205,6 +210,8 @@ export function createTopicResearch({store,modelGateway,hotSource,registry=creat
     if(plugin.manifest.type!=='topic-generator')throw new Error('所选插件不是选题生成插件');
     if(active){if(active.plugin.id!==pluginId)throw new Error('另一个选题插件正在运行，请完成后切换');return active;}
     const run={id:randomUUID(),plugin:{id:plugin.manifest.id,name:plugin.manifest.name,version:plugin.manifest.version},status:'running',createdAt:new Date().toISOString(),range:researchRange(input),prompt:String(input.prompt||'').slice(0,500),profile:store.getSetting('account')?.profile||'',steps:[...plugin.manifest.topicGeneration.steps,{id:'host-validate',label:'引用校验与标题去重'}].map(item=>({...item,status:'pending'})),hotspots:[],articles:[],topicIds:[]};
-    save(run);active=run;void execute(run,plugin);return run;
+    save(run);active=run;
+    logger.info('topic', `开始生成选题：${plugin.manifest.name}`, `范围 ${run.range.start} ~ ${run.range.end}`);
+    void execute(run,plugin);return run;
   }};
 }

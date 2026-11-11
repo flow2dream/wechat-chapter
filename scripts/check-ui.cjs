@@ -51,6 +51,10 @@ const failedResearchFixture={id:'research-failed',status:'failed',createdAt:'202
  articles:[{id:'a',title:'用 AI 整理会议记录（测试样本）',mode:'区间日数据合计',metric:'阅读次数',value:350,days:3}],articleCount:1,topicIds:[],warnings:[],rejected:[],model:'演示模型',error:'模型没有返回有效选题 JSON：没有找到完整的 JSON 对象。实际返回：1. 选题一 2. 选题二（已连续尝试 3 次）',modelAttempts:[{attempt:1,ok:false,durationMs:41000,error:'模型返回了非 JSON 文本',modelOutput:'1. 选题一'},{attempt:2,ok:false,durationMs:18000,error:'模型返回了非 JSON 文本',modelOutput:'2. 选题二'},{attempt:3,ok:false,durationMs:12000,error:'模型没有返回有效选题 JSON',modelOutput:'3. 选题三'}],modelOutput:'1. 选题一\n2. 选题二\n3. 选题三'};
 const runningResearchFixture={id:'research-running',status:'running',createdAt:'2026-11-11T08:00:00Z',range:{start:'2026-11-02',end:'2026-11-11'},profile:'',prompt:'',plugin:{id:'topic-hot-reading',name:'热点＋阅读分析',version:'1.1.0'},steps:[{id:'hotspots',label:'聚合多平台热搜',status:'succeeded',startedAt:'2026-11-11T08:00:00Z',finishedAt:'2026-11-11T08:00:01Z'},{id:'reading',label:'分析近期阅读',status:'succeeded',startedAt:'2026-11-11T08:00:01Z',finishedAt:'2026-11-11T08:00:01Z'},{id:'generate',label:'AI 综合生成',status:'running',startedAt:'2026-11-11T08:00:01Z'},{id:'host-validate',label:'引用校验与标题去重',status:'pending'}],hotspots:[],articles:[],articleCount:0,topicIds:[],warnings:[],model:'演示模型',streamText:'{"topics":[{"title":"候选标题甲：用 OpenClaw 做热榜日报"},{"title":"候选标题乙：用 Python 做数据整理"}'};
 let researchMode='done';
+const logFixtures=[
+ {id:'log-1',level:'info',source:'http',message:'GET /api/articles → 200',detail:'耗时 12ms',createdAt:'2026-11-11T12:00:00Z'},
+ {id:'log-2',level:'error',source:'model',message:'模型调用失败：HTTP 500',detail:'模型服务返回 HTTP 500',createdAt:'2026-11-11T11:59:00Z'},
+];
 
 // ── 新增功能夹具（排期 / 恢复 / 封面 / 草稿 / 分页 / 导出 / RSS / 删除）──────
 // 26 篇文章用于触发 20/页的分页；其中两篇带封面，便于校验封面区。
@@ -108,6 +112,9 @@ const server = http.createServer((req,res)=>{
   else if(url.pathname==='/api/articles') data=articleFixtures.filter(a=>!deletedArticles.includes(a.id));
   else if(url.pathname==='/api/articles/summary') data={items:articleSummaries(),statuses:articleSummaries().reduce((acc,item)=>{acc[item.status]=(acc[item.status]??0)+1;return acc;},{})};
   else if(url.pathname.startsWith('/api/articles/') && req.method==='GET') data=articleFixtures.find(item=>item.id===url.pathname.split('/')[3])??articleFixtures[0];
+  else if(url.pathname==='/api/logs' && req.method==='GET'){const level=url.searchParams.get('level')??'';const q=(url.searchParams.get('q')??'').toLowerCase();data={items:logFixtures.filter(item=>(!level||level==='全部'||item.level===level)&&(!q||`${item.message} ${item.source} ${item.detail}`.toLowerCase().includes(q)))};}
+  else if(url.pathname==='/api/logs' && req.method==='DELETE'){const removed=logFixtures.length;logFixtures.length=0;data={ok:true,removed};}
+  else if(url.pathname==='/api/model/models') data={models:['demo-model-1','demo-model-2']};
   else if(url.pathname==='/api/overview') data={stats:{topics:0,articles:0,pendingApproval:0,published:0},topics:[],articles:articleSummaries().slice(0,5),workflows:taskSummaries().slice(0,6),model:{configured:false}};
   else if(url.pathname==='/api/settings/account') data=account;
   else if(url.pathname==='/api/topics') data=topicFixtures.filter(item=>!removedTopicIds.includes(item.id));
@@ -461,6 +468,40 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
     }
   }
   win.setContentSize(1440,1100);
+
+  // ⑥ 运行日志页：列表、级别筛选、详情展开、清空确认
+  await win.loadURL(`http://127.0.0.1:${server.address().port}/#logs`);await pause(700);
+  assert.equal(await run("document.querySelectorAll('.log-row').length"),2,'日志页应渲染 2 条日志');
+  assert.ok(await run("document.querySelector('.log-row.log-error .log-level').textContent.includes('错误')"),'错误级别需有可读标签');
+  await run("document.querySelector('.log-copy details summary').click()");await pause(150);
+  assert.ok(await run("document.querySelector('.log-copy pre').textContent.includes('耗时')"),'日志详情可展开');
+  await run("[...document.querySelectorAll('.log-toolbar .segmented button')].find(b=>b.textContent==='错误').click()");await pause(500);
+  assert.equal(await run("document.querySelectorAll('.log-row').length"),1,'按错误级别筛选后只剩 1 条');
+  await run("document.querySelector('.log-toolbar .danger-button').click()");await pause(200);
+  assert.ok(await run("Boolean(document.querySelector('.confirm-dialog'))"),'清空日志需二次确认');
+  await run("document.querySelector('.confirm-actions .secondary-button').click()");await pause(150);
+  const logsWin = new BrowserWindow({width:1440,height:1100,show:false,webPreferences:{contextIsolation:true,nodeIntegration:false}});
+  try {
+    await logsWin.loadURL(`http://127.0.0.1:${server.address().port}/#logs`);await pause(900);
+    fs.writeFileSync(path.join(out,'logs-desktop.png'),(await logsWin.webContents.capturePage()).toPNG());
+  } finally { logsWin.destroy(); }
+
+  // ⑦ 设置页：获取可用模型（需要 preload 模拟桌面环境）
+  const preloadPath = path.join(out,'logs-preload.cjs');
+  fs.writeFileSync(preloadPath, `const {contextBridge}=require('electron');contextBridge.exposeInMainWorld('wechatDesktop',{getConfig:async()=>({modelBaseUrl:'http://127.0.0.1:9/v1',modelName:'old-model',modelApiKeyConfigured:true,encryptionAvailable:true}),saveConfig:async c=>c,importEnvConfig:async()=>({canceled:true}),setBounds(){},close:async()=>{},open:async()=>{},getStatus:async()=>({open:false,loggedIn:false}),onStatus:()=>()=>{},onSyncProgress:()=>()=>{},syncCurrentPage:async()=>({}),importCsv:async()=>({canceled:true}),signOut:async()=>{},openArticle:async()=>{}});`);
+  const desktopWin = new BrowserWindow({width:1440,height:1100,show:false,webPreferences:{contextIsolation:true,nodeIntegration:false,preload:preloadPath}});
+  const desktopErrors=[];desktopWin.webContents.on('console-message',event=>{if(event.level==='error')desktopErrors.push(event.message)});
+  try {
+    await desktopWin.loadURL(`http://127.0.0.1:${server.address().port}/#settings`);await pause(900);
+    const desktopRun = script => desktopWin.webContents.executeJavaScript(script,true);
+    assert.ok(await desktopRun("Boolean(document.querySelector('.model-fetch-button'))"),'设置页需有获取可用模型按钮');
+    await desktopRun("document.querySelector('.model-fetch-button').click()");await pause(700);
+    assert.equal(await desktopRun("document.querySelectorAll('.model-option').length"),2,'应列出 2 个可用模型');
+    assert.ok(await desktopRun("document.querySelector('.model-option-list').textContent.includes('demo-model-2')"));
+    await desktopRun("[...document.querySelectorAll('.model-option')].find(b=>b.textContent==='demo-model-2').click()");await pause(200);
+    assert.equal(await desktopRun("document.querySelector('.model-picker-row input').value"),'demo-model-2','点击模型应回填到输入框');
+    fs.writeFileSync(path.join(out,'settings-model-picker.png'),(await desktopWin.webContents.capturePage()).toPNG());
+  } finally { desktopWin.destroy(); }
 
   assert.deepEqual(errors,[]);console.log(`Screenshots: ${out}`);console.log('UI PASS: chart 9/1/0 points, metric switching, reading sort across pages and page reset, pagination, fixed settings, 390/1024/1440 layouts, error retry, no console errors');
   console.log('新功能 UI PASS: 文章库分页(20/页, 共 26 篇 2 页) + 每行删除确认、编辑器封面区(2 项素材)与草稿删除、unknown 恢复横幅/按钮、排期横幅+取消排期、审批定时控件(未选时间禁用)、调度器状态条、设置页导出/备份/RSS 回填/2 个发布参数开关，均在 390/1024/1440 三档无溢出');

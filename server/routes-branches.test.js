@@ -1,4 +1,5 @@
 import test from 'node:test';
+import http from 'node:http';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -327,4 +328,63 @@ test('GET /api/audit caps the response at 100 events', async () => {
     assert.equal(audit.status, 200);
     assert.equal(audit.body.length, 100);
   });
+});
+test('GET /api/logs returns recent entries and DELETE clears them', async () => {
+  await withServer({ seedScript: seedArticles }, async ({ call }) => {
+    const created = await call('/api/articles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: '日志验证文章' }) });
+    assert.equal(created.status, 201);
+    const logs = await call('/api/logs?limit=20');
+    assert.equal(logs.status, 200);
+    assert.ok(Array.isArray(logs.body.items));
+    assert.ok(logs.body.items.some(item => String(item.message).includes('/api/articles')), '请求日志必须包含接口调用');
+    const errors = await call('/api/logs?level=error');
+    assert.equal(errors.status, 200);
+    assert.ok(errors.body.items.every(item => item.level === 'error'));
+    const keyword = await call('/api/logs?q=articles');
+    assert.ok(keyword.body.items.length > 0);
+    const cleared = await call('/api/logs', { method: 'DELETE' });
+    assert.equal(cleared.body.ok, true);
+    assert.ok(cleared.body.removed > 0);
+    assert.deepEqual((await call('/api/logs')).body.items.length, 0);
+  });
+});
+
+test('POST /api/model/models lists models from the configured service', async () => {
+  const upstream = http.createServer((request, response) => {
+    if (request.url === '/v1/models') {
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({ data: [{ id: 'model-a' }, { id: 'model-b' }, { id: 'model-a' }, { id: '' }] }));
+      return;
+    }
+    response.writeHead(404); response.end('{}');
+  });
+  await new Promise(done => upstream.listen(0, '127.0.0.1', done));
+  const baseUrl = `http://127.0.0.1:${upstream.address().port}/v1`;
+  try {
+    await withServer({ seedScript: seedArticles, env: { MODEL_BASE_URL: baseUrl, MODEL_API_KEY: 'test-key' } }, async ({ call }) => {
+      const listed = await call('/api/model/models', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+      assert.equal(listed.status, 200);
+      assert.deepEqual(listed.body.models, ['model-a', 'model-b'], '去重并去掉空 id');
+      const badUrl = await call('/api/model/models', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ baseUrl: 'ftp://x' }) });
+      assert.equal(badUrl.status, 400);
+      assert.match(badUrl.body.error, /HTTP\(S\)/);
+    });
+  } finally {
+    await new Promise(done => upstream.close(done));
+  }
+});
+
+test('POST /api/model/models reports upstream failure instead of faking a list', async () => {
+  const upstream = http.createServer((_request, response) => { response.writeHead(500); response.end('{"error":"boom"}'); });
+  await new Promise(done => upstream.listen(0, '127.0.0.1', done));
+  const baseUrl = `http://127.0.0.1:${upstream.address().port}/v1`;
+  try {
+    await withServer({ seedScript: seedArticles, env: { MODEL_BASE_URL: baseUrl, MODEL_API_KEY: 'k' } }, async ({ call }) => {
+      const failed = await call('/api/model/models', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) });
+      assert.equal(failed.status, 502);
+      assert.match(failed.body.error, /获取模型列表失败/);
+    });
+  } finally {
+    await new Promise(done => upstream.close(done));
+  }
 });
