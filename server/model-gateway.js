@@ -42,6 +42,44 @@ function parseJsonObject(content, label) {
 const topicArrayKeys = ['topics', 'recommendations', 'items', 'list', 'results', 'candidates', 'suggestions', 'topicList', 'topicCandidates', 'data', '选题', '选题建议', '候选选题'];
 
 /**
+ * 选题响应的严格结构。
+ *
+ * 实测该网关支持 `response_format: json_schema`：开启后模型不再返回
+ * accountProfileInference / recommendedTopics 这类报告外壳，也不会漏掉
+ * hotspotIds、articleIds。字段全部 required，避免模型自行省略引用。
+ */
+const topicResponseSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['topics'],
+  properties: {
+    topics: {
+      type: 'array',
+      minItems: 0,
+      maxItems: 8,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['title', 'category', 'summary', 'angle', 'tags', 'score', 'reasoningSummary', 'hotspotIds', 'articleIds', 'verificationNotes'],
+        properties: {
+          title: { type: 'string' },
+          category: { type: 'string' },
+          summary: { type: 'string' },
+          angle: { type: 'string' },
+          tags: { type: 'array', maxItems: 3, items: { type: 'string' } },
+          score: { type: 'number', minimum: 0, maximum: 100 },
+          reasoningSummary: { type: 'string' },
+          hotspotIds: { type: 'array', maxItems: 5, items: { type: 'string' } },
+          articleIds: { type: 'array', maxItems: 5, items: { type: 'string' } },
+          verificationNotes: { type: 'string' },
+        },
+      },
+    },
+  },
+};
+
+
+/**
  * 模型对字段名也会漂移：实测同一份提示词下 4/6 次把 title 写成「标题」。
  * 这里只做键名映射，取不到就当作没有，不猜内容。
  */
@@ -261,7 +299,7 @@ export class ModelGateway {
           prompt, profile, existingTitles, evidence, attempt, previousError: lastError,
           totalMs: Math.min(180_000, remaining),
         });
-        const report = { attempt: attempt + 1, ok: true, durationMs: Date.now() - attemptStartedAt, modelOutput: String(content ?? '').slice(0, 4000) };
+        const report = { attempt: attempt + 1, ok: true, durationMs: Date.now() - attemptStartedAt, modelOutput: String(content ?? '').slice(0, 12000) };
         attempts.push(report);
         if (onAttempt) await onAttempt(report);
         return topics;
@@ -272,7 +310,7 @@ export class ModelGateway {
           ok: false,
           durationMs: Date.now() - attemptStartedAt,
           error: error.message,
-          modelOutput: String(error.modelOutput ?? '').slice(0, 4000),
+          modelOutput: String(error.modelOutput ?? '').slice(0, 12000),
         };
         attempts.push(report);
         if (onAttempt) await onAttempt(report);
@@ -307,7 +345,7 @@ export class ModelGateway {
         model: this.model,
         // 选题首先要求结构稳定；重试进一步降低随机性，并换用纠错提示。
         temperature: attempt === 0 ? 0.3 : 0.15,
-        response_format: { type: 'json_object' },
+        response_format: { type: 'json_schema', json_schema: { name: 'topic_candidates', strict: true, schema: topicResponseSchema } },
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: JSON.stringify({ preference: prompt, accountProfile: profile, avoidRepeatingTitles: existingTitles.slice(0, 60), evidence }) },
@@ -318,9 +356,23 @@ export class ModelGateway {
       const extracted = extractTopicArray(content);
       const normalized = extracted.map(topic => normalizeTopicItem(topic, this.model)).filter(Boolean).slice(0, 8);
       if (!normalized.length) throw new Error('模型返回的选题缺少可用标题，请重试或调整补充方向');
+      if (evidence) {
+        const allowedHotspots = new Set((evidence.hotspots ?? []).map(item => item.id));
+        const allowedArticles = new Set((evidence.articles ?? []).map(item => item.id));
+        const requiresHotspots = evidence.requiresHotspots !== false;
+        const requiresArticles = allowedArticles.size > 0;
+        for (const topic of normalized) {
+          if (requiresHotspots && !topic.hotspotIds.length) throw new Error(`选题「${topic.title}」没有引用任何热点`);
+          if (requiresArticles && !topic.articleIds.length) throw new Error(`选题「${topic.title}」没有引用任何阅读样本`);
+          const unknownHotspots = topic.hotspotIds.filter(id => !allowedHotspots.has(id));
+          const unknownArticles = topic.articleIds.filter(id => !allowedArticles.has(id));
+          if (unknownHotspots.length) throw new Error(`选题「${topic.title}」引用了不存在的热点：${unknownHotspots.slice(0, 3).join('、')}`);
+          if (unknownArticles.length) throw new Error(`选题「${topic.title}」引用了不存在的阅读样本：${unknownArticles.slice(0, 3).join('、')}`);
+        }
+      }
       return { topics: normalized, content };
     } catch (error) {
-      if (!error.modelOutput) error.modelOutput = String(content ?? '').slice(0, 4000);
+      if (!error.modelOutput) error.modelOutput = String(content ?? '').slice(0, 12000);
       throw error;
     }
   }

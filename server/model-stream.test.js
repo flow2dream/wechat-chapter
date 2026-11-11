@@ -145,6 +145,69 @@ test('选题提示只有一条系统消息，并把引用字段与重试纠正�
   assert.equal(bodies[0].temperature, 0.3);
   assert.equal(bodies[1].temperature, 0.15, '重试降低随机性');
   assert.match(bodies[1].messages[0].content, /上一次生成未通过/);
+  for (const body of bodies) {
+    assert.equal(body.response_format.type, 'json_schema', '选题必须用严格 schema，避免报告型外壳');
+    const schema = body.response_format.json_schema.schema;
+    assert.deepEqual(schema.required, ['topics']);
+    assert.deepEqual(schema.properties.topics.items.required, ['title', 'category', 'summary', 'angle', 'tags', 'score', 'reasoningSummary', 'hotspotIds', 'articleIds', 'verificationNotes']);
+  }
+});
+
+test('网关内检查引用字段：漏掉阅读样本引用时带原因重试', async () => {
+  const bodies = [];
+  const gateway = new ModelGateway({
+    baseUrl: 'https://example.test', apiKey: 'test', model: 'fixture',
+    fetchImpl: async (url, init) => {
+      bodies.push(JSON.parse(init.body));
+      const topic = bodies.length === 1
+        ? { title: '只引用了热点', category: 'AI', summary: 'S', angle: 'A', tags: [], score: 80, reasoningSummary: 'R', hotspotIds: ['h1'], articleIds: [] }
+        : { title: '补齐引用', category: 'AI', summary: 'S', angle: 'A', tags: [], score: 80, reasoningSummary: 'R', hotspotIds: ['h1'], articleIds: ['a1'] };
+      return sseResponse(JSON.stringify({ topics: [topic] }));
+    },
+  });
+  const topics = await gateway.generateTopics({ evidence: { hotspots: [{ id: 'h1' }], articles: [{ id: 'a1' }], requiresHotspots: true } });
+  assert.equal(bodies.length, 2);
+  assert.equal(topics[0].title, '补齐引用');
+  assert.match(bodies[1].messages[0].content, /没有引用任何阅读样本/);
+});
+
+test('标题为空时重试，重试成功后才返回可用标题', async () => {
+  let calls = 0;
+  const gateway = new ModelGateway({
+    baseUrl: 'https://example.test', apiKey: 'test', model: 'fixture',
+    fetchImpl: async () => {
+      calls += 1;
+      const title = calls === 1 ? '   ' : '可用标题：用 Python 做一次数据整理';
+      return sseResponse(JSON.stringify({ topics: [{ title, category: 'AI', summary: 'S', angle: 'A', tags: [], score: 80, reasoningSummary: 'R' }] }));
+    },
+  });
+  const [topic] = await gateway.generateTopics({});
+  assert.equal(calls, 2);
+  assert.equal(topic.title, '可用标题：用 Python 做一次数据整理');
+});
+
+test('超长标题截断到 100 字，不把整篇句子塞进列表', async () => {
+  const gateway = new ModelGateway({
+    baseUrl: 'https://example.test', apiKey: 'test', model: 'fixture',
+    fetchImpl: async () => sseResponse(JSON.stringify({ topics: [{ title: '标'.repeat(200), category: 'AI', summary: 'S', angle: 'A', tags: [], score: 80, reasoningSummary: 'R' }] })),
+  });
+  const [topic] = await gateway.generateTopics({});
+  assert.equal(topic.title.length, 100);
+});
+
+test('网关内检查引用 ID：引用不存在的证据时重试，不进入入库', async () => {
+  let calls = 0;
+  const gateway = new ModelGateway({
+    baseUrl: 'https://example.test', apiKey: 'test', model: 'fixture',
+    fetchImpl: async () => {
+      calls += 1;
+      const articleIds = calls === 1 ? ['不存在-文章'] : ['a1'];
+      return sseResponse(JSON.stringify({ topics: [{ title: '引用检查', category: 'AI', summary: 'S', angle: 'A', tags: [], score: 80, reasoningSummary: 'R', hotspotIds: ['h1'], articleIds }] }));
+    },
+  });
+  const topics = await gateway.generateTopics({ evidence: { hotspots: [{ id: 'h1' }], articles: [{ id: 'a1' }], requiresHotspots: true } });
+  assert.equal(calls, 2);
+  assert.deepEqual(topics[0].articleIds, ['a1']);
 });
 
 test('选题数组提取兼容模型自造的报告型结构（本次线上失败的原始形态）', () => {

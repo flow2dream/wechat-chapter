@@ -86,7 +86,7 @@ export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idle
     return partialContent;
   } catch(error){
     const failure = timeoutReason ? new Error(timeoutReason) : error;
-    if (!failure.modelOutput && partialContent.trim()) failure.modelOutput = partialContent.slice(0, 4000);
+    if (!failure.modelOutput && partialContent.trim()) failure.modelOutput = partialContent.slice(0, 12000);
     throw failure;
   } finally {
     clearTimeout(idleTimer);clearTimeout(totalTimer);

@@ -149,7 +149,7 @@ export function createTopicResearch({store,modelGateway,hotSource,registry=creat
               // 每次模型调用都留档，包含提前中止时已经收到的正文。
               const savedReport={...report,attempt:(run.modelAttempts?.length??0)+1};
               run.modelAttempts=[...(run.modelAttempts??[]),savedReport];
-              if(report.modelOutput)run.modelOutput=report.modelOutput.slice(0,4000);
+              if(report.modelOutput)run.modelOutput=report.modelOutput.slice(0,12000);
               save(run);
             }});
             validation=validateCandidates({recommendations:lastTopics,hotspots:run.hotspots,articles:run.articles,existingTitles,config});
@@ -184,7 +184,7 @@ export function createTopicResearch({store,modelGateway,hotSource,registry=creat
     }catch(error){
       run.status='failed';run.error=error.message;
       // 模型漂移时把原文留下来：失败界面只有一句结论，用户无法判断该改提示词还是重试。
-      if(typeof error?.modelOutput==='string'&&error.modelOutput.trim())run.modelOutput=error.modelOutput.slice(0,4000);
+      if(typeof error?.modelOutput==='string'&&error.modelOutput.trim())run.modelOutput=error.modelOutput.slice(0,12000);
       const current=run.steps.find(item=>item.status==='running');if(current){current.status='failed';current.finishedAt=new Date().toISOString();}
     }
     finally{delete run.generationRetry;run.finishedAt=new Date().toISOString();save(run);active=null;}
