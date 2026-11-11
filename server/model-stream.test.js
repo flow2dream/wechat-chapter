@@ -183,6 +183,35 @@ test('网关内检查引用字段：漏掉阅读样本引用时带原因重试',
   assert.match(bodies[1].messages[0].content, /没有引用任何阅读样本/);
 });
 
+test('批内个别候选引用不合格时只剔除该条，其余照常返回且不重试', async () => {
+  let calls = 0;
+  const gateway = new ModelGateway({
+    baseUrl: 'https://example.test', apiKey: 'test', model: 'fixture',
+    fetchImpl: async () => {
+      calls += 1;
+      return sseResponse(JSON.stringify({ topics: [
+        { title: '合格候选', category: 'AI', summary: 'S', angle: 'A', tags: [], score: 80, reasoningSummary: 'R', hotspotIds: ['h1'], articleIds: ['a1'] },
+        { title: '没带热点', category: 'AI', summary: 'S', angle: 'A', tags: [], score: 70, reasoningSummary: 'R', hotspotIds: [], articleIds: ['a1'] },
+      ] }));
+    },
+  });
+  const topics = await gateway.generateTopics({ evidence: { hotspots: [{ id: 'h1' }], articles: [{ id: 'a1' }], requiresHotspots: true } });
+  assert.equal(calls, 1, '有合格候选时不应重试');
+  assert.deepEqual(topics.map(item => item.title), ['合格候选']);
+  assert.equal(gateway.lastRejected.length, 1);
+  assert.match(gateway.lastRejected[0].reason, /没有引用任何热点/);
+});
+
+test('模型把响应包成 {type,content} 时拆开继续解析', async () => {
+  const inner = JSON.stringify({ topics: [{ title: '解包后的选题', category: 'AI', summary: 'S', angle: 'A', tags: [], score: 80, reasoningSummary: 'R' }] });
+  const gateway = new ModelGateway({
+    baseUrl: 'https://example.test', apiKey: 'test', model: 'fixture',
+    fetchImpl: async () => sseResponse(JSON.stringify({ type: 'json_object', content: inner })),
+  });
+  const [topic] = await gateway.generateTopics({});
+  assert.equal(topic.title, '解包后的选题');
+});
+
 test('标题为空时重试，重试成功后才返回可用标题', async () => {
   let calls = 0;
   const gateway = new ModelGateway({

@@ -189,6 +189,18 @@ export function extractTopicArray(content) {
   } catch (error) {
     fail([`JSON 对象解析失败（${error.message}）`]);
   }
+  // 实测模型会把响应包成 {"type":"json_object","content":"<真正的 JSON 或正文>"}，
+  // 拆开继续解析，避免整批作废。
+  for (let depth = 0; depth < 2; depth += 1) {
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      && typeof parsed.content === 'string' && !findTopicArray(parsed)) {
+      const inner = parsed.content.trim();
+      const innerSlice = sliceJsonObject(inner);
+      if (innerSlice) {
+        try { parsed = JSON.parse(innerSlice); } catch { break; }
+      } else { break; }
+    } else break;
+  }
   const found = findTopicArray(parsed);
   if (found) return found;
   fail([`缺少 topics 数组（实际返回字段：${describeTopicShape(parsed)}）`]);
@@ -284,6 +296,7 @@ export class ModelGateway {
   }
 
   async generateTopics({ prompt = '', profile = '', existingTitles = [], evidence = null, onAttempt = null, onStream = null } = {}) {
+    this.lastRejected = [];
     if (!this.configured) throw new Error('尚未配置模型服务，无法生成选题建议');
     // 总预算 240 秒；单次最长 180 秒。HTTP 配置错误立即失败，结构漂移换提示词重试。
     const budgetMs = 240_000;
@@ -299,7 +312,7 @@ export class ModelGateway {
           prompt, profile, existingTitles, evidence, attempt, previousError: lastError, onStream,
           totalMs: Math.min(180_000, remaining),
         });
-        const report = { attempt: attempt + 1, ok: true, durationMs: Date.now() - attemptStartedAt, modelOutput: String(content ?? '').slice(0, 12000) };
+        const report = { attempt: attempt + 1, ok: true, durationMs: Date.now() - attemptStartedAt, requestFormat: 'json_schema', topicsCount: topics.length, modelOutput: String(content ?? '').slice(0, 12000) };
         attempts.push(report);
         if (onAttempt) await onAttempt(report);
         return topics;
@@ -310,6 +323,7 @@ export class ModelGateway {
           ok: false,
           durationMs: Date.now() - attemptStartedAt,
           error: error.message,
+          requestFormat: 'json_schema',
           modelOutput: String(error.modelOutput ?? '').slice(0, 12000),
         };
         attempts.push(report);
@@ -337,7 +351,8 @@ export class ModelGateway {
       baseUrl: this.baseUrl,
       apiKey: this.apiKey,
       fetchImpl: this.fetchImpl,
-      idleMs: 60_000,
+      // 实测该模型偶尔思考很久（单次 70 秒以上），空闲阈值放宽到 120 秒。
+      idleMs: 120_000,
       totalMs,
       mustStartWith: ['{', '[', '`'],
       proseLimit: 400,
@@ -360,21 +375,32 @@ export class ModelGateway {
       const extracted = extractTopicArray(content);
       const normalized = extracted.map(topic => normalizeTopicItem(topic, this.model)).filter(Boolean).slice(0, 8);
       if (!normalized.length) throw new Error('模型返回的选题缺少可用标题，请重试或调整补充方向');
-      if (evidence) {
-        const allowedHotspots = new Set((evidence.hotspots ?? []).map(item => item.id));
-        const allowedArticles = new Set((evidence.articles ?? []).map(item => item.id));
-        const requiresHotspots = evidence.requiresHotspots !== false;
-        const requiresArticles = allowedArticles.size > 0;
-        for (const topic of normalized) {
-          if (requiresHotspots && !topic.hotspotIds.length) throw new Error(`选题「${topic.title}」没有引用任何热点`);
-          if (requiresArticles && !topic.articleIds.length) throw new Error(`选题「${topic.title}」没有引用任何阅读样本`);
-          const unknownHotspots = topic.hotspotIds.filter(id => !allowedHotspots.has(id));
-          const unknownArticles = topic.articleIds.filter(id => !allowedArticles.has(id));
-          if (unknownHotspots.length) throw new Error(`选题「${topic.title}」引用了不存在的热点：${unknownHotspots.slice(0, 3).join('、')}`);
-          if (unknownArticles.length) throw new Error(`选题「${topic.title}」引用了不存在的阅读样本：${unknownArticles.slice(0, 3).join('、')}`);
-        }
+      if (!evidence) return { topics: normalized, content };
+      const allowedHotspots = new Set((evidence.hotspots ?? []).map(item => item.id));
+      const allowedArticles = new Set((evidence.articles ?? []).map(item => item.id));
+      const requiresHotspots = evidence.requiresHotspots !== false;
+      const requiresArticles = allowedArticles.size > 0;
+      // 逐个候选判定：不合格的单独剔除并在界面说明原因，
+      // 只要还有合格候选就正常展示，不因为一个候选拖垮整批。
+      const valid = [];
+      const rejected = [];
+      for (const topic of normalized) {
+        const reasons = [];
+        if (requiresHotspots && !topic.hotspotIds.length) reasons.push('没有引用任何热点');
+        if (requiresArticles && !topic.articleIds.length) reasons.push('没有引用任何阅读样本');
+        const unknownHotspots = topic.hotspotIds.filter(id => !allowedHotspots.has(id));
+        const unknownArticles = topic.articleIds.filter(id => !allowedArticles.has(id));
+        if (unknownHotspots.length) reasons.push(`引用了不存在的热点：${unknownHotspots.slice(0, 3).join('、')}`);
+        if (unknownArticles.length) reasons.push(`引用了不存在的阅读样本：${unknownArticles.slice(0, 3).join('、')}`);
+        if (reasons.length) rejected.push({ title: topic.title, reason: reasons.join('；'), cited: { hotspotIds: topic.hotspotIds, articleIds: topic.articleIds } });
+        else valid.push(topic);
       }
-      return { topics: normalized, content };
+      this.lastRejected = rejected;
+      if (!valid.length) {
+        const first = rejected[0];
+        throw new Error(`本批 ${rejected.length} 个候选均未通过引用检查：${first?.title ?? ''} ${first?.reason ?? ''}`.trim());
+      }
+      return { topics: valid, content };
     } catch (error) {
       if (!error.modelOutput) error.modelOutput = String(content ?? '').slice(0, 12000);
       throw error;

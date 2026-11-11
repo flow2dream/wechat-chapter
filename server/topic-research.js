@@ -160,13 +160,15 @@ export function createTopicResearch({store,modelGateway,hotSource,registry=creat
               save(run);
             }});
             validation=validateCandidates({recommendations:lastTopics,hotspots:run.hotspots,articles:run.articles,existingTitles,config});
-            if(validation.accepted.length){delete run.generationRetry;run.rejected=validation.rejected;save(run);return lastTopics;}
+            // 网关层已剔除引用不合格的候选，这里把它的剔除原因一并展示，避免用户只看到变少的条数。
+            const gatewayRejected=Array.isArray(modelGateway.lastRejected)?modelGateway.lastRejected:[];
+            if(validation.accepted.length){delete run.generationRetry;run.rejected=[...gatewayRejected,...validation.rejected];save(run);return lastTopics;}
             if(attempt>=2||Date.now()-startedAt>150_000)break;
             run.generationRetry=`引用校验未通过，正在第 ${attempt+2} 次生成`;
             save(run);
           }
           delete run.generationRetry;
-          run.rejected=validation.rejected;
+          run.rejected=[...(Array.isArray(modelGateway.lastRejected)?modelGateway.lastRejected:[]),...validation.rejected];
           save(run);
           // 返回最后一次候选而不是空数组：宿主校验阶段会重算出同样的拒绝原因，
           // 错误信息里的候选数量才是真实值。
