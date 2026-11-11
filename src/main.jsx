@@ -88,6 +88,7 @@ function App() {
   const [desktopConfig, setDesktopConfig] = useState(null);
   const [desktopConfigBusy, setDesktopConfigBusy] = useState(false);
   const [scheduler, setScheduler] = useState(null);
+  const [serviceVersion, setServiceVersion] = useState('');
   const wechatViewportRef = useRef(null);
 
   const refresh = async () => {
@@ -267,6 +268,10 @@ function App() {
   };
 
   useEffect(() => { refresh().catch(error => setToast(error.message, 'error')); }, []);
+  useEffect(() => {
+    // 显示本地服务版本：换了安装包但仍在跑旧进程时，一眼能看出来。
+    api('/health').then(data => setServiceVersion(String(data?.version ?? ''))).catch(() => {});
+  }, []);
   useEffect(() => {
     if (page === 'settings') refreshDesktopConfig().catch(error => setToast(error.message, 'error'));
   }, [page]);
@@ -454,7 +459,7 @@ function App() {
         const count = item.id === 'topics' ? topics.filter(topic => topic.status !== '忽略').length : item.id === 'tasks' ? workflows.filter(task => task.status === 'awaiting_approval').length : 0;
         return <button key={item.id} className={`nav-item ${page === item.id ? 'active' : ''}`} title={item.label} aria-current={page === item.id ? 'page' : undefined} onClick={() => choosePage(item.id)}><Icon size={17} strokeWidth={1.9} /><span>{item.label}</span>{count > 0 && <small>{count}</small>}</button>;
       })}</div>)}</nav>
-      <div className="sidebar-bottom"><div className="sidebar-note"><ShieldCheck size={16} /><span>本机工作区 · 发布前由你确认</span></div><button className={`nav-item settings-anchor ${page === 'settings' ? 'active' : ''}`} title="公众号设置" aria-label="公众号设置" aria-current={page === 'settings' ? 'page' : undefined} onClick={() => choosePage('settings')}><Settings2 size={18} /><span>公众号设置</span><ChevronRight size={14} /></button></div>
+      <div className="sidebar-bottom"><div className="sidebar-note"><ShieldCheck size={16} /><span>本机工作区 · 发布前由你确认{serviceVersion ? ` · v${serviceVersion}` : ''}</span></div><button className={`nav-item settings-anchor ${page === 'settings' ? 'active' : ''}`} title="公众号设置" aria-label="公众号设置" aria-current={page === 'settings' ? 'page' : undefined} onClick={() => choosePage('settings')}><Settings2 size={18} /><span>公众号设置</span><ChevronRight size={14} /></button></div>
     </aside>
     {mobileNav && <button className="mobile-scrim" aria-label="关闭导航" onClick={() => setMobileNav(false)} />}
     <main className="main-area">

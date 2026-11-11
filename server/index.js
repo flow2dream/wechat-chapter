@@ -10,8 +10,9 @@ import { createScheduler } from './scheduler.js';
 import { backupDatabase, exportBundle, exportFilename } from './backup.js';
 import express from 'express';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { store } from './store.js';
 import { createBuiltInPlugins } from './plugin-registry.js';
 import { createAgentService, recoverInterruptedWorkflows } from './agent.js';
@@ -62,6 +63,11 @@ function schedulingPublisher() {
 }
 const scheduler = createScheduler({ store, publishDue: schedulingPublisher(), intervalMs: Number(process.env.SCHEDULER_INTERVAL_MS ?? 30_000) });
 const here = dirname(fileURLToPath(import.meta.url));
+// 服务版本：界面与接口都暴露它，避免「装了新版但跑的是旧进程」这种误判。
+const serviceVersion = (() => {
+  try { return JSON.parse(readFileSync(join(here, '..', 'package.json'), 'utf8')).version ?? 'unknown'; }
+  catch { return 'unknown'; }
+})();
 const port = Number(process.env.PORT ?? 3001);
 const host = process.env.HOST ?? '127.0.0.1';
 app.use(express.json({ limit: '2mb' }));
@@ -81,7 +87,7 @@ app.post('/api/article-tools/transform',async(req,res)=>{
  }catch(e){res.status(400).json({error:e.message});}
 });
 
-app.get('/api/health', (_request, response) => response.json({ ok: true, service: 'publisher-api', time: new Date().toISOString() }));
+app.get('/api/health', (_request, response) => response.json({ ok: true, service: 'publisher-api', version: serviceVersion, time: new Date().toISOString() }));
 
 app.get('/api/overview', (_request, response) => {
   const topics = store.topics();

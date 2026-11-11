@@ -205,6 +205,8 @@ try {
     assert.equal(health.status, 200);
     assert.equal(health.body.ok, true);
     assert.equal(health.body.service, 'publisher-api');
+    // 版本必须暴露：安装包与运行进程不一致时，界面和接口能一眼看出来。
+    assert.match(String(health.body.version ?? ''), /^\d+\.\d+\.\d+$/);
     assert.ok(Number.isFinite(Date.parse(health.body.time)));
   });
 

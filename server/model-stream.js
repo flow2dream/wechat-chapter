@@ -1,5 +1,5 @@
 // 流式读取模型输出：reasoning 不混入正文；失败时保留已收到的 content 供诊断。
-export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idleMs=120_000,totalMs=600_000,mustStartWith=null,proseLimit=1500}) {
+export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idleMs=120_000,totalMs=600_000,mustStartWith=null,proseLimit=1500,stream=true}) {
   const controller=new AbortController();
   let idleTimer,timeoutReason='';
   const abort=reason=>{timeoutReason=reason;controller.abort();};
@@ -25,7 +25,7 @@ export async function streamCompletion({baseUrl,apiKey,body,fetchImpl=fetch,idle
     resetIdle();
     const response=await fetchImpl(`${baseUrl}/chat/completions`,{
       method:'POST',headers:{Authorization:`Bearer ${apiKey}`,'Content-Type':'application/json',Accept:'text/event-stream'},
-      signal:controller.signal,body:JSON.stringify({...body,stream:true}),
+      signal:controller.signal,body:JSON.stringify({...body,stream}),
     });
     if(!response.ok)throw new Error(response.status===504?'模型服务返回 HTTP 504：上游网关等待超时，流式连接尚未建立或已被网关拒绝':`模型服务返回 HTTP ${response.status}`);
     // Some compatible services ignore stream:true and return ordinary JSON.

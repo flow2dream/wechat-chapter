@@ -341,6 +341,9 @@ export class ModelGateway {
       totalMs,
       mustStartWith: ['{', '[', '`'],
       proseLimit: 400,
+      // 首次走流式（首字节快、可感知停滞）；重试改用非流式一次性返回，
+      // 上游对非流式 + json_schema 的结构约束更稳定。
+      stream: attempt === 0,
       body: {
         model: this.model,
         // 选题首先要求结构稳定；重试进一步降低随机性，并换用纠错提示。
