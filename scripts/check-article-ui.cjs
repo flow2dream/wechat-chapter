@@ -17,7 +17,7 @@ const mock=http.createServer((req,res)=>{let body='';req.on('data',c=>body+=c);r
 (async()=>{
  await app.whenReady();await new Promise(r=>mock.listen(0,'127.0.0.1',r));
  const socket=http.createServer();await new Promise(r=>socket.listen(0,'127.0.0.1',r));const port=socket.address().port;await new Promise(r=>socket.close(r));
- const child=spawn(process.execPath,['--input-type=module','-e',`import {store} from ${JSON.stringify(path.join(root,'server/store.js'))};store.saveTopic({id:'studio-topic',title:'把复杂工作拆成小事',category:'效率工具',summary:'用可执行的小步骤整理工作',angle:'日常实践',status:'待评估',sources:[],tags:[]});await import(${JSON.stringify(path.join(root,'server/index.js'))});`],{env:{...process.env,ELECTRON_RUN_AS_NODE:'1',DATA_DIR:path.join(dir,'data'),PORT:String(port),HOST:'127.0.0.1',MODEL_BASE_URL:`http://127.0.0.1:${mock.address().port}`,MODEL_API_KEY:'test',MODEL_NAME:'fixture',WECHAT_APP_ID:'',WECHAT_APP_SECRET:'',IMAGE_BASE_URL:'',IMAGE_API_KEY:'',IMAGE_MODEL:''},stdio:['ignore','pipe','pipe']});
+ const child=spawn(process.execPath,['--input-type=module','-e',`import {store} from ${JSON.stringify(path.join(root,'server/store.js'))};store.saveTopic({id:'studio-topic',title:'把复杂工作拆成小事',category:'效率工具',summary:'用可执行的小步骤整理工作',angle:'日常实践',status:'待评估',sources:[],tags:[]});await import(${JSON.stringify(path.join(root,'server/index.js'))});`],{env:{...process.env,ELECTRON_RUN_AS_NODE:'1',DATA_DIR:path.join(dir,'data'),PORT:String(port),HOST:'127.0.0.1',MODEL_BASE_URL:`http://127.0.0.1:${mock.address().port}`,MODEL_API_KEY:'test',MODEL_NAME:'fixture',WECHAT_APP_ID:'',WECHAT_APP_SECRET:'',IMAGE_BASE_URL:'',IMAGE_API_KEY:'',IMAGE_MODEL:'',ILLUSTRATION_SEARCH_DISABLED:'1',ILLUSTRATION_QUERY_MODEL_DISABLED:'1'},stdio:['ignore','pipe','pipe']});
  let output='';child.stdout.on('data',c=>output+=c);child.stderr.on('data',c=>output+=c);
  const win=new BrowserWindow({width:1440,height:1100,show:false,webPreferences:{contextIsolation:true,nodeIntegration:false}});
  const errors=[];win.webContents.on('console-message',e=>{if(e.level==='error')errors.push(e.message)});
@@ -33,7 +33,7 @@ const mock=http.createServer((req,res)=>{let body='';req.on('data',c=>body+=c);r
   assert.ok(await run("document.querySelector('.studio-auto-generator')?.textContent.includes('结构化图文生成')"),'自动选用结构化图文生成');
   assert.ok(await run("Boolean(document.querySelector('.studio-illustration'))"),'创作工作室需有可见的配图步骤');
   assert.ok(await run("document.querySelector('.studio-illustration-head').textContent.includes('默认开启')"),'配图默认开启需明确标注');
-  assert.ok(await run("document.querySelector('.studio-illustration').textContent.includes('公开网络图片')"),'需说明优先在线找素材');
+  assert.ok(await run("document.querySelector('.studio-illustration').textContent.includes('高相关')"),'需说明优先在线找素材');
   assert.equal(await run("document.querySelector('.studio-illustration-option input').disabled"),false,'默认配图可手动关闭');
   await run("document.querySelector('.studio-illustration').scrollIntoView({block:'center'})");await pause(200);await shot('article-studio-illustration.png');
   assert.equal(await run("document.querySelectorAll('.style-preview').length"),6,'每个样式都要有独立缩略稿');
@@ -86,6 +86,13 @@ const mock=http.createServer((req,res)=>{let body='';req.on('data',c=>body+=c);r
   assert.equal(await run("document.querySelectorAll('.studio-render [data-style]').length"),0,'手机预览不显示样式示例版头');
   assert.ok(await run("document.querySelector('.preview-byline .preview-author').textContent.trim().length>0"),'作者行需显示');
   await shot('article-preview-desktop.png');
+  const tallHeight=await run("document.querySelector('.phone-frame').getBoundingClientRect().height");
+  win.setContentSize(1440,700);await pause(300);
+  const shortHeight=await run("document.querySelector('.phone-frame').getBoundingClientRect().height");
+  assert.ok(tallHeight-shortHeight>80,`预览高度应随窗口自适应：${tallHeight} → ${shortHeight}`);
+  assert.ok(shortHeight>=330,'较矮窗口下手机预览仍需可阅读');
+  await shot('article-preview-short.png');
+  win.setContentSize(1440,1100);await pause(250);
   win.setContentSize(390,844);await pause(250);
   assert.equal(await run('document.documentElement.scrollWidth<=innerWidth'),true,'手机预览在 390 宽度下不应横向溢出');
   await shot('article-preview-mobile.png');win.setContentSize(1440,1100);

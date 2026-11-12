@@ -13,7 +13,7 @@
 
 生成器只能选一个；增强插件可多选，按 `manifest.order` 排序执行。任务持久化保存输入选项、大纲、配图计划、步骤状态和插件归属。每一步增强完成后保存文章，后续失败也保留最近成功的草稿。润色等转换保留最近五次修改的前后版本；编辑器可查看最近一次并恢复，恢复后可继续查看上一版，修改需点击保存。
 
-上传 PNG/JPEG（最大 8 MB）存入 `DATA_DIR/article-media`。图片说明和来源随图片保存。默认素材插入位置是开头及后续二级标题章节，编辑器可通过 Markdown 移动位置。文章配图默认启用 `article-illustration` 插件：先用 `plan.imageBriefs[0]` 或文章标题检索公开网络图片，仅接受开放版权图库域名，下载时沿用 `importMediaFromUrl` 的 HTTPS/内网跳转/8MB/PNG-JPEG 校验；没有结果时取一张 Unsplash 通用在线照片，仍失败则调用已配置的 `images/generations`，最后用纯 Node 生成 16:9 概念示意图（见 `docs/images/concept-illustration.png`）。所有来源都写入本机素材库并出现在图片说明中，网络素材标注「发布前请核实授权」。用户已选本机素材时由 `article-media` 插图，`article-illustration` 不重复加图；`articleOptions.illustration:false` 可关闭自动配图。
+上传 PNG/JPEG（最大 8 MB）存入 `DATA_DIR/article-media`。图片说明和来源随图片保存。默认素材插入位置是开头及后续二级标题章节，编辑器可通过 Markdown 移动位置。文章配图默认启用 `article-illustration` 插件：按 `plan.imageBriefs`、大纲与章节标题生成 2~3 个紧凑检索词（优先英文产品/工具名），并让模型补充更具体的搜图关键词；联网搜索结果先排除带水印素材站、电商商品图、logo 与壁纸，再用中文二元组和英文词加权打分，只采用达到阈值的候选。下载沿用 `importMediaFromUrl` 的 HTTPS/逐跳内网校验/8MB/PNG-JPEG magic 校验。每篇文章插入多张互不重复的图片，首图在标题后，其余分布到不同 `##` 章节；已用图片键存入 `wechat.usedIllustrations`，后续文章不会重复取用。没有高相关网络素材时依次尝试 `images/generations`，最后用纯 Node 绘制 4 种版式的 16:9 概念图（见 `docs/images/concept-illustration.png`）。所有来源都写入本机素材库并出现在图片说明中，网络素材标注「发布前请核实授权」。用户已选本机素材时由 `article-media` 插图，`article-illustration` 不重复加图；`articleOptions.illustration:false` 可关闭自动配图。
 
 公众号草稿创建前会调用微信 `media/uploadimg` 上传正文图片；如果微信拒绝图片或凭据缺失，保留本地文章并显示失败原因。微信正文只显示微信域名的图片，因此：
 
@@ -72,7 +72,7 @@
 
 增强插件使用 `type: 'article-enhancer'`、`actions: ['transform']`，接收 `{article, options}`，返回 `{...article, content: newContent}`。可调用 `context.model` 和 `context.step(label, asyncAction)`。需保留文章已有元数据。`options` 包含 `styleId`、`generatorId`、`enhancerIds`、`mediaIds`，生成任务还传入 `prompt`。正文最大 100,000 字符；标题、摘要、正文均必须是非空字符串。图片引用使用素材库返回的 `/api/media/{id}/file`。
 
-新生成器自动出现在创作工作室的下拉框；新增强插件自动出现在选择区及编辑器（素材配图由专用素材控件处理）。禁用插件会阻止后续调用。版本号与文章输出一起保存；重跑使用相同选项，但执行当前已注册的插件版本。
+创作工作室自动选用最合适的生成器，不再提供生成器下拉框；新增强插件自动出现在选择区及编辑器（素材配图由专用素材控件处理）。禁用插件会阻止后续调用。版本号与文章输出一起保存；重跑使用相同选项，但执行当前已注册的插件版本。
 
 ## 验证
 

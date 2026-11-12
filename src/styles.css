@@ -430,8 +430,8 @@ kbd { flex-shrink: 0; padding: 2px 4px; border: 1px solid #e4e9e5; border-radius
 .editor-footer > span { display: flex; align-items: center; gap: 6px; color: #8b978e; font-size: 11px; }.editor-footer > span i { width: 5px; height: 5px; background: #54a06a; }
 .editor-footer > div { display: flex; gap: 7px; }
 /* 文章编辑器的手机预览：贴近微信客户端的白底无边框版式 */
-.phone-preview-wrap { display:flex; flex-direction:column; align-items:center; gap:10px; }
-.phone-frame { width:375px; max-width:100%; height:min(760px, calc(100dvh - 190px)); min-height:520px; margin:0 auto; box-sizing:border-box; display:flex; flex-direction:column; overflow:hidden; background:#fff; border:1px solid #e6e9e6; border-radius:18px; box-shadow:0 10px 30px #1d302018; }
+.phone-preview-wrap { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; min-height:100%; }
+.phone-frame { width:375px; max-width:100%; height:min(880px, calc(100dvh - 274px)); min-height:340px; margin:0 auto; box-sizing:border-box; display:flex; flex-direction:column; overflow:hidden; background:#fff; border:1px solid #e6e9e6; border-radius:18px; box-shadow:0 10px 30px #1d302018; }
 .phone-status { height:28px; flex:0 0 auto; display:flex; align-items:center; justify-content:space-between; padding:0 16px; color:#1a1a1a; font-size:12px; font-weight:600; background:#fff; }
 .phone-status-icons { display:flex; align-items:center; gap:6px; }
 .phone-signal { display:flex; align-items:flex-end; gap:1px; height:10px; }
@@ -1536,3 +1536,9 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .studio-illustration-option strong, .studio-illustration-option small { display:block; font-size:12px; line-height:1.6; }
 .studio-illustration-option small { color:#829087; }
 .studio-illustration .studio-hint { margin:10px 0 0; }
+
+@media (max-height: 640px) {
+  .phone-status { height:24px; }
+  .phone-nav { height:34px; }
+  .phone-toolbar { height:38px; }
+}

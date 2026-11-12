@@ -1,5 +1,5 @@
 import {getArticleStyle} from '../article-styles.js';
-import {createIllustration} from '../illustration.js';
+import {buildSearchQueries,createIllustration,loadUsedKeys,saveUsedKeys} from '../illustration.js';
 import {getMedia,mediaMarkdown,saveMedia} from '../article-media.js';
 const manifest=(id,name,type,description,order=0)=>({id,name,type,description,version:'1.0.0',apiVersion:'1',actions:[type==='article-generator'?'generate':'transform'],permissions:type==='article-generator'?['model.generate']:['article.read','article.transform'],events:['article.generated'],configSchema:{},order});
 
@@ -27,7 +27,7 @@ export async function downloadGeneratedImage(url,fetchImpl=fetch){
  return buffer;
 }
 
-export function createArticlePlugins({fetchImpl=fetch}={}){return [
+export function createArticlePlugins({fetchImpl=fetch,store=null}={}){return [
  {manifest:manifest('article-structured','结构化图文生成','article-generator','先规划大纲与配图，再依据样式撰写正文。'),execute:async(_action,input,ctx)=>{
   const plan=await ctx.step('规划大纲与配图',()=>ctx.model.planArticle(input.topic,input.profile,input.options));
   const article=await ctx.step('生成图文初稿',()=>ctx.model.generateArticle(input.topic,input.profile,{...input.options,plan}));return {...article,plan};
@@ -38,14 +38,42 @@ export function createArticlePlugins({fetchImpl=fetch}={}){return [
   for(let i=0;i<assets.length;i++){const block=mediaMarkdown(assets[i]);if(i===0)content=block+'\n\n'+content;else {const sections=content.split(/(?=^## )/m);const index=Math.min(i,sections.length-1);sections[index]+='\n\n'+block+'\n';content=sections.join('');}}
   return {...input.article,content,media:assets};
  }},
- {manifest:{...manifest('article-illustration','智能配图','article-enhancer','默认启用：先检索公开网络素材并标注来源，找不到时调用图片服务或本地绘制概念图。',22),configured:true},execute:async(_action,input)=>{
+ {manifest:{...manifest('article-illustration','智能配图','article-enhancer','默认启用：按章节生成检索词，联网筛出高相关图片并去重；没有达标素材时调用图片服务或本地绘制。',22),configured:true},execute:async(_action,input,ctx)=>{
   // 用户已显式选好本机素材时，由「素材配图」插件负责插图，这里不重复加图。
   if(input.options.mediaIds?.length)return input.article;
-  const briefs=(Array.isArray(input.article.plan?.imageBriefs)?input.article.plan.imageBriefs:[]).filter(brief=>typeof brief==='string'&&brief.trim());
-  const query=briefs[0]||input.article.title;
   const style=getArticleStyle(input.options.styleId);
-  const item=await createIllustration({query,title:input.article.title,styleName:style.name,color:style.color,fetchImpl});
-  return {...input.article,content:mediaMarkdown(item)+'\n\n'+input.article.content,media:[...(input.article.media||[]),item]};
+  const plan=input.article.plan||{};
+  const briefs=(Array.isArray(plan.imageBriefs)?plan.imageBriefs:[]).filter(brief=>typeof brief==='string'&&brief.trim());
+  const outline=Array.isArray(plan.outline)?plan.outline:[];
+  const headings=(String(input.article.content||'').match(/^##\s+(.+)$/gm)||[]).map(line=>line.replace(/^##\s+/,''));
+  const queries=await buildSearchQueries({title:input.article.title,outline:[...outline,...headings],imageBriefs:briefs,styleName:style.name,model:ctx?.model});
+  const usedKeys=loadUsedKeys(store);
+  const items=[],report=[];
+  const step=ctx?.step||((_name,fn)=>fn());
+  await step('检索高相关配图',async()=>{
+   for(let index=0;index<queries.length;index+=1){
+    const relevanceQuery=[queries[index],input.article.title,briefs[index]||outline[index]||''].join(' ').slice(0,240);
+    const item=await createIllustration({query:queries[index],relevanceQuery,title:input.article.title,styleName:style.name,color:style.color,fetchImpl,usedKeys,variantIndex:index});
+    if(!item||usedKeys.has(item.illustrationKey))continue;
+    usedKeys.add(item.illustrationKey);items.push(item);
+    report.push({query:queries[index],origin:item.illustrationOrigin,relevance:item.illustrationRelevance,key:item.illustrationKey});
+   }
+   saveUsedKeys(store,usedKeys);
+   return report;
+  });
+  if(!items.length)return {...input.article,illustrationReport:report};
+  // 首图放在标题后，其余图片分布到不同章节，正文里不重复出现同一张图。
+  let content=`${mediaMarkdown(items[0])}\n\n${input.article.content}`;
+  const extra=items.slice(1);
+  if(extra.length){
+   const sections=content.split(/(?=^## )/m);
+   for(let index=0;index<extra.length;index+=1){
+    const sectionIndex=Math.min(index+1,sections.length-1);
+    sections[sectionIndex]+=`\n\n${mediaMarkdown(extra[index])}\n`;
+   }
+   content=sections.join('');
+  }
+  return {...input.article,content,media:[...(input.article.media||[]),...items],illustrationReport:report};
  }},
  {manifest:{...manifest('article-imagegen','AI 配图','article-enhancer','通过单独配置的图片服务生成插图；未配置时不可使用。',25),configured:Boolean(process.env.IMAGE_BASE_URL&&process.env.IMAGE_API_KEY&&process.env.IMAGE_MODEL)},execute:async(_action,input)=>{
   if(!process.env.IMAGE_BASE_URL||!process.env.IMAGE_API_KEY||!process.env.IMAGE_MODEL)throw new Error('未配置图片服务，请在设置中配置图片接口');

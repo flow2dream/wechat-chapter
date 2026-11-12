@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   parseImageSearchHtml, findOnlineImage, generateWithImageService,
-  drawConceptPng, createIllustration,
+  drawConceptPng, createIllustration, relevanceScore, tokenize,
+  buildSearchQueries, loadUsedKeys, saveUsedKeys, imageKey,
 } from './illustration.js';
 import { createBuiltInPlugins } from './plugin-registry.js';
 import { validateArticleOptions } from './article-pipeline.js';
@@ -20,7 +21,7 @@ function withTempData(work) {
   const previous = process.env.DATA_DIR;
   const dir = mkdtempSync(join(tmpdir(), 'illustration-'));
   process.env.DATA_DIR = dir;
-  const envKeys = ['ILLUSTRATION_SEARCH_URL', 'ILLUSTRATION_SEARCH_DISABLED', 'IMAGE_BASE_URL', 'IMAGE_API_KEY', 'IMAGE_MODEL'];
+  const envKeys = ['ILLUSTRATION_SEARCH_URL', 'ILLUSTRATION_SEARCH_DISABLED', 'ILLUSTRATION_QUERY_MODEL_DISABLED', 'IMAGE_BASE_URL', 'IMAGE_API_KEY', 'IMAGE_MODEL'];
   const previousEnv = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
   const restore = () => {
     for (const key of envKeys) {
@@ -37,6 +38,57 @@ test('搜索结果只保留 https 的 PNG/JPEG 候选', () => {
   assert.deepEqual(parseImageSearchHtml('没有 m 属性'), []);
 });
 
+test('相关性打分区分高相关、弱相关与无关候选', () => {
+  const query = 'DeepSeek Harness 工具调用 评测';
+  const high = relevanceScore(query, { title: 'DeepSeek Harness tool calling evaluation', page: 'https://example.com/deepseek-harness-eval', url: 'https://images.unsplash.com/deepseek-harness.jpg' });
+  const slight = relevanceScore(query, { title: '通用工具使用说明', page: 'https://example.com/tools', url: 'https://images.unsplash.com/tools.jpg' });
+  const unrelated = relevanceScore(query, { title: '咖啡与日历桌面照片', page: 'https://example.com/coffee', url: 'https://images.unsplash.com/coffee.jpg' });
+  assert.equal(high.accepted, true);
+  assert.equal(slight.accepted, false, '只出现一个词时不能采用');
+  assert.equal(unrelated.accepted, false);
+  assert.ok(high.score > slight.score);
+  assert.ok(tokenize('DeepSeek Harness').has('deepseek'));
+});
+
+test('检索词由大纲生成，单词查询会补足为可区分短语', async () => {
+  const derived = await buildSearchQueries({ title: 'DeepSeek', outline: ['模型评测流程'], imageBriefs: ['评测流程图'] });
+  assert.deepEqual(derived, ['评测流程图', '模型评测流程']);
+  const single = await buildSearchQueries({ title: 'DeepSeek', outline: [], imageBriefs: [] });
+  assert.equal(tokenize(single[0]).size >= 2, true);
+  const model = { articleJson: async () => ({ queries: ['OpenClaw 工具调用 边界', '热搜 歧义句 评测'] }) };
+  assert.deepEqual(await buildSearchQueries({ title: '标题', outline: [], model }), ['OpenClaw 工具调用 边界', '热搜 歧义句 评测']);
+});
+
+test('英文产品名同时命中时，长中文短语不会削弱高相关判定', () => {
+  const query = 'DeepSeek Harness 工具调用 评测 热搜歧义句';
+  const strong = relevanceScore(query, { title: 'DeepSeek Harness 快速上手', page: 'https://cnblogs.com/a', url: 'https://cdn.example.test/deepseek-harness.png' });
+  const single = relevanceScore(query, { title: 'DeepSeek 新模型大揭秘', page: 'https://example.com/a', url: 'https://cdn.example.test/deepseek.jpg' });
+  assert.equal(strong.accepted, true);
+  assert.equal(strong.matchedEnglish >= 2, true);
+  assert.equal(single.accepted, false);
+});
+
+test('检索词优先取文章里的两个英文产品/工具名', async () => {
+  const queries = await buildSearchQueries({ title: '自建 DeepSeek Harness：用热搜歧义句评测 OpenClaw 工具调用', outline: ['工具调用边界'], imageBriefs: ['评测流程图'] });
+  assert.equal(queries[0], 'DeepSeek Harness');
+});
+
+test('联网搜图用紧凑短语检索、用完整短语判定相关性', () => withTempData(async () => {
+  process.env.ILLUSTRATION_SEARCH_URL = 'https://search.example.test/images';
+  delete process.env.ILLUSTRATION_SEARCH_DISABLED;
+  const page = '<a m="{&quot;murl&quot;:&quot;https://cdn.example.test/deepseek-harness.png&quot;,&quot;purl&quot;:&quot;https://cnblogs.com/a&quot;,&quot;t&quot;:&quot;DeepSeek Harness 快速上手&quot;}"></a>';
+  let seen = null;
+  const item = await findOnlineImage('DeepSeek Harness', {
+    relevanceQuery: 'DeepSeek Harness 工具调用 评测 热搜歧义句',
+    fetchImpl: async url => { seen = String(url); return { ok: true, text: async () => page }; },
+    importImpl: async () => ({ id: 'online-tech', url: '/api/media/online-tech/file' }),
+  });
+  assert.match(seen, /q=DeepSeek\+Harness/);
+  assert.equal(item.id, 'online-tech');
+  assert.match(item.illustrationRelevanceQuery, /热搜歧义句/);
+  assert.equal(item.illustrationRelevance, 0.75);
+}));
+
 test('在线素材可用时直接入库并标注来源，不再调用图片服务', () => withTempData(async () => {
   process.env.ILLUSTRATION_SEARCH_URL = 'https://search.example.test/images';
   delete process.env.ILLUSTRATION_SEARCH_DISABLED;
@@ -46,22 +98,42 @@ test('在线素材可用时直接入库并标注来源，不再调用图片服�
     importImpl: async (url, options) => { imported = { url, options }; return { id: 'online-1', url: '/api/media/online-1/file', source: options.source }; },
   });
   assert.equal(item.id, 'online-1');
+  assert.equal(item.illustrationOrigin, 'online');
   assert.equal(imported.url, 'https://images.unsplash.com/a.jpg');
   assert.match(imported.options.source, /网络素材 · unsplash\.com · 发布前请核实授权/);
 }));
 
-test('搜索结果没有开放版权图时取通用在线照片', () => withTempData(async () => {
+test('候选不达相关性阈值时不取通用无关照片', () => withTempData(async () => {
   process.env.ILLUSTRATION_SEARCH_URL = 'https://search.example.test/images';
   delete process.env.ILLUSTRATION_SEARCH_DISABLED;
-  const blocked = '<a m="{&quot;murl&quot;:&quot;https://pic.nximg.cn/a.jpg&quot;,&quot;purl&quot;:&quot;https://www.nipic.com/page&quot;}"></a>';
+  const lowRelevance = '<a m="{&quot;murl&quot;:&quot;https://pic.nximg.cn/a.jpg&quot;,&quot;purl&quot;:&quot;https://www.nipic.com/page&quot;,&quot;t&quot;:&quot;风景壁纸&quot;}"></a>';
   const urls = [];
-  const item = await findOnlineImage('桌面', {
-    fetchImpl: async () => ({ ok: true, text: async () => blocked }),
-    importImpl: async url => { urls.push(url); return { id: 'generic-1', url: '/api/media/generic-1/file', source: '网络素材 · Unsplash' }; },
+  const item = await findOnlineImage('OpenClaw 工具调用 边界', {
+    fetchImpl: async () => ({ ok: true, text: async () => lowRelevance }),
+    importImpl: async url => { urls.push(url); return { id: 'nope', url: '/api/media/nope/file' }; },
   });
-  assert.equal(item.id, 'generic-1');
-  assert.equal(urls.length, 1);
-  assert.match(urls[0], /images\.unsplash\.com\/photo-/);
+  assert.equal(item, null, '无关或低相关候选应全部跳过');
+  assert.deepEqual(urls, [], '不应下载任何低相关图片');
+}));
+
+test('已用过的图片键会被跳过，去重表可持久化', () => withTempData(async () => {
+  const store = {
+    settings: new Map(),
+    getSetting(key, fallback) { return this.settings.has(key) ? this.settings.get(key) : fallback; },
+    saveSetting(key, value) { this.settings.set(key, value); },
+  };
+  const keys = loadUsedKeys(store);
+  keys.add(imageKey('https://images.unsplash.com/a.jpg?w=960'));
+  saveUsedKeys(store, keys);
+  assert.equal(loadUsedKeys(store).has(imageKey('https://images.unsplash.com/a.jpg?w=200')), true);
+  process.env.ILLUSTRATION_SEARCH_URL = 'https://search.example.test/images';
+  delete process.env.ILLUSTRATION_SEARCH_DISABLED;
+  const item = await findOnlineImage('桌面', {
+    fetchImpl: async () => ({ ok: true, text: async () => html }),
+    importImpl: async () => ({ id: 'should-not-be-used', url: '/api/media/x/file' }),
+    usedKeys: loadUsedKeys(store),
+  });
+  assert.equal(item, null, '同一张图不能再次使用');
 }));
 
 test('在线检索失败时回落到已配置的图片服务', () => withTempData(async () => {
@@ -72,13 +144,14 @@ test('在线检索失败时回落到已配置的图片服务', () => withTempDat
   const calls = [];
   const item = await createIllustration({
     query: '概念图', styleName: '资讯解读',
-    fetchImpl: async (url, options) => {
+    fetchImpl: async (url) => {
       calls.push(String(url));
       return { ok: true, json: async () => ({ data: [{ b64_json: png.toString('base64') }] }) };
     },
   });
   assert.equal(calls.length, 1);
   assert.match(calls[0], /img\.example\.test\/v1\/images\/generations/);
+  assert.equal(item.illustrationOrigin, 'ai');
   assert.match(item.source, /AI 生成/);
   assert.equal(readMedia(item.id).buffer.length, png.length);
 }));
@@ -88,11 +161,42 @@ test('在线素材与图片服务都不可用时本地绘制一张有效 PNG', (
   delete process.env.IMAGE_BASE_URL; delete process.env.IMAGE_API_KEY; delete process.env.IMAGE_MODEL;
   const item = await createIllustration({ query: '桌面流程', title: '测试文章', color: '#a27624' });
   assert.equal(item.mime, 'image/png');
+  assert.equal(item.illustrationOrigin, 'drawn');
   assert.match(item.source, /本地绘制/);
   const buffer = readMedia(item.id).buffer;
   assert.equal(buffer.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
   assert.ok(buffer.length > 3000);
-  assert.equal(drawConceptPng({ seed: '同一标题', color: '#a27624' }).length > 3000, true);
+}));
+
+test('本地绘制 4 种版式互不相同', () => {
+  const buffers = [0, 1, 2, 3].map(variant => drawConceptPng({ seed: '同一篇文章', color: '#a27624', variant }));
+  assert.equal(new Set(buffers.map(buffer => buffer.toString('base64'))).size, 4);
+  assert.ok(buffers.every(buffer => buffer.subarray(0, 8).toString('hex') === '89504e470d0a1a0a'));
+});
+
+test('智能配图为同一篇文章插入多张互不重复的图片', () => withTempData(async () => {
+  process.env.ILLUSTRATION_SEARCH_DISABLED = '1';
+  delete process.env.IMAGE_BASE_URL; delete process.env.IMAGE_API_KEY; delete process.env.IMAGE_MODEL;
+  const store = {
+    settings: new Map(),
+    getSetting(key, fallback) { return this.settings.has(key) ? this.settings.get(key) : fallback; },
+    saveSetting(key, value) { this.settings.set(key, value); },
+  };
+  const registry = createBuiltInPlugins({ store });
+  const article = {
+    title: '测试文章', digest: '摘要',
+    content: '## 第一节\n\n第一段。\n\n## 第二节\n\n第二段。',
+    plan: { outline: ['工具调用流程', '评测边界'], imageBriefs: ['评测流程图', '工具调用示意'] },
+  };
+  const result = await registry.invoke('article-illustration', 'transform', { article, options: { styleId: 'clean' } }, {
+    model: {}, step: async (_name, fn) => fn(),
+  });
+  assert.equal(result.media.length >= 2, true);
+  assert.equal(new Set(result.media.map(item => item.id)).size, result.media.length, '同一篇文章不得重复用图');
+  assert.equal(new Set(result.media.map(item => item.illustrationKey)).size, result.media.length);
+  assert.equal((result.content.match(/!\[[^\]]*\]\(\/api\/media\//g) || []).length, result.media.length);
+  assert.equal(result.illustrationReport.length, result.media.length);
+  assert.ok(result.content.indexOf('## 第二节') > result.content.indexOf('## 第一节'), '章节顺序保持');
 }));
 
 test('配图默认启用，可显式关闭；用户已选素材时不重复加图', () => {

@@ -139,6 +139,7 @@ async function startServer({ env = {} } = {}) {
       MODEL_NAME: '',
       SCHEDULER_DISABLED: '1',
       ILLUSTRATION_SEARCH_DISABLED: '1',
+      ILLUSTRATION_QUERY_MODEL_DISABLED: '1',
       ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -495,9 +496,13 @@ try {
     assert.ok(workflow.inputSnapshot.articleOptions.enhancerIds.includes('article-illustration'), '默认选项需落在任务快照里');
     const generated = (await call(`/api/articles/${workflow.result.articleId}`)).body;
     assert.match(generated.content, /!\[[^\]]*\]\(\/api\/media\//, '默认生成的文章应含图片');
-    assert.ok(generated.media?.length >= 1);
+    assert.ok(generated.media?.length >= 2, '公众号文章应有多张配图');
+    assert.equal(new Set(generated.media.map(item => item.id)).size, generated.media.length, '同一篇文章不得重复用图');
+    assert.equal(new Set(generated.media.map(item => item.illustrationKey)).size, generated.media.length, '配图键必须互不相同');
+    assert.ok(generated.illustrationReport?.length >= 2, '需记录每个检索词与图片来源');
     const step = workflow.steps.find(item => item.name === '配图检查');
-    assert.ok(step && step.output.imageCount >= 1, '配图检查应统计到图片');
+    assert.ok(step && step.output.imageCount >= 2, '配图检查应统计到多张图片');
+    assert.ok(workflow.steps.some(item => item.name === '检索高相关配图'), '需留下配图检索步骤');
   });
 
   // ── 9. 审批非法状态 → 400/409 ────────────────────────────────────────────

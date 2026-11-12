@@ -100,6 +100,6 @@ export function createBuiltInPlugins({ publisher = new WechatPublisher(), hotSou
     }),
   });
   for (const plugin of createTopicPlugins({hotSource, store})) registry.register(plugin);
-  for (const plugin of createArticlePlugins()) registry.register(plugin);
+  for (const plugin of createArticlePlugins({ store })) registry.register(plugin);
   return registry;
 }
