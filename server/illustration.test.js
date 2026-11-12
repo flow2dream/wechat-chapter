@@ -21,8 +21,9 @@ function withTempData(work) {
   const previous = process.env.DATA_DIR;
   const dir = mkdtempSync(join(tmpdir(), 'illustration-'));
   process.env.DATA_DIR = dir;
-  const envKeys = ['ILLUSTRATION_SEARCH_URL', 'ILLUSTRATION_SEARCH_DISABLED', 'ILLUSTRATION_QUERY_MODEL_DISABLED', 'IMAGE_BASE_URL', 'IMAGE_API_KEY', 'IMAGE_MODEL'];
+  const envKeys = ['ILLUSTRATION_SEARCH_URL', 'ILLUSTRATION_SEARCH_DISABLED', 'ILLUSTRATION_QUERY_MODEL_DISABLED', 'ILLUSTRATION_REAL_PHOTO_DISABLED', 'ILLUSTRATION_ALLOW_DRAWN', 'IMAGE_BASE_URL', 'IMAGE_API_KEY', 'IMAGE_MODEL'];
   const previousEnv = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
+  process.env.ILLUSTRATION_REAL_PHOTO_DISABLED = '1';
   const restore = () => {
     for (const key of envKeys) {
       if (previousEnv[key] === undefined) delete process.env[key]; else process.env[key] = previousEnv[key];
@@ -155,7 +156,7 @@ test('在线检索失败时回落到已配置的图片服务', () => withTempDat
   process.env.IMAGE_MODEL = 'fixture-image';
   const calls = [];
   const item = await createIllustration({
-    query: '概念图', styleName: '资讯解读',
+    query: '概念图', styleName: '资讯解读', allowDrawn: true,
     fetchImpl: async (url) => {
       calls.push(String(url));
       return { ok: true, json: async () => ({ data: [{ b64_json: png.toString('base64') }] }) };
@@ -171,7 +172,7 @@ test('在线检索失败时回落到已配置的图片服务', () => withTempDat
 test('在线素材与图片服务都不可用时本地绘制一张有效 PNG', () => withTempData(async () => {
   process.env.ILLUSTRATION_SEARCH_DISABLED = '1';
   delete process.env.IMAGE_BASE_URL; delete process.env.IMAGE_API_KEY; delete process.env.IMAGE_MODEL;
-  const item = await createIllustration({ query: '桌面流程', title: '测试文章', color: '#a27624' });
+  const item = await createIllustration({ query: '桌面流程', title: '测试文章', color: '#a27624', allowDrawn: true });
   assert.equal(item.mime, 'image/png');
   assert.equal(item.illustrationOrigin, 'drawn');
   assert.match(item.source, /本地绘制/);
@@ -191,7 +192,7 @@ test('本地绘制把文章里的英文工具名写进图片，并记录检索�
   delete process.env.IMAGE_BASE_URL; delete process.env.IMAGE_API_KEY; delete process.env.IMAGE_MODEL;
   const traces = [];
   const item = await createIllustration({
-    query: 'OpenClaw 群聊机器人', title: '用 OpenClaw 搭家庭采购群助手', color: '#28765e',
+    query: 'OpenClaw 群聊机器人', title: '用 OpenClaw 搭家庭采购群助手', color: '#28765e', allowDrawn: true,
     onTrace: entry => traces.push(entry),
   });
   assert.equal(item.illustrationOrigin, 'drawn');
@@ -231,7 +232,7 @@ test('真实照片和截图没有合适来源时留空，不伪造现场', () =>
   process.env.IMAGE_API_KEY = 'key'; process.env.IMAGE_MODEL = 'fixture';
   const calls = [];
   for (const kind of ['photo', 'screenshot']) {
-    const item = await createIllustration({ query: '家庭采购 现场', kind, fetchImpl: async url => { calls.push(String(url)); throw new Error('不应调用图片服务'); } });
+    const item = await createIllustration({ query: '家庭采购 现场', kind, allowDrawn: true, fetchImpl: async url => { calls.push(String(url)); throw new Error('不应调用图片服务'); } });
     assert.equal(item, null);
   }
   assert.deepEqual(calls, []);
@@ -272,7 +273,7 @@ test('智能配图优先从热点页取真实界面截图，不再调用 Bing', 
   } };
   const article = { title: '家庭采购群助手', digest: '摘要', content: '引言。\n\n## 配置步骤\n\n配置。', plan: { outline: ['配置步骤'], imageBriefs: ['OpenClaw 配置界面截图'] } };
   const result = await registry.invoke('article-illustration', 'transform', {
-    article, options: { styleId: 'clean' },
+    article, options: { styleId: 'clean', allowDrawn: true },
     topic: { sources: [{ url: 'https://hot.example.com/openclaw', label: 'OpenClaw 接入热点' }] },
   }, { model, step: async (_name, fn) => fn() });
   assert.equal(result.media.length, 1);
@@ -284,6 +285,37 @@ test('智能配图优先从热点页取真实界面截图，不再调用 Bing', 
   assert.ok(result.webPages.some(page => page.page === 'https://hot.example.com/openclaw'));
   assert.equal(bingCalled, false);
   assert.equal(readMedia(result.media[0].id).buffer.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+}));
+
+test('真实配图优先时把泛化示意图改为真实照片或界面截图', async () => {
+  const model = { articleJson: async () => ({ slots: [
+    { section: 1, heading: '评测框架', kind: 'diagram', query: 'agent evaluation', brief: '三张评测维度卡片', source: 'web', reason: '结构清楚' },
+  ] }) };
+  const slots = await planImageSlots({ title: 'DeepSeek Harness 评测', content: '引言\n## 评测框架\n正文', model, preferReal: true });
+  assert.equal(slots[0].kind, 'screenshot');
+});
+
+test('真实配图优先时从实拍照片库取图，不再绘制概念图', () => withTempData(async () => {
+  process.env.ILLUSTRATION_SEARCH_DISABLED = '1';
+  delete process.env.ILLUSTRATION_REAL_PHOTO_DISABLED;
+  delete process.env.IMAGE_BASE_URL; delete process.env.IMAGE_API_KEY; delete process.env.IMAGE_MODEL;
+  const item = await createIllustration({
+    query: '家庭采购 群聊', title: '家庭采购群助手', brief: '家人在群里汇总采购清单',
+    kind: 'photo', importImpl: async () => ({ id: 'real-1', url: '/api/media/real-1/file', source: 'Unsplash' }),
+  });
+  assert.equal(item.illustrationOrigin, 'photo-catalog');
+  assert.equal(item.illustrationKind, 'photo');
+  assert.match(item.source, /Unsplash/);
+}));
+
+test('真实图片全部不可用时，默认留空且记录原因', () => withTempData(async () => {
+  process.env.ILLUSTRATION_SEARCH_DISABLED = '1';
+  process.env.ILLUSTRATION_REAL_PHOTO_DISABLED = '1';
+  delete process.env.IMAGE_BASE_URL; delete process.env.IMAGE_API_KEY; delete process.env.IMAGE_MODEL;
+  let trace = null;
+  const item = await createIllustration({ query: '家庭采购 群聊', title: '家庭采购群助手', onTrace: entry => { trace = entry; } });
+  assert.equal(item, null);
+  assert.match(trace?.reason || '', /真实配图优先/);
 }));
 
 test('本地结构图按采购/工具主题选择不同语义图形', () => {
@@ -308,7 +340,7 @@ test('智能配图为同一篇文章插入多张互不重复的图片', () => wi
     content: '## 第一节\n\n第一段。\n\n## 第二节\n\n第二段。',
     plan: { outline: ['工具调用流程', '评测边界'], imageBriefs: ['评测流程图', '工具调用示意'] },
   };
-  const result = await registry.invoke('article-illustration', 'transform', { article, options: { styleId: 'clean' } }, {
+  const result = await registry.invoke('article-illustration', 'transform', { article, options: { styleId: 'clean', allowDrawn: true } }, {
     model: {}, step: async (_name, fn) => fn(),
   });
   assert.equal(result.media.length >= 2, true);

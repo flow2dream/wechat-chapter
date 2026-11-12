@@ -458,7 +458,7 @@ test('批量生成在未传 articleOptions 时套用默认样式与默认生成�
     assert.equal(tasks[0].topicId, 't1');
     assert.equal(tasks[0].inputSnapshot.topicId, 't1');
     assert.deepEqual(tasks[0].inputSnapshot.articleOptions, {
-      styleId: 'clean', generatorId: 'article-structured', enhancerIds: ['article-illustration'], mediaIds: [],
+      styleId: 'clean', generatorId: 'article-structured', enhancerIds: ['article-illustration'], mediaIds: [], allowDrawn: false,
     });
   });
 });

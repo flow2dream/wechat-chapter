@@ -1,6 +1,7 @@
 import { deflateSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { saveMedia, importMediaFromUrl } from './article-media.js';
+import { findRealPhoto } from './illustration-photos.js';
 
 /**
  * 文章配图：让文章生成链路自己给出检索词，联网查找高相关图片；
@@ -204,14 +205,17 @@ function kindFromText(text) {
   return 'concept';
 }
 
-function fallbackImageSlots({ title = '', outline = [], imageBriefs = [], content = '', max = 3 }) {
+function fallbackImageSlots({ title = '', outline = [], imageBriefs = [], content = '', max = 3, preferReal = false }) {
   const sections = articleSections(content);
   const briefs = imageBriefs.filter(item => typeof item === 'string' && item.trim());
   const slots = [];
   const count = Math.min(max, Math.max(briefs.length, Math.min(sections.length, 3)));
   for (let index = 0; index < count; index += 1) {
     const brief = cleanQuery(briefs[index] || outline[index] || sections[Math.min(index, sections.length - 1)]?.heading || title);
-    const kind = kindFromText(brief);
+    let kind = kindFromText(brief);
+    if (preferReal && !/柱状图|折线图|数据图|对比图|时间线|时间轴|历程/.test(brief)) {
+      kind = /DeepSeek|OpenClaw|Harness|MCP|Agent|API|工具|模型|界面|配置|评测|数据/.test(`${brief} ${title}`) ? 'screenshot' : 'photo';
+    }
     slots.push({
       section: Math.min(index, sections.length - 1),
       heading: sections[Math.min(index, sections.length - 1)]?.heading || '',
@@ -226,14 +230,14 @@ function fallbackImageSlots({ title = '', outline = [], imageBriefs = [], conten
 }
 
 /** 每个插图位独立决策：类型、来源、章节和是否需要配图都由文章 agent 判断。 */
-export async function planImageSlots({ title = '', digest = '', outline = [], imageBriefs = [], content = '', sources = [], model = null, max = 3 } = {}) {
+export async function planImageSlots({ title = '', digest = '', outline = [], imageBriefs = [], content = '', sources = [], model = null, max = 3, preferReal = false } = {}) {
   const sections = articleSections(content);
   if (queryModelDisabled() || !model || typeof model.articleJson !== 'function') {
-    return fallbackImageSlots({ title, outline, imageBriefs, content, max });
+    return fallbackImageSlots({ title, outline, imageBriefs, content, max, preferReal });
   }
   try {
     const call = Promise.resolve().then(() => model.articleJson(
-      '你是公众号配图编辑。请为文章决定哪些位置需要配图，以及每处应该用什么类型的图片。返回 JSON：slots 数组（最多 3 项），每项 {section:number, heading:string, kind:string, query:string, brief:string, source:string, reason:string}。section 0 表示标题后的引言，1..N 表示对应 ## 章节。kind 只能是 photo（真实场景照片）、screenshot（真实产品或网页界面截图）、diagram（流程/结构图）、chart（数据图表）、timeline（时间线）、concept（抽象概念插图）、none（不需要配图）。source 只能是 hotspot（热点/证据页面）、official（官方页面）、web（网络搜图）。真实照片和截图必须能来自热点、证据或官方页面，找不到就标 none。不要给纯文字章节凑图，不要输出其他字段。',
+      `你是公众号配图编辑。请为文章决定哪些位置需要配图，以及每处应该用什么类型的图片。返回 JSON：slots 数组（最多 3 项），每项 {section:number, heading:string, kind:string, query:string, brief:string, source:string, reason:string}。section 0 表示标题后的引言，1..N 表示对应 ## 章节。kind 只能是 photo（真实场景照片）、screenshot（真实产品或网页界面截图）、diagram（流程/结构图）、chart（数据图表）、timeline（时间线）、concept（抽象概念插图）、none（不需要配图）。source 只能是 hotspot（热点/证据页面）、official（官方页面）、web（网络搜图）。${preferReal ? '用户要求真实配图优先：每个需要配图的位置优先标 photo 或 screenshot；只有明确要展示统计或时间顺序时才标 chart/timeline。找不到真实图片时程序会跳过该位置。' : ''}不要给纯文字章节凑图，不要输出其他字段。`,
       {
         title, digest: String(digest || '').slice(0, 240),
         outline: (outline || []).slice(0, 8), imageBriefs: (imageBriefs || []).slice(0, 4),
@@ -251,12 +255,16 @@ export async function planImageSlots({ title = '', digest = '', outline = [], im
     const slots = [];
     for (const raw of result.slots) {
       const section = Number(raw?.section);
-      const kind = String(raw?.kind || '');
+      let kind = String(raw?.kind || '');
       if (!Number.isInteger(section) || section < 0 || section >= sections.length || seen.has(section)) continue;
       if (!imageSlotKinds.includes(kind)) continue;
       seen.add(section);
       const heading = cleanQuery(raw.heading) || sections[section].heading;
       const brief = cleanQuery(raw.brief) || heading || cleanQuery(title);
+      if (preferReal && ['diagram', 'chart', 'timeline', 'concept'].includes(kind)
+        && !/柱状图|折线图|数据图|对比图|时间线|时间轴|历程/.test(brief)) {
+        kind = /DeepSeek|OpenClaw|Harness|MCP|Agent|API|工具|模型|界面|配置|评测|数据/.test(`${brief} ${title}`) ? 'screenshot' : 'photo';
+      }
       slots.push({
         section, heading, kind,
         query: compactQuery(raw.query) || compactQuery(brief) || compactQuery(title),
@@ -669,10 +677,16 @@ export function drawConceptPng({ width = 960, height = 540, seed = '', color = '
 }
 
 /** 单张配图：在线高相关素材 → 图片服务 → 本地绘制；已用过的图片会跳过。 */
-export async function createIllustration({ query = '', title = '', styleName = '', color = '#28765e', fetchImpl = fetch, importImpl = importMediaFromUrl, usedKeys = new Set(), variantIndex = 0, relevanceQuery = '', context = {}, model = null, onTrace = null, kind = 'concept' } = {}) {
+export async function createIllustration({ query = '', title = '', styleName = '', color = '#28765e', fetchImpl = fetch, importImpl = importMediaFromUrl, usedKeys = new Set(), variantIndex = 0, relevanceQuery = '', context = {}, model = null, onTrace = null, kind = 'concept', allowDrawn = false, brief = '' } = {}) {
   const trace = entry => { try { onTrace?.({ ...entry, query, kind }); } catch { /* 溯源不影响配图 */ } };
   const online = await findOnlineImage(query, { fetchImpl, importImpl, usedKeys, relevanceQuery, context: { ...context, kind }, model, onTrace });
   if (online && !usedKeys.has(online.illustrationKey)) return { ...online, illustrationKind: kind };
+  const catalog = await findRealPhoto({ query, brief, title, usedKeys, fetchImpl, importImpl, onTrace });
+  if (catalog && !usedKeys.has(catalog.illustrationKey)) return catalog;
+  if (!allowDrawn) {
+    trace({ type: 'skipped', reason: '真实配图优先：没有找到可用真实图片，本节留空' });
+    return null;
+  }
   // 真实照片和界面截图必须来自真实页面；找不到就跳过，不用生成图伪造现场。
   if (kind === 'photo' || kind === 'screenshot') {
     trace({ type: 'skipped', reason: `没有找到合适的真实${kind === 'photo' ? '照片' : '界面截图'}，本位置不配图` });

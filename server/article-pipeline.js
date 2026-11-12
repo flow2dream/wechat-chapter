@@ -1,7 +1,7 @@
 import {articleStyles} from './article-styles.js';
 import {getMedia} from './article-media.js';
 export function validateArticleOptions(input={},registry,requireGenerator=true){
- const options={styleId:input.styleId||'clean',generatorId:input.generatorId||'article-structured',enhancerIds:input.enhancerIds??[],mediaIds:input.mediaIds??[]};
+ const options={styleId:input.styleId||'clean',generatorId:input.generatorId||'article-structured',enhancerIds:input.enhancerIds??[],mediaIds:input.mediaIds??[],allowDrawn:input.allowDrawn===true||process.env.ILLUSTRATION_ALLOW_DRAWN==='1'};
  if(!articleStyles.some(style=>style.id===options.styleId))throw new Error('文章样式不存在');
  if(requireGenerator&&registry.get(options.generatorId).manifest.type!=='article-generator')throw new Error('请选择文章生成器');
  for(const key of ['enhancerIds','mediaIds'])if(!Array.isArray(options[key])||options[key].length>8||options[key].some(id=>typeof id!=='string')||new Set(options[key]).size!==options[key].length)throw new Error('文章插件或素材选项无效');

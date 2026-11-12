@@ -140,6 +140,8 @@ async function startServer({ env = {} } = {}) {
       SCHEDULER_DISABLED: '1',
       ILLUSTRATION_SEARCH_DISABLED: '1',
       ILLUSTRATION_QUERY_MODEL_DISABLED: '1',
+      ILLUSTRATION_ALLOW_DRAWN: '1',
+      ILLUSTRATION_REAL_PHOTO_DISABLED: '1',
       ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],

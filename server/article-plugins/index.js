@@ -58,7 +58,8 @@ export function createArticlePlugins({fetchImpl=fetch,store=null,logger=null}={}
   }).map(source=>({url:typeof source==='string'?source:source.url,label:typeof source==='string'?source:(source.label||source.title||'')}));
   const headings=(String(input.article.content||'').match(/^##\s+(.+)$/gm)||[]).map(line=>line.replace(/^##\s+/,''));
   const context={title:input.article.title,outline:[...outline,...headings],imageBriefs:briefs,styleName:style.name};
-  const slots=await planImageSlots({title:input.article.title,digest:input.article.digest,outline,imageBriefs:briefs,content:input.article.content,sources:topicSources,model:ctx?.model});
+  const allowDrawn=input.options.allowDrawn===true||process.env.ILLUSTRATION_ALLOW_DRAWN==='1';
+  const slots=await planImageSlots({title:input.article.title,digest:input.article.digest,outline,imageBriefs:briefs,content:input.article.content,sources:topicSources,model:ctx?.model,preferReal:!allowDrawn});
   const usedKeys=loadUsedKeys(store);
   const items=[],report=[],trace=[];
   const onTrace=entry=>{if(trace.length<120)trace.push(entry);};
@@ -75,12 +76,12 @@ export function createArticlePlugins({fetchImpl=fetch,store=null,logger=null}={}
      item=await findSourcePageImage({pages:topicSources,query:slot.query,relevanceQuery,context:slotContext,kind:slot.kind,model:ctx?.model,fetchImpl,usedKeys,onTrace});
     }
     if(!item){
-     item=await createIllustration({query:slot.query,kind:slot.kind,relevanceQuery,title:input.article.title,styleName:style.name,color:style.color,fetchImpl,usedKeys,variantIndex:index,context:slotContext,model:ctx?.model,onTrace});
+     item=await createIllustration({query:slot.query,kind:slot.kind,relevanceQuery,title:input.article.title,styleName:style.name,color:style.color,fetchImpl,usedKeys,variantIndex:index,context:slotContext,model:ctx?.model,onTrace,allowDrawn,brief:slot.brief});
     }
     if(!item||usedKeys.has(item.illustrationKey)){trace.push({type:'slot-skipped',kind:slot.kind,section:slot.section,reason:'没有符合要求的图片，本节保留文字'});continue;}
     usedKeys.add(item.illustrationKey);items.push({item,slot});
     report.push({
-     section:slot.section,heading:slot.heading,kind:slot.kind,query:slot.query,origin:item.illustrationOrigin,relevance:item.illustrationRelevance,key:item.illustrationKey,
+     section:slot.section,heading:slot.heading,kind:item.illustrationKind||slot.kind,query:slot.query,origin:item.illustrationOrigin,relevance:item.illustrationRelevance,key:item.illustrationKey,
      page:item.illustrationPage||'',pageHost:item.illustrationPageHost||'',imageUrl:item.illustrationImageUrl||'',
      reason:item.illustrationModelReason||slot.reason||'本地生成',label:item.illustrationLabel||'',
     });
@@ -95,7 +96,7 @@ export function createArticlePlugins({fetchImpl=fetch,store=null,logger=null}={}
     const used=report.find(item=>item.section===slot.section);
     return {...slot,status:used?'used':'skipped',origin:used?.origin||'',skipReason:used?'':(trace.find(entry=>entry.type==='slot-skipped'&&entry.section===slot.section)?.reason||'没有符合要求的图片')};
    });
-   const summary=`规划 ${slots.length} 个配图位，采用 ${report.length} 张（热点页 ${report.filter(item=>item.origin==='source-page').length}、网络 ${report.filter(item=>item.origin==='online').length}、本地 ${report.filter(item=>item.origin==='drawn').length}），跳过 ${illustrationPlan.filter(item=>item.status==='skipped').length} 个位置`;
+   const summary=`规划 ${slots.length} 个配图位，采用 ${report.length} 张（热点页 ${report.filter(item=>item.origin==='source-page').length}、网络 ${report.filter(item=>item.origin==='online').length}、真实照片库 ${report.filter(item=>item.origin==='photo-catalog').length}、本地 ${report.filter(item=>item.origin==='drawn').length}），跳过 ${illustrationPlan.filter(item=>item.status==='skipped').length} 个位置`;
    logger?.info?.('media','配图检索',JSON.stringify({title:input.article.title,plan:illustrationPlan,searchPages,webPages,selected:report}).slice(0,3600));
    return {title:input.article.title,illustrationReport:report,illustrationPlan,webPages,searchPages,trace:trace.slice(0,80),illustrationSummary:summary};
   });
