@@ -507,7 +507,7 @@ try {
     assert.ok(Array.isArray(searchStep.output?.illustrationReport), '检索步骤需保留配图报告');
     assert.ok(Array.isArray(searchStep.output?.webPages), '检索步骤需保留候选网页');
     assert.ok(Array.isArray(searchStep.output?.searchPages), '检索步骤需保留搜索页');
-    assert.match(searchStep.detail, /检索 \d+ 组关键词/);
+    assert.match(searchStep.detail, /规划 \d+ 个配图位/);
     assert.ok(Array.isArray(generated.webPages) && Array.isArray(generated.searchPages), '文章需携带候选网页与搜索页');
   });
 

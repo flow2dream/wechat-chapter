@@ -62,7 +62,8 @@ const articleFixtures = Array.from({length:26},(_,i)=>({
   id:`article-${i}`, title: i===0?'带封面与草稿的文章':`文章 ${i}`, author:'内容研究室',
   digest:`摘要 ${i}`, content:'## 正文\n\n段落。'.repeat(3), status: i%3===0?'待审核':i%3===1?'草稿':'已发布',
   cover: i===0?'cover-media-1':'', draftId: i===0?'draft-article-0':'',
-  illustrationReport: i===0?[{query:'OpenClaw 群聊机器人',origin:'online',relevance:0.82,page:'https://example.com/openclaw',pageHost:'example.com',reason:'与文章主题一致'},{query:'采购清单 群聊',origin:'drawn',relevance:0,page:'',pageHost:'',label:'OPENCLAW'}]:[],
+  illustrationPlan: i===0?[{section:0,heading:'引言',kind:'screenshot',status:'used',origin:'source-page',reason:'热点开场需要真实界面'},{section:1,heading:'配置',kind:'diagram',status:'used',origin:'drawn',reason:'步骤适合流程图'}]:[],
+  illustrationReport: i===0?[{section:0,heading:'引言',kind:'screenshot',query:'OpenClaw 群聊机器人',origin:'source-page',relevance:0.82,page:'https://example.com/openclaw',pageHost:'example.com',reason:'与文章主题一致'},{section:1,heading:'配置',kind:'diagram',query:'采购清单 群聊',origin:'drawn',relevance:0,page:'',pageHost:'',label:'OPENCLAW'}]:[],
   webPages: i===0?[{page:'https://example.com/openclaw',host:'example.com',title:'OpenClaw 群聊接入说明',status:'selected',reason:'采用'},{page:'https://b2b.baidu.com/weld',host:'b2b.baidu.com',title:'焊缝检测尺',status:'rejected',reason:'与文章无关'}]:[],
   searchPages: i===0?['https://www.bing.com/images/search?q=OpenClaw']:[],
   createdAt:`2026-10-${String(28-i%20).padStart(2,'0')}T02:00:00Z`, updatedAt:`2026-10-${String(28-i%20).padStart(2,'0')}T02:00:00Z`,
@@ -444,7 +445,9 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
   assert.ok(await run("document.querySelector('.illustration-sources').textContent.includes('配图来源与检索网页')"),'面板标题需说明用途');
   assert.ok(await run("document.querySelector('.illustration-sources').textContent.includes('example.com')"),'需列出采用的网页');
   assert.ok(await run("document.querySelector('.illustration-sources').textContent.includes('b2b.baidu.com')"),'需列出被拒绝的网页');
-  assert.equal(await run("document.querySelectorAll('.illustration-sources li a').length"),2,'候选网页需可点击');
+  assert.equal(await run("document.querySelectorAll('.illustration-sources li a').length"),3,'搜索页与候选网页需可点击');
+  assert.ok(await run("document.querySelector('.illustration-sources').textContent.includes('界面截图')"),'需显示小节图片类型');
+  assert.ok(await run("document.querySelector('.illustration-sources').textContent.includes('热点页图片')"),'需显示热点页图片来源');
   await run("document.querySelector('[aria-label=\"关闭\"]').click()");await pause(200);
 
   // ③ Agent 任务：unknown 恢复 + 排期横幅 + 审批排期控件

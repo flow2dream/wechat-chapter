@@ -18,17 +18,17 @@ export function validateArticleOptions(input={},registry,requireGenerator=true){
 }
 function validateArticle(article){for(const key of ['title','digest','content'])if(typeof article?.[key]!=='string'||!article[key].trim())throw new Error(`文章插件输出缺少 ${key}`);if(article.content.length>100000)throw new Error('文章正文过长');return {...article,title:article.title.slice(0,64),digest:article.digest.slice(0,120)};}
 const attribution=plugin=>({id:plugin.manifest.id,name:plugin.manifest.name,version:plugin.manifest.version});
-export async function transformArticle({article,pluginId,options,registry,model,step}){
+export async function transformArticle({article,pluginId,options,registry,model,step,topic=null}){
  const plugin=registry.get(pluginId);if(plugin.manifest.type!=='article-enhancer')throw new Error('不是文章增强插件');
  if(plugin.manifest.configured===false)throw new Error('此插件尚未配置');
  const before={title:article.title,digest:article.digest,content:article.content};
- const result=validateArticle(await registry.invoke(pluginId,'transform',{article,options},{model,step}));
+ const result=validateArticle(await registry.invoke(pluginId,'transform',{article,options,topic},{model,step}));
  return {...result,revisions:[...(article.revisions||[]),{plugin:attribution(plugin),at:new Date().toISOString(),before,after:{title:result.title,digest:result.digest,content:result.content}}].slice(-5)};
 }
 export async function generateWithPlugins({topic,profile,options,registry,model,step,onDraft=()=>{}}){
  const generator=registry.get(options.generatorId);
  let article=validateArticle(await registry.invoke(options.generatorId,'generate',{topic,profile,options},{model,step}));
  article={...article,styleId:options.styleId,generator:attribution(generator),revisions:[],media:article.media||[],enhancers:[]};await onDraft(article);
- for(const id of options.enhancerIds){article=await step(registry.get(id).manifest.name,()=>transformArticle({article,pluginId:id,options,registry,model,step}));article.enhancers.push(attribution(registry.get(id)));await onDraft(article);}
+ for(const id of options.enhancerIds){article=await step(registry.get(id).manifest.name,()=>transformArticle({article,pluginId:id,options,registry,model,step,topic}));article.enhancers.push(attribution(registry.get(id)));await onDraft(article);}
  return article;
 }

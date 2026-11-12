@@ -13,7 +13,14 @@
 
 生成器只能选一个；增强插件可多选，按 `manifest.order` 排序执行。任务持久化保存输入选项、大纲、配图计划、步骤状态和插件归属。每一步增强完成后保存文章，后续失败也保留最近成功的草稿。润色等转换保留最近五次修改的前后版本；编辑器可查看最近一次并恢复，恢复后可继续查看上一版，修改需点击保存。
 
-上传 PNG/JPEG（最大 8 MB）存入 `DATA_DIR/article-media`。图片说明和来源随图片保存。默认素材插入位置是开头及后续二级标题章节，编辑器可通过 Markdown 移动位置。文章配图默认启用 `article-illustration` 插件：按 `plan.imageBriefs`、大纲与章节标题生成 2~3 个紧凑检索词（优先英文产品/工具名），并让模型补充更具体的搜图关键词；联网搜索结果先排除带水印素材站、电商商品图、logo、文章封面、标题卡与壁纸，再由 `rankCandidatesWithModel` 把候选标题、来源站和文章要点交给文章 agent 筛选，选中后才下载。模型不可用时回落到中文二元组与英文词加权阈值。下载沿用 `importMediaFromUrl` 的 HTTPS/逐跳内网校验/8MB/PNG-JPEG magic 校验。每篇文章插入多张互不重复的图片，首图在标题后，其余分布到不同 `##` 章节；已用图片键存入 `wechat.usedIllustrations`，后续文章不会重复取用。没有高相关网络素材时依次尝试 `images/generations`，最后用纯 Node 绘制带主题词与采购清单、群聊或工具调用链图形的 16:9 结构图（见 `docs/images/concept-illustration.png`）。所有来源都写入本机素材库并出现在图片说明中，网络素材标注「发布前请核实授权」。用户已选本机素材时由 `article-media` 插图，`article-illustration` 不重复加图；`articleOptions.illustration:false` 可关闭自动配图。
+上传 PNG/JPEG（最大 8 MB）存入 `DATA_DIR/article-media`。图片说明和来源随图片保存。默认素材插入位置是开头及后续二级标题章节，编辑器可通过 Markdown 移动位置。文章配图默认启用 `article-illustration` 插件：`planImageSlots` 先让文章 agent 按小节决定配图类型、章节位置、检索词和来源优先级；类型包括真实照片、真实界面截图、流程/结构图、数据图表、时间线、概念插图与无需配图。模型不可用时按 `imageBriefs` 的关键词推断类型。
+
+每个插图位按类型分流：
+- `photo` / `screenshot`：先抓取选题 `sources` 与 `evidence.hotspots` 指向的热点/证据页面，提取 `og:image`、`twitter:image` 和带 alt 的正文图片。`sourceImageAllowed` 会用 alt、图片文件名和页面标题确认类型，硬排除 logo、头像、二维码、图标、小图、占位图、教程封面、og-card 与推广图；通过硬约束的候选才交给模型按当前小节选中并下载。找不到合适真实图片就跳过该位置，不用生成图伪造现场。
+- `diagram` / `chart` / `timeline`：先尝试热点/证据页和 Bing 的相关图，再调用已配置的 `images/generations`，最后由本地绘制对应类型的图形；图表画数据柱，时间线画节点，流程图按采购/群聊/工具调用主题组织。
+- `concept`：按同样顺序检索，必要时本地绘制概念插图。
+
+下载沿用 `importMediaFromUrl` 的 HTTPS/逐跳内网校验/8MB/PNG-JPEG magic 校验；页面抓取也限制 HTTPS、跳转、1.5MB 和超时。图片插入到 `illustrationPlan` 指定的章节，没有合格图片时保留文字并记录跳过原因。已用图片键存入 `wechat.usedIllustrations`，跨文章去重。所有来源都写入本机素材库并出现在图片说明中，网络素材标注「发布前请核实授权」。用户已选本机素材时由 `article-media` 插图，`article-illustration` 不重复加图；`articleOptions.illustration:false` 可关闭自动配图。
 
 每次检索都会记录搜索页 URL、候选来源页、图片 URL、相关性分数、模型选择理由和拒绝原因。文章编辑器「配图来源与检索网页」、任务步骤「检索高相关配图」和「运行日志 → media → 配图检索」展示同一份报告；旧版本文章没有这段历史数据，只能看到素材来源。设置 `ILLUSTRATION_OPEN_LIBRARY_ONLY=1` 后，仅允许 `preferredDomains` 中开放图库的官方 CDN。
 

@@ -63,7 +63,7 @@ export function saveUsedKeys(store, keys) {
 const preferredDomains = ['upload.wikimedia.org', 'images.unsplash.com', 'images.pexels.com', 'cdn.pixabay.com', 'c.pxhere.com', 'live.staticflickr.com'];
 const blockedDomains = ['nipic.com', 'nximg.cn', '58pic.com', '699pic.com', 'zcool.com.cn', 'duitang.com', 'amazon.com', 'amazon.ca', 'walmartimages.com', 'alicdn.com', 'aliexpress.com', 'neweggimages.com', 'taobao.com', 'jd.com', 'csdnimg.cn', 'blockweeks.com', 'solinkup.com', 'sunyur.com', 'zhihu.com', 'sinaimg.cn', 'sina.com.cn', 'baidu.com'];
 const negativeTitleWords = ['logo', '标志', '商标', '品牌', '图标', 'icon', '水印', '免抠', '素材下载', '模板下载', '海报模板', '二维码', 'qrcode', 'banner', 'avatar', '壁纸', '封面', '标题卡', '宣传图', '推广图', '广告图'];
-function candidateAllowed(candidate) {
+export function candidateAllowed(candidate) {
   const imageHost = hostname(candidate.url);
   const pageHost = hostname(candidate.page || candidate.url);
   const hosts = [imageHost, pageHost].filter(Boolean);
@@ -184,15 +184,104 @@ export async function buildSearchQueries({ title = '', outline = [], imageBriefs
   return derived;
 }
 
+export const imageSlotKinds = ['photo', 'screenshot', 'diagram', 'chart', 'timeline', 'concept', 'none'];
+const imageSlotSources = ['hotspot', 'official', 'web'];
+
+export function articleSections(content = '') {
+  const text = String(content || '');
+  const headings = [...text.matchAll(/^##\s+(.+)$/gm)].map(match => match[1].trim());
+  return [{ heading: '引言', text: text.split(/^##\s+/m)[0].slice(0, 600) },
+    ...headings.map((heading, index) => ({ heading, text: text.split(/^##\s+/m)[index + 1]?.slice(0, 600) || '' }))];
+}
+
+function kindFromText(text) {
+  const value = String(text || '');
+  if (/截图|界面|页面|官网|控制台|后台/.test(value)) return 'screenshot';
+  if (/实拍|照片|现场|实景|真机/.test(value)) return 'photo';
+  if (/时间线|时间轴|历程|阶段|演变/.test(value)) return 'timeline';
+  if (/数据图|图表|柱状图|折线图|对比图|占比|统计图/.test(value)) return 'chart';
+  if (/流程|结构|链路|架构|闭环|示意|图解|检查表|清单/.test(value)) return 'diagram';
+  return 'concept';
+}
+
+function fallbackImageSlots({ title = '', outline = [], imageBriefs = [], content = '', max = 3 }) {
+  const sections = articleSections(content);
+  const briefs = imageBriefs.filter(item => typeof item === 'string' && item.trim());
+  const slots = [];
+  const count = Math.min(max, Math.max(briefs.length, Math.min(sections.length, 3)));
+  for (let index = 0; index < count; index += 1) {
+    const brief = cleanQuery(briefs[index] || outline[index] || sections[Math.min(index, sections.length - 1)]?.heading || title);
+    const kind = kindFromText(brief);
+    slots.push({
+      section: Math.min(index, sections.length - 1),
+      heading: sections[Math.min(index, sections.length - 1)]?.heading || '',
+      kind,
+      query: compactQuery(brief) || compactQuery(title),
+      brief,
+      source: kind === 'photo' || kind === 'screenshot' ? 'hotspot' : 'web',
+      reason: '依据文章大纲和配图说明确定',
+    });
+  }
+  return slots;
+}
+
+/** 每个插图位独立决策：类型、来源、章节和是否需要配图都由文章 agent 判断。 */
+export async function planImageSlots({ title = '', digest = '', outline = [], imageBriefs = [], content = '', sources = [], model = null, max = 3 } = {}) {
+  const sections = articleSections(content);
+  if (queryModelDisabled() || !model || typeof model.articleJson !== 'function') {
+    return fallbackImageSlots({ title, outline, imageBriefs, content, max });
+  }
+  try {
+    const call = Promise.resolve().then(() => model.articleJson(
+      '你是公众号配图编辑。请为文章决定哪些位置需要配图，以及每处应该用什么类型的图片。返回 JSON：slots 数组（最多 3 项），每项 {section:number, heading:string, kind:string, query:string, brief:string, source:string, reason:string}。section 0 表示标题后的引言，1..N 表示对应 ## 章节。kind 只能是 photo（真实场景照片）、screenshot（真实产品或网页界面截图）、diagram（流程/结构图）、chart（数据图表）、timeline（时间线）、concept（抽象概念插图）、none（不需要配图）。source 只能是 hotspot（热点/证据页面）、official（官方页面）、web（网络搜图）。真实照片和截图必须能来自热点、证据或官方页面，找不到就标 none。不要给纯文字章节凑图，不要输出其他字段。',
+      {
+        title, digest: String(digest || '').slice(0, 240),
+        outline: (outline || []).slice(0, 8), imageBriefs: (imageBriefs || []).slice(0, 4),
+        sections: sections.map((section, index) => ({ section: index, heading: section.heading, text: section.text.slice(0, 220) })),
+        sources: (sources || []).slice(0, 6).map(source => ({ label: String(source.label || source.title || '').slice(0, 100), url: source.url || '' })),
+      },
+    ));
+    call.catch(() => {});
+    const result = await Promise.race([
+      call,
+      new Promise((_resolve, reject) => setTimeout(() => reject(new Error('配图位置规划超时')), queryModelTimeoutMs)),
+    ]);
+    if (!Array.isArray(result?.slots)) throw new Error('模型未返回 slots');
+    const seen = new Set();
+    const slots = [];
+    for (const raw of result.slots) {
+      const section = Number(raw?.section);
+      const kind = String(raw?.kind || '');
+      if (!Number.isInteger(section) || section < 0 || section >= sections.length || seen.has(section)) continue;
+      if (!imageSlotKinds.includes(kind)) continue;
+      seen.add(section);
+      const heading = cleanQuery(raw.heading) || sections[section].heading;
+      const brief = cleanQuery(raw.brief) || heading || cleanQuery(title);
+      slots.push({
+        section, heading, kind,
+        query: compactQuery(raw.query) || compactQuery(brief) || compactQuery(title),
+        brief,
+        source: imageSlotSources.includes(raw.source) ? raw.source : (kind === 'photo' || kind === 'screenshot' ? 'hotspot' : 'web'),
+        reason: cleanQuery(raw.reason) || '模型按小节内容判断',
+      });
+      if (slots.length >= max) break;
+    }
+    return slots;
+  } catch {
+    return fallbackImageSlots({ title, outline, imageBriefs, content, max });
+  }
+}
+
 /** 让文章 agent 读候选图片标题与文章要点，自己挑出真正相关的图片。 */
 export async function rankCandidatesWithModel({ candidates, context = {}, query = '', model = null, max = 3 } = {}) {
   if (queryModelDisabled() || !model || typeof model.articleJson !== 'function' || !candidates.length) return null;
   const list = candidates.slice(0, 12).map((candidate, index) => ({
-    index, title: String(candidate.title || '').slice(0, 90), page: hostname(candidate.page || candidate.url),
+    index, title: String(candidate.title || '').slice(0, 140), page: hostname(candidate.page || candidate.url),
+    image: String(candidate.url || '').split('/').pop()?.slice(0, 100) || '',
   }));
   try {
     const call = Promise.resolve().then(() => model.articleJson(
-      '你是公众号图片编辑。下面是文章信息、当前配图说明和联网搜到的候选图片标题与来源站。只选出能直接解释当前配图说明的真实场景、产品界面、流程图、结构图或数据图表，返回 JSON：selected 数字数组（候选 index，最多 3 项；没有合适的返回空数组），reasons 对象（键为 index 字符串，值为一句中文理由）。禁止选择 logo、图标、二维码、商品图、文章封面、标题卡、纯文字图、宣传图，以及只与文章某个产品名有关但不能解释当前配图说明的图片。标题明确说明是真实场景、产品界面、流程图、结构图或数据图表时可以选择；只有标题无法判断图片内容时才不选。不要输出其他字段。',
+      `你是公众号图片编辑。下面是文章信息、当前配图说明和联网搜到的候选图片标题与来源站。只选出能直接解释当前配图说明的真实场景、产品界面、流程图、结构图或数据图表，返回 JSON：selected 数字数组（候选 index，最多 3 项；没有合适的返回空数组），reasons 对象（键为 index 字符串，值为一句中文理由）。禁止选择 logo、图标、二维码、商品图、文章封面、标题卡、纯文字图、宣传图，以及只与文章某个产品名有关但不能解释当前配图说明的图片。标题明确说明是真实场景、产品界面、流程图、结构图或数据图表时可以选择；只有标题无法判断图片内容时才不选。${context.sourcePage ? '候选来自热点、证据或官方页面；标题、alt 或图片 URL 中出现产品名、场景名、聊天、界面、流程等关键词时，可视为能判断图片内容并选择。' : ''}不要输出其他字段。`,  
       {
         title: String(context.title || '').slice(0, 120),
         outline: (context.outline || []).slice(0, 4),
@@ -446,7 +535,7 @@ function textOverlay({ width, height, text, scale = 4, left = 70, top = 34 }) {
 }
 
 /** 4 种版式按 seed 选择，同一批文章的示意图不会长得一样。 */
-export function drawConceptPng({ width = 960, height = 540, seed = '', color = '#28765e', variant = null, label = '', topic = '' } = {}) {
+export function drawConceptPng({ width = 960, height = 540, seed = '', color = '#28765e', variant = null, label = '', topic = '', kind = 'concept' } = {}) {
   const hash = createHash('sha256').update(String(seed)).digest();
   const layout = Number.isInteger(variant) ? Math.abs(variant) % 4 : hash[3] % 4;
   const [ar, ag, ab] = hexToRgb(color);
@@ -458,7 +547,7 @@ export function drawConceptPng({ width = 960, height = 540, seed = '', color = '
   const shopping=/采购|购物|订单|商品|购买|购物车|比价/.test(topicText);
   const chat=/群聊|机器人|聊天|助手|对话|客户/.test(topicText);
   const technical=/DeepSeek|OpenClaw|Harness|MCP|Agent|API|工具|调用|评测/.test(topicText);
-  const visibleLabel=label|| (shopping?'SHOPPING LIST':technical?'TOOL FLOW':'ARTICLE FLOW');
+  const visibleLabel=label|| (kind==='chart'?'DATA CHART':kind==='timeline'?'TIMELINE':shopping?'SHOPPING LIST':technical?'TOOL FLOW':'ARTICLE FLOW');
   const overlay = textOverlay({ width, height, text: visibleLabel, scale: 4, left: 70, top: 30 });
   const raw = Buffer.alloc((width * 3 + 1) * height);
   const stride = width * 3 + 1;
@@ -470,7 +559,7 @@ export function drawConceptPng({ width = 960, height = 540, seed = '', color = '
       let r = blend(250, ar, 0.07 + vertical * 0.16);
       let g = blend(252, ag, 0.07 + vertical * 0.16);
       let b = blend(248, ab, 0.07 + vertical * 0.16);
-      if (layout === 0 || layout === 1) {
+      if ((kind === 'concept' || kind === 'diagram') && (layout === 0 || layout === 1)) {
         const cardLeft = layout === 0 ? 86 : width - 552 - 34;
         const cardTop = 94 + (hash[8] % 3) * 14;
         if (inCircle(x, y, circleX, circleY, 145)) { r = blend(r, ar, 0.42); g = blend(g, ag, 0.42); b = blend(b, ab, 0.42); }
@@ -485,7 +574,7 @@ export function drawConceptPng({ width = 960, height = 540, seed = '', color = '
             if (inRect(x, y, cardLeft + 34, cardTop + 14, 140, 14)) { r = ar; g = ag; b = ab; }
           }
         }
-      } else if (layout === 2) {
+      } else if ((kind === 'concept' || kind === 'diagram') && layout === 2) {
         if (inCircle(x, y, width * 0.82, height * 0.22, 170)) { r = blend(r, ar, 0.35); g = blend(g, ag, 0.35); b = blend(b, ab, 0.35); }
         for (let index = 0; index < lineCount; index += 1) {
           const top = 110 + index * 76;
@@ -496,7 +585,7 @@ export function drawConceptPng({ width = 960, height = 540, seed = '', color = '
           }
         }
         if (inRect(x, y, 70, 84, 150, 12)) { r = ar; g = ag; b = ab; }
-      } else {
+      } else if (kind === 'concept' || kind === 'diagram') {
         for (let rowIndex = 0; rowIndex < 2; rowIndex += 1) {
           for (let columnIndex = 0; columnIndex < 3; columnIndex += 1) {
             const left = 120 + columnIndex * 240;
@@ -510,8 +599,31 @@ export function drawConceptPng({ width = 960, height = 540, seed = '', color = '
         }
         if (inRect(x, y, 48, 70, 14, 400)) { r = ar; g = ag; b = ab; }
       }
-      // 按主题画语义结构：采购/群聊主题出现消息气泡、清单和购物车；工具主题出现节点与调用链。
-      if (shopping || chat) {
+      // 图片类型由文章 agent 决策：图表画数据柱，时间线画节点，流程图按主题画语义结构。
+      if (kind === 'chart') {
+        const axis = inLine(x,y,120,420,850,420,5) || inLine(x,y,120,120,120,420,5);
+        if (axis) { r=ar; g=ag; b=ab; }
+        for (let index=0; index<6; index+=1) {
+          const barHeight = 70 + (hash[index+2] % 220);
+          const left = 180 + index*108;
+          const top = 420 - barHeight;
+          if (inRoundRect(x,y,left,top,62,barHeight,8)) {
+            const fill = index % 2 ? [sr,sg,sb] : [ar,ag,ab];
+            r=fill[0]; g=fill[1]; b=fill[2];
+          }
+          if (inRect(x,y,left+6,438,50,6)) { r=blend(255,ar,0.3); g=blend(255,ag,0.3); b=blend(255,ab,0.3); }
+        }
+      } else if (kind === 'timeline') {
+        if (inLine(x,y,90,300,870,300,5)) { r=ar; g=ag; b=ab; }
+        for (let index=0; index<4; index+=1) {
+          const cx=140+index*215;
+          if (inCircle(x,y,cx,300,18)) { r=ar; g=ag; b=ab; }
+          const top=index%2?350:150;
+          if (inRoundRect(x,y,cx-70,top,140,96,12)) { r=255; g=255; b=255; }
+          if (inRect(x,y,cx-48,top+24,96,7)||inRect(x,y,cx-48,top+46,70,7)) { r=blend(255,ar,0.25); g=blend(255,ag,0.25); b=blend(255,ab,0.25); }
+          if (inLine(x,y,cx,index%2?318:282,cx,index%2?350:246,3)) { r=ar; g=ag; b=ab; }
+        }
+      } else if (shopping || chat) {
         const bubble1=inRoundRect(x,y,62,136,260,94,18)||inTriangle(x,y,[92,218],[125,218],[104,244]);
         const bubble2=inRoundRect(x,y,120,252,238,82,18)||inTriangle(x,y,[286,318],[317,318],[302,346]);
         const listCard=inRoundRect(x,y,438,120,270,258,16);
@@ -557,25 +669,31 @@ export function drawConceptPng({ width = 960, height = 540, seed = '', color = '
 }
 
 /** 单张配图：在线高相关素材 → 图片服务 → 本地绘制；已用过的图片会跳过。 */
-export async function createIllustration({ query = '', title = '', styleName = '', color = '#28765e', fetchImpl = fetch, importImpl = importMediaFromUrl, usedKeys = new Set(), variantIndex = 0, relevanceQuery = '', context = {}, model = null, onTrace = null } = {}) {
-  const trace = entry => { try { onTrace?.({ ...entry, query }); } catch { /* 溯源不影响配图 */ } };
-  const online = await findOnlineImage(query, { fetchImpl, importImpl, usedKeys, relevanceQuery, context, model, onTrace });
-  if (online && !usedKeys.has(online.illustrationKey)) return online;
+export async function createIllustration({ query = '', title = '', styleName = '', color = '#28765e', fetchImpl = fetch, importImpl = importMediaFromUrl, usedKeys = new Set(), variantIndex = 0, relevanceQuery = '', context = {}, model = null, onTrace = null, kind = 'concept' } = {}) {
+  const trace = entry => { try { onTrace?.({ ...entry, query, kind }); } catch { /* 溯源不影响配图 */ } };
+  const online = await findOnlineImage(query, { fetchImpl, importImpl, usedKeys, relevanceQuery, context: { ...context, kind }, model, onTrace });
+  if (online && !usedKeys.has(online.illustrationKey)) return { ...online, illustrationKind: kind };
+  // 真实照片和界面截图必须来自真实页面；找不到就跳过，不用生成图伪造现场。
+  if (kind === 'photo' || kind === 'screenshot') {
+    trace({ type: 'skipped', reason: `没有找到合适的真实${kind === 'photo' ? '照片' : '界面截图'}，本位置不配图` });
+    return null;
+  }
   const generated = await generateWithImageService({ query, styleName, fetchImpl, importImpl });
   if (generated && !usedKeys.has(generated.illustrationKey)) {
     trace({ type: 'ai-generated', reason: '没有采用网络素材' });
-    return generated;
+    return { ...generated, illustrationKind: kind };
   }
   const label = unique(asciiWords(`${query} ${title}`)).slice(0, 2).join(' ').toUpperCase();
   const buffer = drawConceptPng({
     seed: `${title}|${query}|${variantIndex}|${usedKeys.size}`,
-    color, variant: variantIndex, label, topic: `${query} ${title}`,
+    color, variant: variantIndex, label, topic: `${query} ${title}`, kind,
   });
+  const kindLabel = { diagram: '流程/结构图', chart: '数据图表', timeline: '时间线图', concept: '概念插图' }[kind] || '结构示意图';
   const item = saveMedia(buffer, {
-    name: `${title || '文章'} 结构示意图 ${variantIndex + 1}`,
-    caption: query ? `依据「${query}」生成的结构示意图` : '依据文章要点生成的结构示意图',
+    name: `${title || '文章'} ${kindLabel} ${variantIndex + 1}`,
+    caption: query ? `依据「${query}」生成的${kindLabel}` : `依据文章要点生成的${kindLabel}`,
     source: '本地绘制 · 没有找到高相关网络素材',
   });
-  trace({ type: 'drawn', label, reason: '网络素材不达标且图片服务不可用' });
-  return { ...item, illustrationKey: `drawn:${sha256(buffer)}`, illustrationOrigin: 'drawn', illustrationRelevance: 0, illustrationQuery: String(query || ''), illustrationLabel: label };
+  trace({ type: 'drawn', label, kind, reason: '网络素材不达标且图片服务不可用' });
+  return { ...item, illustrationKey: `drawn:${sha256(buffer)}`, illustrationOrigin: 'drawn', illustrationRelevance: 0, illustrationQuery: String(query || ''), illustrationLabel: label, illustrationKind: kind };
 }

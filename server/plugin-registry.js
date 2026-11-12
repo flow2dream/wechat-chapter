@@ -59,7 +59,7 @@ export class PluginRegistry {
   }
 }
 
-export function createBuiltInPlugins({ publisher = new WechatPublisher(), hotSource, store = null, logger = null } = {}) {
+export function createBuiltInPlugins({ publisher = new WechatPublisher(), hotSource, store = null, logger = null, fetchImpl = fetch } = {}) {
   const registry = new PluginRegistry({ store });
   registry.register({
     manifest: {
@@ -100,6 +100,6 @@ export function createBuiltInPlugins({ publisher = new WechatPublisher(), hotSou
     }),
   });
   for (const plugin of createTopicPlugins({hotSource, store})) registry.register(plugin);
-  for (const plugin of createArticlePlugins({ store, logger })) registry.register(plugin);
+  for (const plugin of createArticlePlugins({ store, logger, fetchImpl })) registry.register(plugin);
   return registry;
 }

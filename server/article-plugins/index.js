@@ -1,5 +1,6 @@
 import {getArticleStyle} from '../article-styles.js';
-import {buildSearchQueries,createIllustration,loadUsedKeys,saveUsedKeys} from '../illustration.js';
+import {createIllustration,loadUsedKeys,saveUsedKeys,planImageSlots} from '../illustration.js';
+import {findSourcePageImage} from '../illustration-pages.js';
 import {getMedia,mediaMarkdown,saveMedia} from '../article-media.js';
 const manifest=(id,name,type,description,order=0)=>({id,name,type,description,version:'1.0.0',apiVersion:'1',actions:[type==='article-generator'?'generate':'transform'],permissions:type==='article-generator'?['model.generate']:['article.read','article.transform'],events:['article.generated'],configSchema:{},order});
 
@@ -38,57 +39,79 @@ export function createArticlePlugins({fetchImpl=fetch,store=null,logger=null}={}
   for(let i=0;i<assets.length;i++){const block=mediaMarkdown(assets[i]);if(i===0)content=block+'\n\n'+content;else {const sections=content.split(/(?=^## )/m);const index=Math.min(i,sections.length-1);sections[index]+='\n\n'+block+'\n';content=sections.join('');}}
   return {...input.article,content,media:assets};
  }},
- {manifest:{...manifest('article-illustration','智能配图','article-enhancer','默认启用：按章节生成检索词，由文章 agent 筛选高相关网络图片并记录来源网页；没有达标素材时调用图片服务或绘制带主题词的结构图。',22),configured:true},execute:async(_action,input,ctx)=>{
+ {manifest:{...manifest('article-illustration','智能配图','article-enhancer','默认启用：文章 agent 按小节决定图片类型与来源，优先从热点/证据页面取图，再联网搜图；流程图、图表和时间线按主题绘制。',22),configured:true},execute:async(_action,input,ctx)=>{
   // 用户已显式选好本机素材时，由「素材配图」插件负责插图，这里不重复加图。
   if(input.options.mediaIds?.length)return input.article;
   const style=getArticleStyle(input.options.styleId);
   const plan=input.article.plan||{};
   const briefs=(Array.isArray(plan.imageBriefs)?plan.imageBriefs:[]).filter(brief=>typeof brief==='string'&&brief.trim());
   const outline=Array.isArray(plan.outline)?plan.outline:[];
+  const rawSources=[
+   ...(Array.isArray(input.topic?.sources)?input.topic.sources:[]),
+   ...(Array.isArray(input.topic?.evidence?.hotspots)?input.topic.evidence.hotspots:[]),
+   ...(Array.isArray(input.article.sourceReferences)?input.article.sourceReferences:[]),
+  ];
+  const sourceSeen=new Set();
+  const topicSources=rawSources.filter(source=>{
+   const url=typeof source==='string'?source:source?.url;
+   if(!url||sourceSeen.has(url))return false;sourceSeen.add(url);return true;
+  }).map(source=>({url:typeof source==='string'?source:source.url,label:typeof source==='string'?source:(source.label||source.title||'')}));
   const headings=(String(input.article.content||'').match(/^##\s+(.+)$/gm)||[]).map(line=>line.replace(/^##\s+/,''));
   const context={title:input.article.title,outline:[...outline,...headings],imageBriefs:briefs,styleName:style.name};
-  const queries=await buildSearchQueries({...context,model:ctx?.model});
+  const slots=await planImageSlots({title:input.article.title,digest:input.article.digest,outline,imageBriefs:briefs,content:input.article.content,sources:topicSources,model:ctx?.model});
   const usedKeys=loadUsedKeys(store);
   const items=[],report=[],trace=[];
-  const onTrace=entry=>{if(trace.length<80)trace.push(entry);};
+  const onTrace=entry=>{if(trace.length<120)trace.push(entry);};
   const step=ctx?.step||((_name,fn)=>fn());
   const stepResult=await step('检索高相关配图',async()=>{
-   for(let index=0;index<queries.length;index+=1){
-    const relevanceQuery=[queries[index],input.article.title,briefs[index]||outline[index]||''].join(' ').slice(0,240);
-    const item=await createIllustration({query:queries[index],relevanceQuery,title:input.article.title,styleName:style.name,color:style.color,fetchImpl,usedKeys,variantIndex:index,context:{...context,currentBrief:briefs[index]||outline[index]||headings[index]||''},model:ctx?.model,onTrace});
-    if(!item||usedKeys.has(item.illustrationKey))continue;
-    usedKeys.add(item.illustrationKey);items.push(item);
+   for(let index=0;index<slots.length;index+=1){
+    const slot=slots[index];
+    if(slot.kind==='none'){trace.push({type:'slot-skipped',kind:slot.kind,section:slot.section,reason:slot.reason||'模型判断本节无需配图'});continue;}
+    const relevanceQuery=[slot.query,input.article.title,slot.brief].join(' ').slice(0,240);
+    const slotContext={...context,currentBrief:slot.brief,kind:slot.kind};
+    let item=null;
+    const preferSource=slot.source==='hotspot'||slot.source==='official'||slot.kind==='photo'||slot.kind==='screenshot';
+    if(preferSource&&topicSources.length){
+     item=await findSourcePageImage({pages:topicSources,query:slot.query,relevanceQuery,context:slotContext,kind:slot.kind,model:ctx?.model,fetchImpl,usedKeys,onTrace});
+    }
+    if(!item){
+     item=await createIllustration({query:slot.query,kind:slot.kind,relevanceQuery,title:input.article.title,styleName:style.name,color:style.color,fetchImpl,usedKeys,variantIndex:index,context:slotContext,model:ctx?.model,onTrace});
+    }
+    if(!item||usedKeys.has(item.illustrationKey)){trace.push({type:'slot-skipped',kind:slot.kind,section:slot.section,reason:'没有符合要求的图片，本节保留文字'});continue;}
+    usedKeys.add(item.illustrationKey);items.push({item,slot});
     report.push({
-     query:queries[index],origin:item.illustrationOrigin,relevance:item.illustrationRelevance,key:item.illustrationKey,
+     section:slot.section,heading:slot.heading,kind:slot.kind,query:slot.query,origin:item.illustrationOrigin,relevance:item.illustrationRelevance,key:item.illustrationKey,
      page:item.illustrationPage||'',pageHost:item.illustrationPageHost||'',imageUrl:item.illustrationImageUrl||'',
-     reason:item.illustrationModelReason||'本地生成',label:item.illustrationLabel||'',
+     reason:item.illustrationModelReason||slot.reason||'本地生成',label:item.illustrationLabel||'',
     });
    }
    saveUsedKeys(store,usedKeys);
    const seen=new Set();
    const webPages=trace.filter(entry=>entry.page).map(entry=>({page:entry.page,host:entry.pageHost,title:entry.title,status:entry.type,reason:entry.reason||'',score:entry.score??null})).filter(entry=>{
     const key=`${entry.page}|${entry.status}`;if(seen.has(key))return false;seen.add(key);return true;
-   }).slice(0,40);
+   }).slice(0,60);
    const searchPages=trace.filter(entry=>entry.type==='search').map(entry=>entry.searchUrl);
-   const summary=`检索 ${queries.length} 组关键词，查看 ${webPages.length} 个候选网页，采用 ${report.filter(item=>item.origin==='online').length} 张网络图、${report.filter(item=>item.origin==='drawn').length} 张本地结构图`;
-   logger?.info?.('media','配图检索',JSON.stringify({title:input.article.title,queries,searchPages,webPages,selected:report}).slice(0,3600));
-   return {title:input.article.title,illustrationReport:report,webPages,searchPages,trace:trace.slice(0,60),illustrationSummary:summary};
+   const illustrationPlan=slots.map(slot=>{
+    const used=report.find(item=>item.section===slot.section);
+    return {...slot,status:used?'used':'skipped',origin:used?.origin||'',skipReason:used?'':(trace.find(entry=>entry.type==='slot-skipped'&&entry.section===slot.section)?.reason||'没有符合要求的图片')};
+   });
+   const summary=`规划 ${slots.length} 个配图位，采用 ${report.length} 张（热点页 ${report.filter(item=>item.origin==='source-page').length}、网络 ${report.filter(item=>item.origin==='online').length}、本地 ${report.filter(item=>item.origin==='drawn').length}），跳过 ${illustrationPlan.filter(item=>item.status==='skipped').length} 个位置`;
+   logger?.info?.('media','配图检索',JSON.stringify({title:input.article.title,plan:illustrationPlan,searchPages,webPages,selected:report}).slice(0,3600));
+   return {title:input.article.title,illustrationReport:report,illustrationPlan,webPages,searchPages,trace:trace.slice(0,80),illustrationSummary:summary};
   });
   const webPages=Array.isArray(stepResult?.webPages)?stepResult.webPages:[];
   const searchPages=Array.isArray(stepResult?.searchPages)?stepResult.searchPages:[];
-  if(!items.length)return {...input.article,illustrationReport:report,webPages,searchPages};
-  // 首图放在标题后，其余图片分布到不同章节，正文里不重复出现同一张图。
-  let content=`${mediaMarkdown(items[0])}\n\n${input.article.content}`;
-  const extra=items.slice(1);
-  if(extra.length){
+  const illustrationPlan=Array.isArray(stepResult?.illustrationPlan)?stepResult.illustrationPlan:slots;
+  let content=input.article.content;
+  for(const {item,slot} of items){
+   const block=mediaMarkdown(item);
+   if(slot.section===0){content=`${block}\n\n${content}`;continue;}
    const sections=content.split(/(?=^## )/m);
-   for(let index=0;index<extra.length;index+=1){
-    const sectionIndex=Math.min(index+1,sections.length-1);
-    sections[sectionIndex]+=`\n\n${mediaMarkdown(extra[index])}\n`;
-   }
+   const sectionIndex=Math.min(slot.section,sections.length-1);
+   sections[sectionIndex]+=`\n\n${block}\n`;
    content=sections.join('');
   }
-  return {...input.article,content,media:[...(input.article.media||[]),...items],illustrationReport:report,webPages,searchPages};
+  return {...input.article,content,media:[...(input.article.media||[]),...items.map(entry=>entry.item)],illustrationReport:report,illustrationPlan,webPages,searchPages};
  }},
  {manifest:{...manifest('article-imagegen','AI 配图','article-enhancer','通过单独配置的图片服务生成插图；未配置时不可使用。',25),configured:Boolean(process.env.IMAGE_BASE_URL&&process.env.IMAGE_API_KEY&&process.env.IMAGE_MODEL)},execute:async(_action,input)=>{
   if(!process.env.IMAGE_BASE_URL||!process.env.IMAGE_API_KEY||!process.env.IMAGE_MODEL)throw new Error('未配置图片服务，请在设置中配置图片接口');

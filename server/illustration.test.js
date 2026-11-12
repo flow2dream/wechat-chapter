@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import {
   parseImageSearchHtml, findOnlineImage, generateWithImageService,
   drawConceptPng, createIllustration, relevanceScore, tokenize,
-  buildSearchQueries, rankCandidatesWithModel, loadUsedKeys, saveUsedKeys, imageKey,
+  buildSearchQueries, rankCandidatesWithModel, planImageSlots, loadUsedKeys, saveUsedKeys, imageKey,
 } from './illustration.js';
 import { createBuiltInPlugins } from './plugin-registry.js';
 import { validateArticleOptions } from './article-pipeline.js';
@@ -201,6 +201,89 @@ test('本地绘制把文章里的英文工具名写进图片，并记录检索�
   const withLabel = readMedia(item.id).buffer;
   const withoutLabel = drawConceptPng({ seed: 'same', color: '#28765e', variant: 0 });
   assert.notEqual(withLabel.toString('base64'), withoutLabel.toString('base64'));
+}));
+
+test('文章 agent 按小节决定图片类型、来源和无需配图的位置', async () => {
+  const content = '引言。\n\n## 配置步骤\n\n配置。\n\n## 风险边界\n\n风险。';
+  const model = { articleJson: async () => ({ slots: [
+    { section: 0, heading: '引言', kind: 'photo', query: '家庭采购 现场', brief: '家庭采购真实场景', source: 'hotspot', reason: '热点开场需要真实场景' },
+    { section: 1, heading: '配置步骤', kind: 'diagram', query: 'OpenClaw 配置 流程', brief: '四步配置流程', source: 'web', reason: '步骤适合流程图' },
+    { section: 2, heading: '风险边界', kind: 'none', query: '', brief: '', source: 'web', reason: '纯文字风险说明不配图' },
+  ] }) };
+  const slots = await planImageSlots({ title: '家庭采购群助手', content, model });
+  assert.deepEqual(slots.map(slot => slot.kind), ['photo', 'diagram', 'none']);
+  assert.equal(slots[0].source, 'hotspot');
+  assert.equal(slots[1].section, 1);
+});
+
+test('没有模型时按配图说明推断截图、流程图和图表', async () => {
+  const slots = await planImageSlots({
+    title: '测试', content: '引言\n## 一\n正文\n## 二\n正文\n## 三\n正文',
+    imageBriefs: ['产品界面截图', '四步流程图', '数据对比图'],
+  });
+  assert.deepEqual(slots.map(slot => slot.kind), ['screenshot', 'diagram', 'chart']);
+  assert.equal(slots[0].source, 'hotspot');
+});
+
+test('真实照片和截图没有合适来源时留空，不伪造现场', () => withTempData(async () => {
+  process.env.ILLUSTRATION_SEARCH_DISABLED = '1';
+  process.env.IMAGE_BASE_URL = 'https://img.example.test/v1';
+  process.env.IMAGE_API_KEY = 'key'; process.env.IMAGE_MODEL = 'fixture';
+  const calls = [];
+  for (const kind of ['photo', 'screenshot']) {
+    const item = await createIllustration({ query: '家庭采购 现场', kind, fetchImpl: async url => { calls.push(String(url)); throw new Error('不应调用图片服务'); } });
+    assert.equal(item, null);
+  }
+  assert.deepEqual(calls, []);
+}));
+
+test('图表和时间线按类型绘制有效 PNG', () => {
+  const chart = drawConceptPng({ seed: '同一主题', kind: 'chart', label: 'DATA CHART' });
+  const timeline = drawConceptPng({ seed: '同一主题', kind: 'timeline', label: 'TIMELINE' });
+  assert.notEqual(chart.toString('base64'), timeline.toString('base64'));
+  assert.equal(chart.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.equal(timeline.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+});
+
+test('智能配图优先从热点页取真实界面截图，不再调用 Bing', () => withTempData(async () => {
+  const store = {
+    settings: new Map(),
+    getSetting(key, fallback) { return this.settings.has(key) ? this.settings.get(key) : fallback; },
+    saveSetting(key, value) { this.settings.set(key, value); },
+  };
+  const pageHtml = `<html><title>OpenClaw 接入热点</title><img src="https://cdn.example.com/openclaw-ui.png" width="800" height="480" alt="OpenClaw 配置界面"></html>`;
+  let bingCalled = false;
+  const registry = createBuiltInPlugins({
+    store,
+    fetchImpl: async url => {
+      const value = String(url);
+      if (value.startsWith('https://hot.example.com/')) return { ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => Buffer.from(pageHtml) };
+      if (value.startsWith('https://cdn.example.com/')) return { ok: true, status: 200, headers: { get: name => name === 'content-type' ? 'image/png' : String(png.length) }, arrayBuffer: async () => png };
+      if (value.includes('bing.com')) { bingCalled = true; throw new Error('不应调用 Bing'); }
+      throw new Error(`不应访问 ${value}`);
+    },
+  });
+  const model = { articleJson: async system => {
+    if (system.includes('slots 数组')) return { slots: [
+      { section: 1, heading: '配置步骤', kind: 'screenshot', query: 'OpenClaw 配置 界面', brief: 'OpenClaw 配置界面截图', source: 'hotspot', reason: '需要真实界面' },
+    ] };
+    if (system.includes('selected 数字数组')) return { selected: [0], reasons: { '0': '真实配置界面，与当前小节对应' } };
+    throw new Error('意外提示');
+  } };
+  const article = { title: '家庭采购群助手', digest: '摘要', content: '引言。\n\n## 配置步骤\n\n配置。', plan: { outline: ['配置步骤'], imageBriefs: ['OpenClaw 配置界面截图'] } };
+  const result = await registry.invoke('article-illustration', 'transform', {
+    article, options: { styleId: 'clean' },
+    topic: { sources: [{ url: 'https://hot.example.com/openclaw', label: 'OpenClaw 接入热点' }] },
+  }, { model, step: async (_name, fn) => fn() });
+  assert.equal(result.media.length, 1);
+  assert.equal(result.media[0].illustrationOrigin, 'source-page');
+  assert.equal(result.media[0].illustrationKind, 'screenshot');
+  assert.equal(result.media[0].illustrationPage, 'https://hot.example.com/openclaw');
+  assert.equal(result.illustrationPlan[0].status, 'used');
+  assert.match(result.media[0].source, /热点\/证据页面 · hot\.example\.com/);
+  assert.ok(result.webPages.some(page => page.page === 'https://hot.example.com/openclaw'));
+  assert.equal(bingCalled, false);
+  assert.equal(readMedia(result.media[0].id).buffer.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
 }));
 
 test('本地结构图按采购/工具主题选择不同语义图形', () => {

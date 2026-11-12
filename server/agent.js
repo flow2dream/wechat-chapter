@@ -108,7 +108,7 @@ export function createAgentService({ registry, store, modelGateway }) {
         try {
           const result = await action();
           const output = result?.outline ? result
-            : result?.illustrationReport ? {title:result?.title, illustrationReport:result.illustrationReport, webPages:result.webPages, searchPages:result.searchPages, trace:result.trace}
+            : result?.illustrationReport ? {title:result?.title, illustrationReport:result.illustrationReport, illustrationPlan:result.illustrationPlan, webPages:result.webPages, searchPages:result.searchPages, trace:result.trace}
               : {title:result?.title, model:result?.model};
           updateStep(workflow, record.id, {status:'completed', detail:result?.illustrationSummary||'已完成', reasoningSummary:result?.reasoningSummary, output, articleId:article?.id});
           return result;
