@@ -93,7 +93,7 @@ const server = http.createServer((req,res)=>{
  if(url.pathname.startsWith('/api/')) {
   // 新增：分页 / 导出 / 备份 / RSS / 调度器 / 封面 / 草稿 / 删除
   // 文章编辑器依赖的接口：样式/插件选项、预览渲染、素材库
-  if(url.pathname==='/api/article-options') data={styles:[{id:'clean',name:'简洁排版'},{id:'magazine',name:'杂志图文'}],sample:'## 排版示例\n\n示例正文。',plugins:[{enabled:true,manifest:{id:'article-structured',name:'结构化图文生成',version:'1.0.0',type:'article-generator',description:'先规划再成文',permissions:[],actions:['generate']}}]};
+  if(url.pathname==='/api/article-options') data={styles:[{id:'clean',name:'简洁排版'},{id:'magazine',name:'杂志图文'}],sample:'## 排版示例\n\n示例正文。',plugins:[{enabled:true,manifest:{id:'article-structured',name:'结构化图文生成',version:'1.0.0',type:'article-generator',description:'先规划再成文',permissions:[],actions:['generate']}},{enabled:true,manifest:{id:'article-imagegen',name:'AI 配图',version:'1.0.0',type:'article-enhancer',description:'生成概念插图',permissions:[],actions:['transform'],configured:true}}]};
   else if(url.pathname==='/api/article-preview'){data={html:'<h2>排版示例</h2><p>示例正文。</p>'};}
   else if(url.pathname==='/api/media') data=[];
   else if(url.pathname==='/api/export'){res.setHeader('Content-Type','application/json');res.setHeader('Content-Disposition','attachment; filename="gaoxu-export-2026-11-07.json"');res.end(JSON.stringify({version:'1',articles:[],topics:[]}));return;}
@@ -379,6 +379,9 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
   await run("document.querySelector('[aria-label^=\"批量为选中的\"]').click()");await pause(600);
   assert.ok(await run("Boolean(document.querySelector('.studio-modal[aria-label=\"批量为 2 个选题生成文章\"]'))"),'批量生成需复用创作工作室并显示批量标题');
   assert.ok(await run("document.querySelector('.studio-modal').textContent.includes('批量为 2 个选题生成文章')"),'创作工作室头部需显示批量标题');
+  assert.ok(await run("document.querySelector('.studio-illustration-head .is-ready')?.textContent.includes('AI 配图服务已配置')"),'已配置图片服务时配图步骤应标为可用');
+  assert.equal(await run("document.querySelector('.studio-illustration-option input').checked"),true,'已配置图片服务时默认启用自动配图');
+  assert.equal(await run("[...document.querySelectorAll('.studio-enhancers label')].filter(label=>label.textContent.includes('AI 配图')).length"),0,'增强列表不再重复显示配图开关');
   await run("[...document.querySelectorAll('.studio-modal .editor-footer button')].find(button=>button.textContent.includes('开始生成文章')).click()");await pause(700);
   assert.equal(batchGenerateRequests.at(-1)?.ids?.length,2,'批量生成需提交所选 ids');
   assert.equal(batchGenerateRequests.at(-1)?.articleOptions?.styleId,'clean','批量生成需提交 articleOptions');

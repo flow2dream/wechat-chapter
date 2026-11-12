@@ -31,6 +31,11 @@ const mock=http.createServer((req,res)=>{let body='';req.on('data',c=>body+=c);r
   assert.equal(await run("document.querySelectorAll('.studio-styles>button').length"),6);
   assert.equal(await run("document.querySelectorAll('select[aria-label=\"文章生成器\"]').length"),0,'生成方式选择器已移除');
   assert.ok(await run("document.querySelector('.studio-auto-generator')?.textContent.includes('结构化图文生成')"),'自动选用结构化图文生成');
+  assert.ok(await run("Boolean(document.querySelector('.studio-illustration'))"),'创作工作室需有可见的配图步骤');
+  assert.ok(await run("document.querySelector('.studio-illustration-head').textContent.includes('AI 配图服务未配置')"),'未配置图片服务时需明确标注');
+  assert.ok(await run("document.querySelector('.studio-illustration').textContent.includes('公众号设置 → AI 配图服务')"),'需提示配置入口');
+  assert.equal(await run("document.querySelector('.studio-illustration-option input').disabled"),true,'未配置时禁止勾选自动配图');
+  await run("document.querySelector('.studio-illustration').scrollIntoView({block:'center'})");await pause(200);await shot('article-studio-illustration.png');
   assert.equal(await run("document.querySelectorAll('.style-preview').length"),6,'每个样式都要有独立缩略稿');
   assert.equal(await run("new Set([...document.querySelectorAll('.style-preview')].map(node=>node.className)).size"),6,'6 个缩略稿结构应各不相同');
   for(const label of ['杂志式标题','实操教程 · 目标','深度分析','事件关键变化','故事随笔','简洁阅读']){

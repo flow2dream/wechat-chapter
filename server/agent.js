@@ -119,6 +119,15 @@ export function createAgentService({ registry, store, modelGateway }) {
           store.saveWorkflow(workflow);
         }});
 
+      // 配图结果写进任务步骤：没有图片时明确说明原因，避免用户以为生成失败。
+      const illustrationStep = beginStep(workflow, '配图检查', '正在核对正文图片。', { articleId: article.id });
+      const imageCount = (String(article.content ?? '').match(/!\[[^\]]*\]\(/g) ?? []).length;
+      updateStep(workflow, illustrationStep.id, {
+        status: 'completed',
+        detail: imageCount ? `正文含 ${imageCount} 张配图，已存入本机素材库。` : '本次未生成配图：未启用配图插件，也没有选择图片素材。',
+        output: { imageCount, enhancers: (article.enhancers ?? []).map(item => item.id) },
+      });
+
       workflow.status = 'validating';
       const validationStep = beginStep(workflow, '执行内容质检', '正在检查标题、摘要和正文结构。', { articleId: article.id });
       const quality = await registry.invoke('content-quality', 'validate', article, { now: new Date().toISOString(), workflowId: id, idempotencyKey: randomUUID() });

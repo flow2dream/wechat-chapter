@@ -50,6 +50,12 @@ function startFakeModel() {
     let body = '';
     request.on('data', chunk => { body += chunk; });
     request.on('end', () => {
+      // 假图片生成服务：返回一张本机可用的 PNG，验证配图插件确实会插图。
+      if (String(request.url).endsWith('/images/generations')) {
+        response.setHeader('Content-Type', 'application/json');
+        response.end(JSON.stringify({ data: [{ b64_json: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j9ZkAAAAASUVORK5CYII=' }] }));
+        return;
+      }
       // 模型列表接口：供设置页「获取可用模型」使用。
       if (String(request.url).endsWith('/models')) {
         response.setHeader('Content-Type', 'application/json');
@@ -200,6 +206,9 @@ try {
       MODEL_BASE_URL: model.base,
       MODEL_API_KEY: 'e2e-test-key',
       MODEL_NAME: 'e2e-fixture-model',
+      IMAGE_BASE_URL: model.base,
+      IMAGE_API_KEY: 'e2e-image-key',
+      IMAGE_MODEL: 'e2e-image-fixture',
     },
   });
   const { call, json } = server;
@@ -424,6 +433,10 @@ try {
     assert.equal(draftStep.status, 'waiting');
     assert.match(draftStep.detail, /公众号接口未配置/);
     assert.ok(workflow.result?.articleId);
+    const illustrationStep = workflow.steps.find(step => step.name === '配图检查');
+    assert.ok(illustrationStep, '任务需记录配图检查结果');
+    assert.match(illustrationStep.detail, /本次未生成配图：未启用配图插件/);
+    assert.equal(illustrationStep.output.imageCount, 0);
     const article = await call(`/api/articles/${workflow.result.articleId}`);
     assert.equal(article.status, 200);
     assert.equal(article.body.title, '端到端验证文章');
@@ -457,6 +470,20 @@ try {
     } finally {
       await bare.stop();
     }
+  });
+
+  await check('启用 AI 配图后文章确实包含图片素材', async () => {
+    const options = { styleId: 'clean', generatorId: 'article-structured', enhancerIds: ['article-imagegen'], mediaIds: [] };
+    const task = await call('/api/tasks', json({ prompt: '写一篇带配图的文章', articleOptions: options }));
+    assert.equal(task.status, 202);
+    const workflow = await waitForTask(call, task.body.workflow.id, item => ['draft_ready', 'failed', 'awaiting_approval', 'succeeded'].includes(item?.status));
+    assert.equal(workflow.status, 'draft_ready', `配图任务失败：${JSON.stringify(workflow.steps?.slice(-3))}`);
+    const article = (await call(`/api/articles/${workflow.result.articleId}`)).body;
+    assert.match(article.content, /!\[[^\]]*\]\(\/api\/media\//, '正文应插入本地图片');
+    assert.equal(article.media?.length, 1, '素材数组应含生成的插图');
+    const step = workflow.steps.find(item => item.name === '配图检查');
+    assert.ok(step && step.output.imageCount === 1, '配图检查应统计到 1 张图');
+    assert.match(step.detail, /正文含 1 张配图/);
   });
 
   // ── 9. 审批非法状态 → 400/409 ────────────────────────────────────────────

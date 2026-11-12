@@ -1525,3 +1525,14 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .studio-auto-generator small { flex:1 1 100%; font-size:11px; color:#8a9a8e; }
 .studio-media-import { margin-top:10px; }
 .studio-media-import input { flex:1; min-width:0; }
+.studio-illustration { margin:22px 0 6px; padding:14px 16px; border:1px solid #dfe9e2; border-radius:12px; background:linear-gradient(135deg,#f7fbf8,#fff); }
+.studio-illustration-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px; }
+.studio-illustration-head strong { font-size:13px; color:#33473b; }
+.studio-illustration-head span { font-size:10px; border-radius:999px; padding:3px 9px; }
+.studio-illustration-head .is-ready { color:#2f6349; background:#e8f4ec; }
+.studio-illustration-head .is-missing { color:#9a6b2f; background:#fdf3e5; }
+.studio-illustration-option { display:flex; gap:10px; align-items:flex-start; cursor:pointer; }
+.studio-illustration-option input { margin-top:3px; accent-color:#28765e; }
+.studio-illustration-option strong, .studio-illustration-option small { display:block; font-size:12px; line-height:1.6; }
+.studio-illustration-option small { color:#829087; }
+.studio-illustration .studio-hint { margin:10px 0 0; }
