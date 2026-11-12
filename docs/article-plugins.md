@@ -13,7 +13,9 @@
 
 生成器只能选一个；增强插件可多选，按 `manifest.order` 排序执行。任务持久化保存输入选项、大纲、配图计划、步骤状态和插件归属。每一步增强完成后保存文章，后续失败也保留最近成功的草稿。润色等转换保留最近五次修改的前后版本；编辑器可查看最近一次并恢复，恢复后可继续查看上一版，修改需点击保存。
 
-上传 PNG/JPEG（最大 8 MB）存入 `DATA_DIR/article-media`。图片说明和来源随图片保存。默认素材插入位置是开头及后续二级标题章节，编辑器可通过 Markdown 移动位置。公众号草稿创建前会调用微信 `media/uploadimg` 上传正文图片；如果微信拒绝图片或凭据缺失，保留本地文章并显示失败原因。微信正文只显示微信域名的图片，因此：
+上传 PNG/JPEG（最大 8 MB）存入 `DATA_DIR/article-media`。图片说明和来源随图片保存。默认素材插入位置是开头及后续二级标题章节，编辑器可通过 Markdown 移动位置。文章配图默认启用 `article-illustration` 插件：先用 `plan.imageBriefs[0]` 或文章标题检索公开网络图片，仅接受开放版权图库域名，下载时沿用 `importMediaFromUrl` 的 HTTPS/内网跳转/8MB/PNG-JPEG 校验；没有结果时取一张 Unsplash 通用在线照片，仍失败则调用已配置的 `images/generations`，最后用纯 Node 生成 16:9 概念示意图（见 `docs/images/concept-illustration.png`）。所有来源都写入本机素材库并出现在图片说明中，网络素材标注「发布前请核实授权」。用户已选本机素材时由 `article-media` 插图，`article-illustration` 不重复加图；`articleOptions.illustration:false` 可关闭自动配图。
+
+公众号草稿创建前会调用微信 `media/uploadimg` 上传正文图片；如果微信拒绝图片或凭据缺失，保留本地文章并显示失败原因。微信正文只显示微信域名的图片，因此：
 
 - 外部链接图片在创作工作室用「从链接导入」转存到本机素材库（仅公开 HTTPS、逐跳校验重定向、拒绝内网地址、8MB 上限、PNG/JPEG magic 校验）。
 - 正文中仍留有外部图片 URL 时，创建草稿会明确报错并提示导入，不静默丢图。

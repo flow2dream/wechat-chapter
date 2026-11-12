@@ -138,6 +138,7 @@ async function startServer({ env = {} } = {}) {
       MODEL_API_KEY: '',
       MODEL_NAME: '',
       SCHEDULER_DISABLED: '1',
+      ILLUSTRATION_SEARCH_DISABLED: '1',
       ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -422,7 +423,7 @@ try {
   // ── 8. 创建任务（注入假模型 → 真实生成；公众号未配置必须明确失败）────────
   let taskId = '';
   await check('POST /api/tasks 生成文章并把公众号未配置如实落在步骤里', async () => {
-    const task = await call('/api/tasks', json({ prompt: '写一篇关于内容工作流的文章', articleOptions: { styleId: 'clean', generatorId: 'article-structured', enhancerIds: [], mediaIds: [] } }));
+    const task = await call('/api/tasks', json({ prompt: '写一篇关于内容工作流的文章', articleOptions: { styleId: 'clean', generatorId: 'article-structured', enhancerIds: [], mediaIds: [], illustration: false } }));
     assert.equal(task.status, 202);
     taskId = task.body.workflow.id;
     const workflow = await waitForTask(call, taskId, item => ['draft_ready', 'failed', 'awaiting_approval', 'succeeded'].includes(item?.status));
@@ -484,6 +485,19 @@ try {
     const step = workflow.steps.find(item => item.name === '配图检查');
     assert.ok(step && step.output.imageCount === 1, '配图检查应统计到 1 张图');
     assert.match(step.detail, /正文含 1 张配图/);
+  });
+
+  await check('默认生成文章时自动配图（在线检索不可用则回落到图片服务）', async () => {
+    const task = await call('/api/tasks', json({ prompt: '写一篇默认带配图的文章', articleOptions: { styleId: 'clean' } }));
+    assert.equal(task.status, 202);
+    const workflow = await waitForTask(call, task.body.workflow.id, item => ['draft_ready', 'failed', 'awaiting_approval', 'succeeded'].includes(item?.status));
+    assert.equal(workflow.status, 'draft_ready', `默认配图任务失败：${JSON.stringify(workflow.steps?.slice(-3))}`);
+    assert.ok(workflow.inputSnapshot.articleOptions.enhancerIds.includes('article-illustration'), '默认选项需落在任务快照里');
+    const generated = (await call(`/api/articles/${workflow.result.articleId}`)).body;
+    assert.match(generated.content, /!\[[^\]]*\]\(\/api\/media\//, '默认生成的文章应含图片');
+    assert.ok(generated.media?.length >= 1);
+    const step = workflow.steps.find(item => item.name === '配图检查');
+    assert.ok(step && step.output.imageCount >= 1, '配图检查应统计到图片');
   });
 
   // ── 9. 审批非法状态 → 400/409 ────────────────────────────────────────────

@@ -31,7 +31,7 @@ test('preview renders a distinct sample and chrome for every style; published dr
  assert.equal(/article-paper/.test(published),false);
 });
 test('generator can be replaced; ordered enhancers preserve reversible revisions',async()=>{
- const registry=createBuiltInPlugins();const options=validateArticleOptions({generatorId:'article-editorial',enhancerIds:['article-title','article-humanize']},registry);
+ const registry=createBuiltInPlugins();const options=validateArticleOptions({generatorId:'article-editorial',enhancerIds:['article-title','article-humanize'],illustration:false},registry);
  assert.deepEqual(options.enhancerIds,['article-humanize','article-title']);
  const drafts=[];const result=await generateWithPlugins({topic:{},profile:'',options,registry,model,step,onDraft:a=>drafts.push(a)});
  assert.equal(result.generator.id,'article-editorial');assert.equal(drafts.length,3);assert.equal(result.revisions[0].before.content,article.content);assert.equal(result.revisions.length,2);
@@ -42,7 +42,7 @@ test('failed enhancer preserves the already saved draft and fails workflow visib
  const workflows=new Map(),articles=new Map();const clone=x=>structuredClone(x);
  const store={saveWorkflow:w=>{workflows.set(w.id,clone(w));return clone(w);},getWorkflow:id=>clone(workflows.get(id)),saveArticle:a=>{articles.set(a.id,clone(a));return clone(a);},getTopic:()=>({id:'t',title:'主题',category:'工具',angle:'实践'}),getSetting:()=>'',addAudit:()=>{}};
  const registry=createBuiltInPlugins();const agent=createAgentService({registry,store,modelGateway:{...model,refineArticle:async()=>{throw new Error('润色服务断开');}}});
- const {workflow}=await agent.createTask({topicId:'t',articleOptions:{enhancerIds:['article-humanize']}});
+ const {workflow}=await agent.createTask({topicId:'t',articleOptions:{enhancerIds:['article-humanize'],illustration:false}});
  for(let i=0;i<50&&store.getWorkflow(workflow.id).status!=='failed';i++)await new Promise(r=>setTimeout(r,5));
  const result=store.getWorkflow(workflow.id);assert.equal(result.status,'failed');assert.equal(articles.get(result.result.articleId).content,article.content);assert.match(result.steps.at(-1).detail,/润色服务断开/);
 });

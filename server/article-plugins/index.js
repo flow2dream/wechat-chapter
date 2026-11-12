@@ -1,4 +1,5 @@
 import {getArticleStyle} from '../article-styles.js';
+import {createIllustration} from '../illustration.js';
 import {getMedia,mediaMarkdown,saveMedia} from '../article-media.js';
 const manifest=(id,name,type,description,order=0)=>({id,name,type,description,version:'1.0.0',apiVersion:'1',actions:[type==='article-generator'?'generate':'transform'],permissions:type==='article-generator'?['model.generate']:['article.read','article.transform'],events:['article.generated'],configSchema:{},order});
 
@@ -36,6 +37,15 @@ export function createArticlePlugins({fetchImpl=fetch}={}){return [
   const assets=input.options.mediaIds.map(getMedia);let content=input.article.content;
   for(let i=0;i<assets.length;i++){const block=mediaMarkdown(assets[i]);if(i===0)content=block+'\n\n'+content;else {const sections=content.split(/(?=^## )/m);const index=Math.min(i,sections.length-1);sections[index]+='\n\n'+block+'\n';content=sections.join('');}}
   return {...input.article,content,media:assets};
+ }},
+ {manifest:{...manifest('article-illustration','智能配图','article-enhancer','默认启用：先检索公开网络素材并标注来源，找不到时调用图片服务或本地绘制概念图。',22),configured:true},execute:async(_action,input)=>{
+  // 用户已显式选好本机素材时，由「素材配图」插件负责插图，这里不重复加图。
+  if(input.options.mediaIds?.length)return input.article;
+  const briefs=(Array.isArray(input.article.plan?.imageBriefs)?input.article.plan.imageBriefs:[]).filter(brief=>typeof brief==='string'&&brief.trim());
+  const query=briefs[0]||input.article.title;
+  const style=getArticleStyle(input.options.styleId);
+  const item=await createIllustration({query,title:input.article.title,styleName:style.name,color:style.color,fetchImpl});
+  return {...input.article,content:mediaMarkdown(item)+'\n\n'+input.article.content,media:[...(input.article.media||[]),item]};
  }},
  {manifest:{...manifest('article-imagegen','AI 配图','article-enhancer','通过单独配置的图片服务生成插图；未配置时不可使用。',25),configured:Boolean(process.env.IMAGE_BASE_URL&&process.env.IMAGE_API_KEY&&process.env.IMAGE_MODEL)},execute:async(_action,input)=>{
   if(!process.env.IMAGE_BASE_URL||!process.env.IMAGE_API_KEY||!process.env.IMAGE_MODEL)throw new Error('未配置图片服务，请在设置中配置图片接口');

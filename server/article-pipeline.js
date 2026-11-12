@@ -6,6 +6,11 @@ export function validateArticleOptions(input={},registry,requireGenerator=true){
  if(requireGenerator&&registry.get(options.generatorId).manifest.type!=='article-generator')throw new Error('请选择文章生成器');
  for(const key of ['enhancerIds','mediaIds'])if(!Array.isArray(options[key])||options[key].length>8||options[key].some(id=>typeof id!=='string')||new Set(options[key]).size!==options[key].length)throw new Error('文章插件或素材选项无效');
  for(const id of options.enhancerIds){const plugin=registry.get(id);if(plugin.manifest.type!=='article-enhancer')throw new Error('请选择文章增强插件');if(plugin.manifest.configured===false)throw new Error(`${plugin.manifest.name}尚未配置`);}
+ // 配图默认开启。显式传 illustration:false 或已指定旧版 AI 配图插件时不再叠加。
+ if(input.illustration!==false&&!options.mediaIds.length&&!options.enhancerIds.includes('article-imagegen')&&!options.enhancerIds.includes('article-illustration')){
+  const plugin=registry.get('article-illustration');
+  if(plugin?.enabled&&plugin.manifest.configured!==false)options.enhancerIds.push('article-illustration');
+ }
  options.enhancerIds.sort((a,b)=>(registry.get(a).manifest.order||0)-(registry.get(b).manifest.order||0));
  for(const id of options.mediaIds)getMedia(id);
  if(options.mediaIds.length&&!options.enhancerIds.includes('article-media'))throw new Error('选择了图片，请启用素材配图插件');
