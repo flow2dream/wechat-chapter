@@ -16,8 +16,8 @@
 上传 PNG/JPEG（最大 8 MB）存入 `DATA_DIR/article-media`。图片说明和来源随图片保存。默认素材插入位置是开头及后续二级标题章节，编辑器可通过 Markdown 移动位置。文章配图默认启用 `article-illustration` 插件：`planImageSlots` 先让文章 agent 按小节决定配图类型、章节位置、检索词和来源优先级；类型包括真实照片、真实界面截图、流程/结构图、数据图表、时间线、概念插图与无需配图。模型不可用时按 `imageBriefs` 的关键词推断类型。
 
 每个插图位按类型分流：
-- 默认 `articleOptions.allowDrawn=false`：真实配图优先。热点/证据页面、Bing 图片搜索、Unsplash 实拍照片库依次尝试；三条通道都没有合格真实图片时，该位置留空。`findRealPhoto` 使用已逐张目检的真实照片目录，按家庭采购、AI/工具、团队协作等主题选取，并用 `usedKeys` 跨文章去重。
-- `photo` / `screenshot`：先抓取选题 `sources` 与 `evidence.hotspots` 指向的热点/证据页面，提取 `og:image`、`twitter:image` 和带 alt 的正文图片。`sourceImageAllowed` 会用 alt、图片文件名和页面标题确认类型，硬排除 logo、头像、二维码、图标、小图、占位图、教程封面、og-card 与推广图；通过硬约束的候选才交给模型按当前小节选中并下载。找不到合适真实图片就跳过该位置，不用生成图伪造现场。
+- 默认 `articleOptions.allowDrawn=false`：真实配图优先。`ensureSpecificQuery` 先把 `agent evaluation` 一类泛词改写为带热点原词或产品名的具体检索词；`discoverWebPages` 用该检索词搜索相关报道页，跟随 HTTP/JS/meta 跳转到真实页面，再提取页面原图；随后才尝试 Bing 图片搜索。找不到与正文主体对应的真实图片时，该位置留空。`findRealPhoto` 的通用实拍照片目录默认停用，只有 `ILLUSTRATION_PHOTO_CATALOG_ENABLED=1` 时启用。
+- `photo` / `screenshot`：先抓取选题 `sources` 与 `evidence.hotspots` 指向的热点/证据页面，提取 `og:image`、`twitter:image` 和带 alt 的正文图片。`sourceImageAllowed` 会用 alt、图片文件名和页面标题确认类型，硬排除 logo、头像、二维码、图标、小图、占位图、教程封面、og-card 与推广图；通过硬约束的候选交给模型按当前小节选中并下载；模型把视频封面全部排除时，只允许相关性达标的来源页候选兜底。找不到合适真实图片就跳过该位置，不用生成图伪造现场。
 - `articleOptions.allowDrawn=true`：`diagram` / `chart` / `timeline` 可调用已配置的 `images/generations`，再由本地绘制对应类型的图形；图表画数据柱，时间线画节点，流程图按采购/群聊/工具调用主题组织。`concept` 按同样顺序检索，必要时本地绘制概念插图。
 - 创作工作室的「找不到真实素材时允许绘制示意图」控制该开关；测试环境可用 `ILLUSTRATION_ALLOW_DRAWN=1`、`ILLUSTRATION_REAL_PHOTO_DISABLED=1` 固定走本地兜底。
 

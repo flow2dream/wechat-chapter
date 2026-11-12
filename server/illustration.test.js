@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import {
   parseImageSearchHtml, findOnlineImage, generateWithImageService,
   drawConceptPng, createIllustration, relevanceScore, tokenize,
-  buildSearchQueries, rankCandidatesWithModel, planImageSlots, loadUsedKeys, saveUsedKeys, imageKey,
+  buildSearchQueries, rankCandidatesWithModel, planImageSlots, ensureSpecificQuery, loadUsedKeys, saveUsedKeys, imageKey,
 } from './illustration.js';
 import { createBuiltInPlugins } from './plugin-registry.js';
 import { validateArticleOptions } from './article-pipeline.js';
@@ -21,7 +21,7 @@ function withTempData(work) {
   const previous = process.env.DATA_DIR;
   const dir = mkdtempSync(join(tmpdir(), 'illustration-'));
   process.env.DATA_DIR = dir;
-  const envKeys = ['ILLUSTRATION_SEARCH_URL', 'ILLUSTRATION_SEARCH_DISABLED', 'ILLUSTRATION_QUERY_MODEL_DISABLED', 'ILLUSTRATION_REAL_PHOTO_DISABLED', 'ILLUSTRATION_ALLOW_DRAWN', 'IMAGE_BASE_URL', 'IMAGE_API_KEY', 'IMAGE_MODEL'];
+  const envKeys = ['ILLUSTRATION_SEARCH_URL', 'ILLUSTRATION_SEARCH_DISABLED', 'ILLUSTRATION_QUERY_MODEL_DISABLED', 'ILLUSTRATION_REAL_PHOTO_DISABLED', 'ILLUSTRATION_PHOTO_CATALOG_ENABLED', 'ILLUSTRATION_ALLOW_DRAWN', 'IMAGE_BASE_URL', 'IMAGE_API_KEY', 'IMAGE_MODEL'];
   const previousEnv = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
   process.env.ILLUSTRATION_REAL_PHOTO_DISABLED = '1';
   const restore = () => {
@@ -287,6 +287,12 @@ test('智能配图优先从热点页取真实界面截图，不再调用 Bing', 
   assert.equal(readMedia(result.media[0].id).buffer.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
 }));
 
+test('泛化检索词会被正文热点或产品名重写', () => {
+  const sources = [{ label: '微博热搜 · 正午阳光这是什么意思' }];
+  assert.equal(ensureSpecificQuery({ query: 'agent evaluation', brief: '三层评测框架', title: '自建 DeepSeek Harness 评测', sources, section: 0, kind: 'photo' }), '正午阳光这是什么意思 现场 实拍');
+  assert.equal(ensureSpecificQuery({ query: 'DeepSeek 工具调用 界面', brief: '', title: 'DeepSeek Harness', sources: [], kind: 'screenshot' }), 'DeepSeek 工具调用 界面');
+});
+
 test('真实配图优先时把泛化示意图改为真实照片或界面截图', async () => {
   const model = { articleJson: async () => ({ slots: [
     { section: 1, heading: '评测框架', kind: 'diagram', query: 'agent evaluation', brief: '三张评测维度卡片', source: 'web', reason: '结构清楚' },
@@ -298,6 +304,7 @@ test('真实配图优先时把泛化示意图改为真实照片或界面截图',
 test('真实配图优先时从实拍照片库取图，不再绘制概念图', () => withTempData(async () => {
   process.env.ILLUSTRATION_SEARCH_DISABLED = '1';
   delete process.env.ILLUSTRATION_REAL_PHOTO_DISABLED;
+  process.env.ILLUSTRATION_PHOTO_CATALOG_ENABLED = '1';
   delete process.env.IMAGE_BASE_URL; delete process.env.IMAGE_API_KEY; delete process.env.IMAGE_MODEL;
   const item = await createIllustration({
     query: '家庭采购 群聊', title: '家庭采购群助手', brief: '家人在群里汇总采购清单',

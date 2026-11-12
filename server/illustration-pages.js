@@ -49,6 +49,19 @@ async function fetchPage(pageUrl, { fetchImpl = fetch, onTrace = null } = {}) {
     if (declared > pageMaxBytes) { onTrace?.({ type: 'source-page-failed', page: current.href, pageHost: hostname(current.href), reason: '页面超过 1.5MB' }); return null; }
     const html = Buffer.from(await response.arrayBuffer()).toString('utf8');
     if (html.length > pageMaxBytes) { onTrace?.({ type: 'source-page-failed', page: current.href, pageHost: hostname(current.href), reason: '页面超过 1.5MB' }); return null; }
+    // 搜狗/360 的结果页常用 JS 或 meta refresh 跳转，必须跟随才能到真正的报道页。
+    const scriptTarget = html.match(/(?:window\.)?(?:location\.replace|location\.href)\s*(?:\(|=)\s*["']([^"']+)["']/i)?.[1]
+      || html.match(/<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^;]+;\s*(?:url=)?['"]?([^'"\s>]+)/i)?.[1];
+    if (scriptTarget) {
+      let next;
+      try { next = new URL(scriptTarget, current); } catch { next = null; }
+      if (next?.protocol === 'http:') next.protocol = 'https:';
+      if (next && next.href !== current.href) {
+        current = safePageUrl(next.href);
+        if (!current) { onTrace?.({ type: 'source-page-invalid', page: scriptTarget, reason: '跳转目标不是公开 HTTPS 页面' }); return null; }
+        continue;
+      }
+    }
     return { url: current.href, html, title: decodeTitle(current.href, html) };
   }
   onTrace?.({ type: 'source-page-failed', page: current.href, pageHost: hostname(current.href), reason: '页面跳转次数过多' });
@@ -87,11 +100,11 @@ export function extractPageImages(page) {
   const seen = new Set();
   const add = raw => {
     let url;
-    try { url = new URL(String(raw || '').trim(), pageUrl); } catch { return; }
+    try { url = new URL(decodeHtml(String(raw || '').trim()), pageUrl); } catch { return; }
     if (url.protocol !== 'https:') return;
     if (url.username || url.password) return;
     const path = `${url.pathname}${url.search}`.toLowerCase();
-    if (/\.(svg|gif|webp|mp4)(\?|$)/.test(path)) return;
+    if (/\.(svg|gif|webp|awebp|mp4)(\?|$)/.test(path)) return;
     if (placeholderWords.some(word => path.includes(word))) return;
     const key = imageKey(url.href);
     if (seen.has(key)) return;
@@ -119,10 +132,10 @@ export function extractPageImages(page) {
     // 正文图片必须有可读说明；无 alt 的站脚二维码、关注卡片和装饰图不进入候选。
     if (!alt) continue;
     let url;
-    try { url = new URL(String(raw || '').trim(), pageUrl); } catch { continue; }
+    try { url = new URL(decodeHtml(String(raw || '').trim()), pageUrl); } catch { continue; }
     if (url.protocol !== 'https:') continue;
     const path = `${url.pathname}${url.search}`.toLowerCase();
-    if (/\.(svg|gif|webp|mp4)(\?|$)/.test(path)) continue;
+    if (/\.(svg|gif|webp|awebp|mp4)(\?|$)/.test(path)) continue;
     if (placeholderWords.some(word => path.includes(word))) continue;
     if (!raw || seen.has(imageKey(url.href))) continue;
     seen.add(imageKey(url.href));
@@ -131,7 +144,7 @@ export function extractPageImages(page) {
   return candidates;
 }
 
-const sourceRejectWords = ['封面', '标题卡', '宣传', '推广', '教程', '图文讲解', 'og-card', 'og card', 'social-card', 'social card', '二维码', 'qr', 'logo', 'icon', 'avatar', 'banner', 'watermark'];
+const sourceRejectWords = ['标题卡', '宣传', '推广', '教程', '图文讲解', 'og-card', 'og card', 'social-card', 'social card', '二维码', 'qr', 'logo', 'icon', 'avatar', 'banner', 'watermark'];
 const sourceKindWords = {
   photo: ['实拍', '照片', '现场', '实景', '人物', '场景', 'photo', 'scene', 'family', 'street'],
   screenshot: ['截图', '界面', '页面', '控制台', '后台', '配置', '聊天', '群聊', 'screenshot', 'interface', 'dashboard', 'console', 'whatsapp', 'wechat', 'chat', 'ui'],
@@ -140,11 +153,58 @@ const sourceKindWords = {
   timeline: ['时间线', '时间轴', '历程', '阶段', 'timeline'],
   concept: ['概念', '示意', 'concept'],
 };
-function sourceImageAllowed(candidate, kind) {
+function sourceImageAllowed(candidate, kind, query = '') {
   const hint = String(candidate.hint || candidate.title || '').toLowerCase();
   if (sourceRejectWords.some(word => hint.includes(word))) return false;
   const words = sourceKindWords[kind] || sourceKindWords.concept;
-  return words.some(word => hint.includes(word));
+  if (words.some(word => hint.includes(word))) return true;
+  // 热点页 og:image 常没有 alt；只要标题/图片文件名与本次热点或产品主体重合，就允许进入模型筛选。
+  const relevance = relevanceScore(query, { title: hint, page: candidate.page || '', url: candidate.url || '' });
+  return relevance.matched >= 2 || relevance.matchedEnglish >= 1;
+}
+
+function decodeHtml(value) {
+  return String(value || '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+}
+
+/** 用热点原词搜相关报道页，再进入这些页面找原图。 */
+export async function discoverWebPages({ query = '', fetchImpl = fetch, onTrace = null, max = 4 } = {}) {
+  const text = String(query || '').trim().slice(0, 160);
+  if (!text) return [];
+  let endpoint;
+  try {
+    endpoint = new URL(String(process.env.ILLUSTRATION_WEB_SEARCH_URL || 'https://www.sogou.com/web').trim());
+    endpoint.searchParams.set('query', text);
+  } catch { return []; }
+  onTrace?.({ type: 'web-search', searchUrl: endpoint.href, pageHost: hostname(endpoint.href), query: text });
+  let html;
+  try {
+    const response = await fetchImpl(endpoint, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GaoxuIllustration/1.0)', Accept: 'text/html' },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response?.ok) { onTrace?.({ type: 'web-search-failed', searchUrl: endpoint.href, reason: `HTTP ${response?.status ?? '未知'}` }); return []; }
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer.length > 2_000_000) return [];
+    html = buffer.toString('utf8');
+  } catch (error) { onTrace?.({ type: 'web-search-failed', searchUrl: endpoint.href, reason: error?.message || '搜索失败' }); return []; }
+  const pages = [];
+  const seen = new Set();
+  for (const match of html.matchAll(/<h3[^>]*>[\s\S]*?<a[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    const raw = decodeHtml(match[1]);
+    const title = decodeHtml(match[2].replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim()).slice(0, 140);
+    if (!title) continue;
+    let url;
+    try { url = new URL(raw, endpoint); } catch { continue; }
+    if (url.protocol === 'http:') url.protocol = 'https:';
+    if (!safePageUrl(url.href)) continue;
+    if (seen.has(url.href)) continue;
+    seen.add(url.href);
+    pages.push({ url: url.href, label: title });
+    if (pages.length >= max) break;
+  }
+  onTrace?.({ type: 'web-search-results', searchUrl: endpoint.href, pages: pages.map(page => page.url), count: pages.length });
+  return pages;
 }
 
 /** 在热点/证据页面里找符合当前小节的图片；模型筛选通过后才下载。 */
@@ -168,7 +228,7 @@ export async function findSourcePageImage({ pages = [], query = '', relevanceQue
       const base = { page: candidate.page, pageHost: hostname(candidate.page), imageUrl: candidate.url, title };
       if (!candidateAllowed(candidate)) { trace({ type: 'source-rejected', ...base, reason: '域名或标题过滤（logo/图标/水印站/商品图）' }); continue; }
       if (usedKeys.has(imageKey(candidate.url))) { trace({ type: 'source-rejected', ...base, reason: '这张图已用过' }); continue; }
-      if (!sourceImageAllowed({ ...candidate, hint }, kind)) {
+      if (!sourceImageAllowed({ ...candidate, hint }, kind, scoreText)) {
         trace({ type: 'source-rejected', ...base, reason: `没有证据表明是${kind === 'photo' ? '真实照片' : kind === 'screenshot' ? '真实界面截图' : '所需类型图片'}（教程封面/og-card/二维码等已排除）` });
         continue;
       }
@@ -183,9 +243,16 @@ export async function findSourcePageImage({ pages = [], query = '', relevanceQue
   if (modelRank) {
     trace({ type: 'source-model-rank', selected: modelRank.selected, reasons: modelRank.reasons });
     ordered = modelRank.selected.map(index => ({ ...allowed[index], modelReason: String(modelRank.reasons[String(index)] || '') }));
+    if (!ordered.length) {
+      // 模型可能把所有视频封面都排除；此时只允许相关性足够高的热点页候选兜底。
+      ordered = allowed.filter(candidate => candidate.relevance.accepted && candidate.relevance.score >= 0.34)
+        .sort((left, right) => right.relevance.score - left.relevance.score).slice(0, 1)
+        .map(candidate => ({ ...candidate, modelReason: '热点来源页与当前小节主体高度匹配' }));
+      if (ordered.length) trace({ type: 'source-keyword-rank', selected: ordered.map(candidate => candidate.url), reason: '模型未选中，使用高相关热点页候选' });
+    }
   } else {
     ordered = allowed
-      .filter(candidate => candidate.relevance.accepted)
+      .filter(candidate => candidate.relevance.accepted && candidate.relevance.score >= 0.34)
       .sort((left, right) => right.relevance.score - left.relevance.score)
       .slice(0, maxSourceCandidates);
     trace({ type: 'source-keyword-rank', selected: ordered.map(candidate => candidate.url) });

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extractPageImages, findSourcePageImage } from './illustration-pages.js';
+import { discoverWebPages, extractPageImages, findSourcePageImage } from './illustration-pages.js';
 
 function pageResponse(html) {
   return {
@@ -24,6 +24,18 @@ test('热点页提取 og:image 和正文懒加载图片，跳过图标小图', (
   assert.deepEqual(images.map(image => new URL(image.url).pathname), ['/hero.jpg', '/family.jpg']);
   assert.equal(images[1].alt, '家人分享采购清单');
   assert.equal(images[0].page, 'https://news.example.com/event');
+});
+
+test('用热点原词解析相关报道页并跟随 HTTP 链接升级为 HTTPS', async () => {
+  const html = `<html><h3 class="vr-title"><a href="http://news.example.com/a&amp;b=1">正午阳光这是什么意思 冲上热搜</a></h3>
+    <h3><a href="https://www.sogou.com/link?url=abc">正午阳光是什么梗</a></h3></html>`;
+  const pages = await discoverWebPages({
+    query: '正午阳光这是什么意思 热搜 图片',
+    fetchImpl: async () => ({ ok: true, status: 200, arrayBuffer: async () => Buffer.from(html) }),
+  });
+  assert.equal(pages[0].url, 'https://news.example.com/a&b=1');
+  assert.match(pages[0].label, /正午阳光/);
+  assert.equal(pages[1].url, 'https://www.sogou.com/link?url=abc');
 });
 
 test('模型选中的热点页图片会被下载并记录完整来源', async () => {

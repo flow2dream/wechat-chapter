@@ -1,6 +1,6 @@
 import {getArticleStyle} from '../article-styles.js';
-import {createIllustration,loadUsedKeys,saveUsedKeys,planImageSlots} from '../illustration.js';
-import {findSourcePageImage} from '../illustration-pages.js';
+import {createIllustration,loadUsedKeys,saveUsedKeys,planImageSlots,ensureSpecificQuery} from '../illustration.js';
+import {findSourcePageImage,discoverWebPages} from '../illustration-pages.js';
 import {getMedia,mediaMarkdown,saveMedia} from '../article-media.js';
 const manifest=(id,name,type,description,order=0)=>({id,name,type,description,version:'1.0.0',apiVersion:'1',actions:[type==='article-generator'?'generate':'transform'],permissions:type==='article-generator'?['model.generate']:['article.read','article.transform'],events:['article.generated'],configSchema:{},order});
 
@@ -59,7 +59,8 @@ export function createArticlePlugins({fetchImpl=fetch,store=null,logger=null}={}
   const headings=(String(input.article.content||'').match(/^##\s+(.+)$/gm)||[]).map(line=>line.replace(/^##\s+/,''));
   const context={title:input.article.title,outline:[...outline,...headings],imageBriefs:briefs,styleName:style.name};
   const allowDrawn=input.options.allowDrawn===true||process.env.ILLUSTRATION_ALLOW_DRAWN==='1';
-  const slots=await planImageSlots({title:input.article.title,digest:input.article.digest,outline,imageBriefs:briefs,content:input.article.content,sources:topicSources,model:ctx?.model,preferReal:!allowDrawn});
+  const plannedSlots=await planImageSlots({title:input.article.title,digest:input.article.digest,outline,imageBriefs:briefs,content:input.article.content,sources:topicSources,model:ctx?.model,preferReal:!allowDrawn});
+  const slots=plannedSlots.map(slot=>({...slot,query:ensureSpecificQuery({query:slot.query,brief:slot.brief,title:input.article.title,sources:topicSources,section:slot.section,kind:slot.kind})}));
   const usedKeys=loadUsedKeys(store);
   const items=[],report=[],trace=[];
   const onTrace=entry=>{if(trace.length<120)trace.push(entry);};
@@ -74,6 +75,10 @@ export function createArticlePlugins({fetchImpl=fetch,store=null,logger=null}={}
     const preferSource=slot.source==='hotspot'||slot.source==='official'||slot.kind==='photo'||slot.kind==='screenshot';
     if(preferSource&&topicSources.length){
      item=await findSourcePageImage({pages:topicSources,query:slot.query,relevanceQuery,context:slotContext,kind:slot.kind,model:ctx?.model,fetchImpl,usedKeys,onTrace});
+    }
+    if(!item&&(preferSource||!allowDrawn)){
+     const discovered=await discoverWebPages({query:slot.query,fetchImpl,onTrace});
+     if(discovered.length)item=await findSourcePageImage({pages:discovered,query:slot.query,relevanceQuery,context:slotContext,kind:slot.kind,model:ctx?.model,fetchImpl,usedKeys,onTrace});
     }
     if(!item){
      item=await createIllustration({query:slot.query,kind:slot.kind,relevanceQuery,title:input.article.title,styleName:style.name,color:style.color,fetchImpl,usedKeys,variantIndex:index,context:slotContext,model:ctx?.model,onTrace,allowDrawn,brief:slot.brief});

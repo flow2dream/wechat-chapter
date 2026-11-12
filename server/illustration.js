@@ -63,7 +63,7 @@ export function saveUsedKeys(store, keys) {
 // 开放版权图库在排序时加权；带水印素材站与电商商品图直接排除。
 const preferredDomains = ['upload.wikimedia.org', 'images.unsplash.com', 'images.pexels.com', 'cdn.pixabay.com', 'c.pxhere.com', 'live.staticflickr.com'];
 const blockedDomains = ['nipic.com', 'nximg.cn', '58pic.com', '699pic.com', 'zcool.com.cn', 'duitang.com', 'amazon.com', 'amazon.ca', 'walmartimages.com', 'alicdn.com', 'aliexpress.com', 'neweggimages.com', 'taobao.com', 'jd.com', 'csdnimg.cn', 'blockweeks.com', 'solinkup.com', 'sunyur.com', 'zhihu.com', 'sinaimg.cn', 'sina.com.cn', 'baidu.com'];
-const negativeTitleWords = ['logo', '标志', '商标', '品牌', '图标', 'icon', '水印', '免抠', '素材下载', '模板下载', '海报模板', '二维码', 'qrcode', 'banner', 'avatar', '壁纸', '封面', '标题卡', '宣传图', '推广图', '广告图'];
+const negativeTitleWords = ['logo', '标志', '商标', '品牌', '图标', 'icon', '水印', '免抠', '素材下载', '模板下载', '海报模板', '二维码', 'qrcode', 'banner', 'avatar', '壁纸', '标题卡', '宣传图', '推广图', '广告图'];
 export function candidateAllowed(candidate) {
   const imageHost = hostname(candidate.url);
   const pageHost = hostname(candidate.page || candidate.url);
@@ -183,6 +183,25 @@ export async function buildSearchQueries({ title = '', outline = [], imageBriefs
     if (clean.length) return clean.slice(0, max);
   } catch { /* 回落到文章自身大纲 */ }
   return derived;
+}
+
+/** 检索词必须带文章主体；模型返回 agent evaluation 这类泛词时，用热点/产品名重写。 */
+export function ensureSpecificQuery({ query = '', brief = '', title = '', sources = [], section = 0, kind = 'concept' } = {}) {
+  const labels = (sources || []).map(source => cleanQuery(String(source?.label || source?.title || source || '').replace(/^[^·]*·\s*/, ''))).filter(Boolean);
+  const productWords = unique(asciiWords(`${title} ${brief}`));
+  const anchors = [...labels, ...productWords];
+  const queryTokens = tokenize(query);
+  const matched = anchors.some(anchor => {
+    const anchorTokens = tokenize(anchor);
+    if (!anchorTokens.size) return false;
+    let overlap = 0;
+    for (const token of anchorTokens) if (queryTokens.has(token)) overlap += 1;
+    return overlap >= Math.min(2, anchorTokens.size);
+  });
+  if (matched && tokenize(query).size >= 2) return cleanQuery(query);
+  const suffix = kind === 'photo' ? '现场 实拍' : kind === 'screenshot' ? '界面 截图' : '图解';
+  const anchor = labels.length ? labels[Math.abs(section) % labels.length] : productWords.slice(0, 2).join(' ');
+  return cleanQuery(`${anchor || cleanQuery(brief) || cleanQuery(title)} ${suffix}`).slice(0, 100);
 }
 
 export const imageSlotKinds = ['photo', 'screenshot', 'diagram', 'chart', 'timeline', 'concept', 'none'];
@@ -681,7 +700,9 @@ export async function createIllustration({ query = '', title = '', styleName = '
   const trace = entry => { try { onTrace?.({ ...entry, query, kind }); } catch { /* 溯源不影响配图 */ } };
   const online = await findOnlineImage(query, { fetchImpl, importImpl, usedKeys, relevanceQuery, context: { ...context, kind }, model, onTrace });
   if (online && !usedKeys.has(online.illustrationKey)) return { ...online, illustrationKind: kind };
-  const catalog = await findRealPhoto({ query, brief, title, usedKeys, fetchImpl, importImpl, onTrace });
+  const catalog = process.env.ILLUSTRATION_PHOTO_CATALOG_ENABLED === '1'
+    ? await findRealPhoto({ query, brief, title, usedKeys, fetchImpl, importImpl, onTrace })
+    : null;
   if (catalog && !usedKeys.has(catalog.illustrationKey)) return catalog;
   if (!allowDrawn) {
     trace({ type: 'skipped', reason: '真实配图优先：没有找到可用真实图片，本节留空' });
