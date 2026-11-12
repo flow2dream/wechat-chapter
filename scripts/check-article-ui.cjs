@@ -47,7 +47,7 @@ const mock=http.createServer((req,res)=>{let body='';req.on('data',c=>body+=c);r
   await click('杂志图文','.studio-styles button');await pause(300);
   await shot('article-studio-desktop.png');
   win.setContentSize(390,844);await pause(200);assert.equal(await run('document.documentElement.scrollWidth<=innerWidth'),true);await shot('article-studio-mobile.png');win.setContentSize(1440,1100);
-  const image=await run(`(async()=>{const bytes=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j9ZkAAAAASUVORK5CYII='),c=>c.charCodeAt(0));return await (await fetch('/api/media?name=测试图片&caption=概念图&source=测试素材',{method:'POST',headers:{'Content-Type':'image/png'},body:bytes})).json();})()`);
+  const image=await run(`(async()=>{const bytes=Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAUAAAACgCAIAAADywSLLAAACdklEQVR4nO3OQQkAMQADsAqciAk58eehnzIIREByvgs8KvMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1zAdALfMBUMt8ANQyHwC1H9NETYrD3OdOAAAAAElFTkSuQmCC'),c=>c.charCodeAt(0));return await (await fetch('/api/media?name=测试图片&caption=概念图&source=测试素材',{method:'POST',headers:{'Content-Type':'image/png'},body:bytes})).json();})()`);
   assert.ok(image.id);
   // Close/reopen to load persisted material library.
   await run("document.querySelector('[aria-label=\"关闭创作工作室\"]').click()");await pause(100);await click('生成文章','.topic-card-actions button');await click('杂志图文','.studio-styles button');
@@ -72,7 +72,18 @@ const mock=http.createServer((req,res)=>{let body='';req.on('data',c=>body+=c);r
    await shot(`article-editor-${width}.png`);
   }
   win.setContentSize(1440,1100);
-  await click('预览','.editor-top-actions button');await pause(300);assert.equal(await run("document.querySelectorAll('.studio-render img').length"),1);await shot('article-preview-desktop.png');
+  await click('预览','.editor-top-actions button');await pause(350);
+  assert.equal(await run("document.querySelectorAll('.studio-render img').length"),1);
+  assert.equal(await run("document.querySelector('.phone-time').textContent"),'9:41','需有手机状态栏');
+  assert.ok(await run("Boolean(document.querySelector('.phone-nav .phone-back'))"),'需有返回箭头');
+  assert.ok(await run("document.querySelector('.phone-toolbar').textContent.includes('在看')"),'需有底部操作栏');
+  assert.equal(await run("document.querySelectorAll('.preview-digest').length"),0,'手机预览不显示摘要卡片');
+  assert.equal(await run("document.querySelectorAll('.studio-render [data-style]').length"),0,'手机预览不显示样式示例版头');
+  assert.ok(await run("document.querySelector('.preview-byline .preview-author').textContent.trim().length>0"),'作者行需显示');
+  await shot('article-preview-desktop.png');
+  win.setContentSize(390,844);await pause(250);
+  assert.equal(await run('document.documentElement.scrollWidth<=innerWidth'),true,'手机预览在 390 宽度下不应横向溢出');
+  await shot('article-preview-mobile.png');win.setContentSize(1440,1100);
   assert.deepEqual(errors,[]);
   console.log('ARTICLE UI PASS: six styles, mobile layout, upload, selected plugin generation, persisted draft, image preview, polish comparison and restore. Screenshots: '+dir);
  }catch(e){console.error(e);console.error(errors);console.error(await run('document.body.innerText'));console.error(output);process.exitCode=1;}finally{win.destroy();child.kill();mock.close();app.exit(process.exitCode||0);}

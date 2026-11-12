@@ -2,7 +2,7 @@ import React,{useEffect,useState,useRef} from 'react';
 async function request(path,body){const response=await fetch('/api'+path,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const data=await response.json();if(!response.ok)throw new Error(data.error||'请求失败');return data;}
 export function ArticlePreview({article}){
  const [html,setHtml]=useState(''),[error,setError]=useState('');
- useEffect(()=>{let active=true;setError('');request('/article-preview',article).then(data=>{if(active)setHtml(data.html);}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[article.content,article.title,article.styleId]);
+ useEffect(()=>{let active=true;setError('');request('/article-preview',article).then(data=>{if(active)setHtml(data.html);}).catch(e=>{if(active)setError(e.message);});return()=>{active=false;};},[article.content,article.title,article.styleId,article.previewMode]);
  return error?<p role="alert">{error}</p>:<div className="studio-render" dangerouslySetInnerHTML={{__html:html}}/>;
 }
 // 样式卡片缩略稿：用每种排版自己的结构元素画小稿，替代早期统一的色条占位。
@@ -68,7 +68,7 @@ export default function ArticleCompose({request:task,onClose,onConfirm,busy,titl
  <div className="studio-auto-generator"><span className="studio-auto-label">02 生成方式</span><strong>{data.plugins.find(p=>p.manifest.id===generatorId)?.manifest.name||'结构化图文生成'}</strong><small>已自动选用最合适的生成器，无需手动选择。</small></div>
  <h3>03 按需增强</h3><div className="studio-enhancers">{data.plugins.filter(p=>p.manifest.type==='article-enhancer').map(p=><label key={p.manifest.id}><input type="checkbox" checked={enhancerIds.includes(p.manifest.id)} disabled={!p.enabled||p.manifest.configured===false} onChange={()=>toggle(p.manifest.id)}/><span><strong>{p.manifest.name}{!p.enabled?' · 已停用':p.manifest.configured===false?' · 待配置':''}</strong><small>{p.manifest.description}</small></span></label>)}</div>
  <MediaPicker selected={mediaIds} onChange={ids=>{setMedia(ids);if(ids.length&&!enhancerIds.includes('article-media'))setEnhancers([...enhancerIds,'article-media']);}}/>
- </div><aside className="studio-preview"><div className="studio-preview-label">{selected?.name} · 排版示例</div><ArticlePreview article={{title:'',content:data.samples?.[styleId]||data.sample,styleId}}/></aside></div>}
+ </div><aside className="studio-preview"><div className="studio-preview-label">{selected?.name} · 排版示例</div><ArticlePreview article={{title:'',content:data.samples?.[styleId]||data.sample,styleId,previewMode:'sample'}}/></aside></div>}
  <footer className="editor-footer"><span>执行过程、插件版本和润色前后内容会保留在任务与文章中。</span><button className="button primary-button" disabled={busy||!data||!available.length} onClick={()=>onConfirm({styleId,generatorId,enhancerIds,mediaIds})}>{busy?'创建任务中…':'开始生成文章'}</button></footer></section></div>;
 }
 export function ArticleTools({article,onChange,onBusy}){

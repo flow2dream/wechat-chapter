@@ -85,7 +85,11 @@ app.use((request, response, next) => {
 });
 
 app.get('/api/article-options', (_req,res)=>res.json({styles:articleStyles,sample:styleSample,samples:styleSamples,plugins:plugins.list().filter(p=>p.manifest.type.startsWith('article-'))}));
-app.post('/api/article-preview',(req,res)=>{try{res.json({html:renderArticle(req.body,{preview:true})});}catch(e){res.status(400).json({error:e.message});}});
+// sample=创作工作室的样式示例（带版头）；phone=文章编辑器的手机预览（只显示正文）。
+app.post('/api/article-preview',(req,res)=>{try{
+ const mode=String(req.body?.previewMode||'sample');
+ res.json({html:renderArticle(req.body,{preview:mode==='sample'})});
+}catch(e){res.status(400).json({error:e.message});}});
 app.get('/api/media',(_req,res)=>res.json(listMedia()));
 app.post('/api/media',express.raw({type:['image/png','image/jpeg'],limit:'8mb'}),(req,res)=>{
  try{res.status(201).json(saveMedia(req.body,{name:req.query.name,caption:req.query.caption,source:req.query.source}));}catch(e){res.status(400).json({error:e.message});}

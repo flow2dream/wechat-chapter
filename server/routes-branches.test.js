@@ -349,6 +349,19 @@ test('GET /api/logs returns recent entries and DELETE clears them', async () => 
   });
 });
 
+test('POST /api/article-preview separates studio sample chrome from mobile phone preview', async () => {
+  await withServer({ seedScript: seedArticles }, async ({ call }) => {
+    const body = previewMode => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: '', content: '## 示例标题\n\n示例正文。', styleId: 'magazine', previewMode }) });
+    const sample = await call('/api/article-preview', body('sample'));
+    assert.equal(sample.status, 200);
+    assert.match(sample.body.html, /data-style="magazine"/, '工作室示例需要版头');
+    const phone = await call('/api/article-preview', body('phone'));
+    assert.equal(phone.status, 200);
+    assert.doesNotMatch(phone.body.html, /data-style|article-paper/, '手机预览只显示正文');
+    assert.match(phone.body.html, /示例正文/);
+  });
+});
+
 test('POST /api/model/models lists models from the configured service', async () => {
   const upstream = http.createServer((request, response) => {
     if (request.url === '/v1/models') {
