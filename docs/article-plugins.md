@@ -13,7 +13,9 @@
 
 生成器只能选一个；增强插件可多选，按 `manifest.order` 排序执行。任务持久化保存输入选项、大纲、配图计划、步骤状态和插件归属。每一步增强完成后保存文章，后续失败也保留最近成功的草稿。润色等转换保留最近五次修改的前后版本；编辑器可查看最近一次并恢复，恢复后可继续查看上一版，修改需点击保存。
 
-上传 PNG/JPEG（最大 8 MB）存入 `DATA_DIR/article-media`。图片说明和来源随图片保存。默认素材插入位置是开头及后续二级标题章节，编辑器可通过 Markdown 移动位置。文章配图默认启用 `article-illustration` 插件：按 `plan.imageBriefs`、大纲与章节标题生成 2~3 个紧凑检索词（优先英文产品/工具名），并让模型补充更具体的搜图关键词；联网搜索结果先排除带水印素材站、电商商品图、logo 与壁纸，再用中文二元组和英文词加权打分，只采用达到阈值的候选。下载沿用 `importMediaFromUrl` 的 HTTPS/逐跳内网校验/8MB/PNG-JPEG magic 校验。每篇文章插入多张互不重复的图片，首图在标题后，其余分布到不同 `##` 章节；已用图片键存入 `wechat.usedIllustrations`，后续文章不会重复取用。没有高相关网络素材时依次尝试 `images/generations`，最后用纯 Node 绘制 4 种版式的 16:9 概念图（见 `docs/images/concept-illustration.png`）。所有来源都写入本机素材库并出现在图片说明中，网络素材标注「发布前请核实授权」。用户已选本机素材时由 `article-media` 插图，`article-illustration` 不重复加图；`articleOptions.illustration:false` 可关闭自动配图。
+上传 PNG/JPEG（最大 8 MB）存入 `DATA_DIR/article-media`。图片说明和来源随图片保存。默认素材插入位置是开头及后续二级标题章节，编辑器可通过 Markdown 移动位置。文章配图默认启用 `article-illustration` 插件：按 `plan.imageBriefs`、大纲与章节标题生成 2~3 个紧凑检索词（优先英文产品/工具名），并让模型补充更具体的搜图关键词；联网搜索结果先排除带水印素材站、电商商品图、logo、文章封面、标题卡与壁纸，再由 `rankCandidatesWithModel` 把候选标题、来源站和文章要点交给文章 agent 筛选，选中后才下载。模型不可用时回落到中文二元组与英文词加权阈值。下载沿用 `importMediaFromUrl` 的 HTTPS/逐跳内网校验/8MB/PNG-JPEG magic 校验。每篇文章插入多张互不重复的图片，首图在标题后，其余分布到不同 `##` 章节；已用图片键存入 `wechat.usedIllustrations`，后续文章不会重复取用。没有高相关网络素材时依次尝试 `images/generations`，最后用纯 Node 绘制带主题词与采购清单、群聊或工具调用链图形的 16:9 结构图（见 `docs/images/concept-illustration.png`）。所有来源都写入本机素材库并出现在图片说明中，网络素材标注「发布前请核实授权」。用户已选本机素材时由 `article-media` 插图，`article-illustration` 不重复加图；`articleOptions.illustration:false` 可关闭自动配图。
+
+每次检索都会记录搜索页 URL、候选来源页、图片 URL、相关性分数、模型选择理由和拒绝原因。文章编辑器「配图来源与检索网页」、任务步骤「检索高相关配图」和「运行日志 → media → 配图检索」展示同一份报告；旧版本文章没有这段历史数据，只能看到素材来源。设置 `ILLUSTRATION_OPEN_LIBRARY_ONLY=1` 后，仅允许 `preferredDomains` 中开放图库的官方 CDN。
 
 公众号草稿创建前会调用微信 `media/uploadimg` 上传正文图片；如果微信拒绝图片或凭据缺失，保留本地文章并显示失败原因。微信正文只显示微信域名的图片，因此：
 

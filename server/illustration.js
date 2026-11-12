@@ -10,7 +10,7 @@ import { saveMedia, importMediaFromUrl } from './article-media.js';
 const searchTimeoutMs = 8_000;
 const downloadTimeoutMs = 12_000;
 const generationTimeoutMs = 20_000;
-const queryModelTimeoutMs = 12_000;
+const queryModelTimeoutMs = 60_000;
 const maxCandidates = 12;
 const maxDownloads = 6;
 
@@ -60,12 +60,17 @@ export function saveUsedKeys(store, keys) {
 }
 
 // 开放版权图库在排序时加权；带水印素材站与电商商品图直接排除。
-const preferredDomains = ['upload.wikimedia.org', 'images.unsplash.com', 'images.pexels.com', 'pixabay.com', 'pxhere.com', 'live.staticflickr.com', 'picsum.photos'];
-const blockedDomains = ['nipic.com', 'nximg.cn', '58pic.com', '699pic.com', 'zcool.com.cn', 'duitang.com', 'amazon.com', 'amazon.ca', 'walmartimages.com', 'alicdn.com', 'aliexpress.com', 'neweggimages.com', 'taobao.com', 'jd.com', 'csdnimg.cn', 'blockweeks.com', 'solinkup.com'];
-const negativeTitleWords = ['logo', '标志', '商标', '品牌', '图标', 'icon', '水印', '免抠', '素材下载', '模板下载', '海报模板', '二维码', 'qrcode', 'banner', 'avatar', '壁纸'];
+const preferredDomains = ['upload.wikimedia.org', 'images.unsplash.com', 'images.pexels.com', 'cdn.pixabay.com', 'c.pxhere.com', 'live.staticflickr.com'];
+const blockedDomains = ['nipic.com', 'nximg.cn', '58pic.com', '699pic.com', 'zcool.com.cn', 'duitang.com', 'amazon.com', 'amazon.ca', 'walmartimages.com', 'alicdn.com', 'aliexpress.com', 'neweggimages.com', 'taobao.com', 'jd.com', 'csdnimg.cn', 'blockweeks.com', 'solinkup.com', 'sunyur.com', 'zhihu.com', 'sinaimg.cn', 'sina.com.cn', 'baidu.com'];
+const negativeTitleWords = ['logo', '标志', '商标', '品牌', '图标', 'icon', '水印', '免抠', '素材下载', '模板下载', '海报模板', '二维码', 'qrcode', 'banner', 'avatar', '壁纸', '封面', '标题卡', '宣传图', '推广图', '广告图'];
 function candidateAllowed(candidate) {
-  const hosts = [hostname(candidate.url), hostname(candidate.page)].filter(Boolean);
+  const imageHost = hostname(candidate.url);
+  const pageHost = hostname(candidate.page || candidate.url);
+  const hosts = [imageHost, pageHost].filter(Boolean);
   if (hosts.some(host => blockedDomains.some(domain => host === domain || host.endsWith(`.${domain}`)))) return false;
+  // 需要严格开放版权素材时，再限制为开放图库官方 CDN；默认保留来源可追溯的相关网页图片。
+  if (process.env.ILLUSTRATION_OPEN_LIBRARY_ONLY === '1'
+    && !preferredDomains.some(domain => imageHost === domain || imageHost.endsWith(`.${domain}`))) return false;
   let path = String(candidate.url || '').toLowerCase();
   try { path = decodeURIComponent(path); } catch { /* URL 含非法转义时按原文匹配 */ }
   const haystack = `${String(candidate.title || '').toLowerCase()} ${path}`;
@@ -112,15 +117,12 @@ export function relevanceScore(query, candidate) {
     totalWeight += value;
     if (candidateTokens.has(token)) { matched += 1; matchedWeight += value; }
   }
-  const weightedScore = totalWeight ? Math.min(1, matchedWeight / totalWeight) : 0;
+  const score = totalWeight ? Math.min(1, matchedWeight / totalWeight) : 0;
   const englishTokens = [...queryTokens].filter(token => /^[a-z0-9]/.test(token));
   const matchedEnglish = englishTokens.filter(token => candidateTokens.has(token)).length;
-  // 文章里的英文产品/工具名同时命中两项时，直接视为高相关；长中文短语不再稀释这个信号。
-  const strongMatch = englishTokens.length >= 2 && matchedEnglish >= 2 && matched >= 2;
   const minMatched = queryTokens.size <= 3 ? 1 : 2;
   const minScore = queryTokens.size <= 3 ? 0.6 : 0.34;
-  const accepted = strongMatch || (matched >= minMatched && weightedScore >= minScore);
-  return { score: strongMatch ? Math.max(weightedScore, 0.75) : weightedScore, matched, matchedEnglish, tokenCount: queryTokens.size, accepted };
+  return { score, matched, matchedEnglish, tokenCount: queryTokens.size, accepted: matched >= minMatched && score >= minScore };
 }
 
 function cleanQuery(value) {
@@ -182,35 +184,82 @@ export async function buildSearchQueries({ title = '', outline = [], imageBriefs
   return derived;
 }
 
+/** 让文章 agent 读候选图片标题与文章要点，自己挑出真正相关的图片。 */
+export async function rankCandidatesWithModel({ candidates, context = {}, query = '', model = null, max = 3 } = {}) {
+  if (queryModelDisabled() || !model || typeof model.articleJson !== 'function' || !candidates.length) return null;
+  const list = candidates.slice(0, 12).map((candidate, index) => ({
+    index, title: String(candidate.title || '').slice(0, 90), page: hostname(candidate.page || candidate.url),
+  }));
+  try {
+    const call = Promise.resolve().then(() => model.articleJson(
+      '你是公众号图片编辑。下面是文章信息、当前配图说明和联网搜到的候选图片标题与来源站。只选出能直接解释当前配图说明的真实场景、产品界面、流程图、结构图或数据图表，返回 JSON：selected 数字数组（候选 index，最多 3 项；没有合适的返回空数组），reasons 对象（键为 index 字符串，值为一句中文理由）。禁止选择 logo、图标、二维码、商品图、文章封面、标题卡、纯文字图、宣传图，以及只与文章某个产品名有关但不能解释当前配图说明的图片。标题明确说明是真实场景、产品界面、流程图、结构图或数据图表时可以选择；只有标题无法判断图片内容时才不选。不要输出其他字段。',
+      {
+        title: String(context.title || '').slice(0, 120),
+        outline: (context.outline || []).slice(0, 4),
+        imageBriefs: (context.imageBriefs || []).slice(0, 3),
+        currentBrief: String(context.currentBrief || context.imageBriefs?.[0] || '').slice(0, 240),
+        query, candidates: list,
+      },
+    ));
+    call.catch(() => {});
+    const result = await Promise.race([
+      call,
+      new Promise((_resolve, reject) => setTimeout(() => reject(new Error('候选图筛选超时')), queryModelTimeoutMs)),
+    ]);
+    if (!Array.isArray(result?.selected)) return null;
+    const selected = result.selected.filter(index => Number.isInteger(index) && index >= 0 && index < list.length).slice(0, max);
+    return { selected, reasons: result.reasons && typeof result.reasons === 'object' ? result.reasons : {}, mode: 'model' };
+  } catch { return null; }
+}
+
 /** 检索高相关网络图片；候选必须同时通过域名过滤、去重与相关性阈值。 */
-export async function findOnlineImage(query, { fetchImpl = fetch, importImpl = importMediaFromUrl, usedKeys = new Set(), relevanceQuery = '' } = {}) {
+export async function findOnlineImage(query, { fetchImpl = fetch, importImpl = importMediaFromUrl, usedKeys = new Set(), relevanceQuery = '', context = {}, model = null, onTrace = null, maxImages = 1 } = {}) {
   const text = String(query ?? '').trim().slice(0, 160);
   const scoreText = String(relevanceQuery || text).trim().slice(0, 240);
-  if (!text || searchDisabled()) return null;
+  const trace = entry => { try { onTrace?.({ ...entry, query: text }); } catch { /* 溯源不影响配图 */ } };
+  if (!text || searchDisabled()) { trace({ type: 'skipped', reason: searchDisabled() ? '在线检索已禁用' : '检索词为空' }); return null; }
   let endpoint;
   try {
     endpoint = new URL(searchUrl());
     endpoint.searchParams.set('q', text);
     endpoint.searchParams.set('qft', '+filterui:license-L1');
-  } catch { return null; }
+  } catch { trace({ type: 'skipped', reason: '搜索地址无效' }); return null; }
+  trace({ type: 'search', searchUrl: endpoint.href, searchHost: hostname(endpoint.href) });
   let html;
   try {
     const response = await fetchImpl(endpoint, {
       headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GaoxuIllustration/1.0)', Accept: 'text/html' },
       signal: AbortSignal.timeout(searchTimeoutMs),
     });
-    if (!response?.ok) return null;
+    if (!response?.ok) { trace({ type: 'search-failed', reason: `HTTP ${response?.status ?? '未知'}` }); return null; }
     html = await response.text();
-  } catch { return null; }
+  } catch (error) { trace({ type: 'search-failed', reason: error?.message || '网络错误' }); return null; }
 
-  const scored = parseImageSearchHtml(html)
-    .filter(candidateAllowed)
-    .filter(candidate => !usedKeys.has(imageKey(candidate.url)))
-    .map(candidate => ({ ...candidate, relevance: relevanceScore(scoreText, candidate) }))
-    .filter(candidate => candidate.relevance.accepted)
-    .sort((left, right) => (Number(preferred(right)) - Number(preferred(left))) * 0.2 + right.relevance.score - left.relevance.score);
+  const allowed = [];
+  for (const candidate of parseImageSearchHtml(html)) {
+    const page = candidate.page || candidate.url;
+    const base = { page, pageHost: hostname(page), imageHost: hostname(candidate.url), imageUrl: candidate.url, title: String(candidate.title || '').slice(0, 90) };
+    if (!candidateAllowed(candidate)) { trace({ type: 'rejected', ...base, reason: '域名或标题过滤（水印站/商品图/logo/壁纸）' }); continue; }
+    if (usedKeys.has(imageKey(candidate.url))) { trace({ type: 'rejected', ...base, reason: '这张图已用过' }); continue; }
+    const relevance = relevanceScore(scoreText, candidate);
+    trace({ type: 'candidate', ...base, score: Number(relevance.score.toFixed(2)), matched: relevance.matched, keywordAccepted: relevance.accepted });
+    allowed.push({ ...candidate, relevance });
+  }
 
-  for (const candidate of scored.slice(0, maxDownloads)) {
+  const modelRank = await rankCandidatesWithModel({ candidates: allowed, context, query: text, model, max: maxImages });
+  let ordered;
+  if (modelRank) {
+    trace({ type: 'model-rank', selected: modelRank.selected, reasons: modelRank.reasons });
+    ordered = modelRank.selected.map(index => ({ ...allowed[index], modelReason: String(modelRank.reasons[String(index)] || '') }));
+  } else {
+    ordered = allowed
+      .filter(candidate => candidate.relevance.accepted)
+      .sort((left, right) => (Number(preferred(right)) - Number(preferred(left))) * 0.2 + right.relevance.score - left.relevance.score)
+      .slice(0, maxDownloads);
+    trace({ type: 'keyword-rank', selected: ordered.map(candidate => candidate.url) });
+  }
+
+  for (const candidate of ordered) {
     try {
       const item = await importImpl(candidate.url, {
         name: '网络配图',
@@ -218,6 +267,7 @@ export async function findOnlineImage(query, { fetchImpl = fetch, importImpl = i
         source: `网络素材 · ${hostname(candidate.page)} · 发布前请核实授权`,
         fetchImpl, timeoutMs: downloadTimeoutMs,
       });
+      trace({ type: 'selected', page: candidate.page || candidate.url, pageHost: hostname(candidate.page || candidate.url), imageUrl: candidate.url, title: String(candidate.title || '').slice(0, 90), score: Number(candidate.relevance.score.toFixed(2)), reason: candidate.modelReason || '关键词匹配' });
       return {
         ...item,
         illustrationKey: imageKey(candidate.url),
@@ -225,8 +275,12 @@ export async function findOnlineImage(query, { fetchImpl = fetch, importImpl = i
         illustrationRelevance: Number(candidate.relevance.score.toFixed(2)),
         illustrationQuery: text,
         illustrationRelevanceQuery: scoreText,
+        illustrationPage: candidate.page || '',
+        illustrationPageHost: hostname(candidate.page || candidate.url),
+        illustrationImageUrl: candidate.url,
+        illustrationModelReason: candidate.modelReason || '',
       };
-    } catch { /* 换下一张候选图 */ }
+    } catch (error) { trace({ type: 'download-failed', imageUrl: candidate.url, reason: error?.message || '下载失败' }); }
   }
   return null;
 }
@@ -306,8 +360,93 @@ const blend = (a, b, t) => Math.round(a + (b - a) * t);
 const inCircle = (x, y, cx, cy, radius) => (x - cx) ** 2 + (y - cy) ** 2 < radius ** 2;
 const inRect = (x, y, left, top, width, height) => x >= left && x <= left + width && y >= top && y <= top + height;
 
+const inRoundRect = (x,y,left,top,width,height,radius) => {
+  if (!inRect(x,y,left,top,width,height)) return false;
+  const cx=x<left+radius?left+radius:x>left+width-radius?left+width-radius:x;
+  const cy=y<top+radius?top+radius:y>top+height-radius?top+height-radius:y;
+  return (x-cx)**2+(y-cy)**2<=radius**2;
+};
+const inLine = (x,y,x1,y1,x2,y2,thickness=5) => {
+  const dx=x2-x1,dy=y2-y1,length2=dx*dx+dy*dy||1;
+  const t=Math.max(0,Math.min(1,((x-x1)*dx+(y-y1)*dy)/length2));
+  const px=x1+t*dx,py=y1+t*dy;
+  return (x-px)**2+(y-py)**2 <= thickness*thickness;
+};
+const inTriangle = (x,y,a,b,c) => {
+  const sign=(px,py,p1,p2)=>(px-p2[0])*(p1[1]-p2[1])-(p1[0]-p2[0])*(py-p2[1]);
+  const d1=sign(x,y,a,b),d2=sign(x,y,b,c),d3=sign(x,y,c,a);
+  return !((d1<0||d2<0||d3<0)&&(d1>0||d2>0||d3>0));
+};
+
+
+// 5x7 点阵字模：本地示意图直接写出文章里的英文工具/产品名，让图片带上主题信息。
+const glyphs = {
+  'A': ['01110','10001','10001','11111','10001','10001','10001'],
+  'B': ['11110','10001','10001','11110','10001','10001','11110'],
+  'C': ['01111','10000','10000','10000','10000','10000','01111'],
+  'D': ['11110','10001','10001','10001','10001','10001','11110'],
+  'E': ['11111','10000','10000','11110','10000','10000','11111'],
+  'F': ['11111','10000','10000','11110','10000','10000','10000'],
+  'G': ['01111','10000','10000','10111','10001','10001','01111'],
+  'H': ['10001','10001','10001','11111','10001','10001','10001'],
+  'I': ['01110','00100','00100','00100','00100','00100','01110'],
+  'J': ['00111','00010','00010','00010','00010','10010','01100'],
+  'K': ['10001','10010','10100','11000','10100','10010','10001'],
+  'L': ['10000','10000','10000','10000','10000','10000','11111'],
+  'M': ['10001','11011','10101','10101','10001','10001','10001'],
+  'N': ['10001','11001','10101','10011','10001','10001','10001'],
+  'O': ['01110','10001','10001','10001','10001','10001','01110'],
+  'P': ['11110','10001','10001','11110','10000','10000','10000'],
+  'Q': ['01110','10001','10001','10001','10101','10010','01101'],
+  'R': ['11110','10001','10001','11110','10100','10010','10001'],
+  'S': ['01111','10000','10000','01110','00001','00001','11110'],
+  'T': ['11111','00100','00100','00100','00100','00100','00100'],
+  'U': ['10001','10001','10001','10001','10001','10001','01110'],
+  'V': ['10001','10001','10001','10001','10001','01010','00100'],
+  'W': ['10001','10001','10001','10101','10101','11011','10001'],
+  'X': ['10001','10001','01010','00100','01010','10001','10001'],
+  'Y': ['10001','10001','01010','00100','00100','00100','00100'],
+  'Z': ['11111','00001','00010','00100','01000','10000','11111'],
+  '0': ['01110','10001','10011','10101','11001','10001','01110'],
+  '1': ['00100','01100','00100','00100','00100','00100','01110'],
+  '2': ['01110','10001','00001','00010','00100','01000','11111'],
+  '3': ['11111','00010','00100','00010','00001','10001','01110'],
+  '4': ['00010','00110','01010','10010','11111','00010','00010'],
+  '5': ['11111','10000','11110','00001','00001','10001','01110'],
+  '6': ['00110','01000','10000','11110','10001','10001','01110'],
+  '7': ['11111','00001','00010','00100','01000','01000','01000'],
+  '8': ['01110','10001','10001','01110','10001','10001','01110'],
+  '9': ['01110','10001','10001','01111','00001','00010','01100'],
+  '-': ['00000','00000','00000','11111','00000','00000','00000'],
+  '.': ['00000','00000','00000','00000','00000','01100','01100'],
+  '/': ['00001','00001','00010','00100','01000','10000','10000'],
+  ' ': ['00000','00000','00000','00000','00000','00000','00000'],
+};
+function textOverlay({ width, height, text, scale = 4, left = 70, top = 34 }) {
+  const overlay = new Uint8Array(width * height);
+  const chars = String(text || '').toUpperCase().slice(0, 24).split('');
+  let cursor = left;
+  for (const char of chars) {
+    const rows = glyphs[char] || glyphs[' '];
+    for (let row = 0; row < 7; row += 1) {
+      for (let column = 0; column < 5; column += 1) {
+        if (rows[row][column] !== '1') continue;
+        for (let dy = 0; dy < scale; dy += 1) {
+          for (let dx = 0; dx < scale; dx += 1) {
+            const x = cursor + column * scale + dx;
+            const y = top + row * scale + dy;
+            if (x >= 0 && x < width && y >= 0 && y < height) overlay[y * width + x] = 1;
+          }
+        }
+      }
+    }
+    cursor += 6 * scale;
+  }
+  return overlay;
+}
+
 /** 4 种版式按 seed 选择，同一批文章的示意图不会长得一样。 */
-export function drawConceptPng({ width = 960, height = 540, seed = '', color = '#28765e', variant = null } = {}) {
+export function drawConceptPng({ width = 960, height = 540, seed = '', color = '#28765e', variant = null, label = '', topic = '' } = {}) {
   const hash = createHash('sha256').update(String(seed)).digest();
   const layout = Number.isInteger(variant) ? Math.abs(variant) % 4 : hash[3] % 4;
   const [ar, ag, ab] = hexToRgb(color);
@@ -315,6 +454,12 @@ export function drawConceptPng({ width = 960, height = 540, seed = '', color = '
   const circleX = Math.round(width * (0.68 + (hash[1] / 255) * 0.12));
   const circleY = Math.round(height * (0.28 + (hash[2] / 255) * 0.18));
   const lineCount = 4 + hash[7] % 3;
+  const topicText=`${topic} ${seed}`;
+  const shopping=/采购|购物|订单|商品|购买|购物车|比价/.test(topicText);
+  const chat=/群聊|机器人|聊天|助手|对话|客户/.test(topicText);
+  const technical=/DeepSeek|OpenClaw|Harness|MCP|Agent|API|工具|调用|评测/.test(topicText);
+  const visibleLabel=label|| (shopping?'SHOPPING LIST':technical?'TOOL FLOW':'ARTICLE FLOW');
+  const overlay = textOverlay({ width, height, text: visibleLabel, scale: 4, left: 70, top: 30 });
   const raw = Buffer.alloc((width * 3 + 1) * height);
   const stride = width * 3 + 1;
   for (let y = 0; y < height; y += 1) {
@@ -365,6 +510,37 @@ export function drawConceptPng({ width = 960, height = 540, seed = '', color = '
         }
         if (inRect(x, y, 48, 70, 14, 400)) { r = ar; g = ag; b = ab; }
       }
+      // 按主题画语义结构：采购/群聊主题出现消息气泡、清单和购物车；工具主题出现节点与调用链。
+      if (shopping || chat) {
+        const bubble1=inRoundRect(x,y,62,136,260,94,18)||inTriangle(x,y,[92,218],[125,218],[104,244]);
+        const bubble2=inRoundRect(x,y,120,252,238,82,18)||inTriangle(x,y,[286,318],[317,318],[302,346]);
+        const listCard=inRoundRect(x,y,438,120,270,258,16);
+        const cartBody=shopping&&(inLine(x,y,764,265,898,265,7)||inLine(x,y,778,272,795,340,7)||inLine(x,y,795,340,882,340,7)
+          ||inLine(x,y,787,292,890,292,6)||inLine(x,y,790,316,886,316,6)||inCircle(x,y,813,367,12)||inCircle(x,y,870,367,12));
+        if(bubble1||bubble2||listCard){r=255;g=255;b=255;}
+        if(inRoundRect(x,y,460,144,122,16,5)){r=ar;g=ag;b=ab;}
+        for(let rowIndex=0;rowIndex<4;rowIndex+=1){
+          const yy=188+rowIndex*42;
+          const box=inRoundRect(x,y,462,yy,18,18,4);
+          const tick=inLine(x,y,466,yy+9,470,yy+13,2)||inLine(x,y,470,yy+13,477,yy+5,2);
+          const listLine=inRoundRect(x,y,492,yy+6,150-(rowIndex%2)*34,6,3);
+          if(box){r=blend(255,ar,0.12);g=blend(255,ag,0.12);b=blend(255,ab,0.12);}
+          if(tick||listLine){r=ar;g=ag;b=ab;}
+        }
+        if(inRect(x,y,174,157,94,7)||inRect(x,y,174,178,120,7)||inRect(x,y,174,272,110,7)||inRect(x,y,174,293,76,7)){r=blend(255,ar,0.4);g=blend(255,ag,0.4);b=blend(255,ab,0.4);}
+        if(cartBody){r=ar;g=ag;b=ab;}
+        if(inLine(x,y,357,204,421,204,4)||inTriangle(x,y,[421,194],[437,204],[421,214])){r=ar;g=ag;b=ab;}
+      } else if (technical) {
+        const center=inRoundRect(x,y,355,210,250,116,22);
+        const leftNode=inRoundRect(x,y,60,134,210,92,16);
+        const topNode=inRoundRect(x,y,690,112,210,88,16);
+        const lowerNode=inRoundRect(x,y,690,328,210,88,16);
+        if(center||leftNode||topNode||lowerNode){r=255;g=255;b=255;}
+        if(inLine(x,y,270,180,342,230,6)||inLine(x,y,606,234,681,164,6)||inLine(x,y,606,302,681,370,6)
+          ||inTriangle(x,y,[340,219],[357,232],[337,239])||inTriangle(x,y,[677,153],[697,152],[686,172])||inTriangle(x,y,[677,361],[695,377],[676,382])){r=ar;g=ag;b=ab;}
+        if(inRoundRect(x,y,405,235,150,12,5)||inRoundRect(x,y,83,164,152,8,4)||inRoundRect(x,y,710,138,130,7,3)||inRoundRect(x,y,710,354,130,7,3)){r=ar;g=ag;b=ab;}
+      }
+      if (overlay && overlay[y * width + x]) { r = ar; g = ag; b = ab; }
       const offset = row + 1 + x * 3;
       raw[offset] = r; raw[offset + 1] = g; raw[offset + 2] = b;
     }
@@ -381,19 +557,25 @@ export function drawConceptPng({ width = 960, height = 540, seed = '', color = '
 }
 
 /** 单张配图：在线高相关素材 → 图片服务 → 本地绘制；已用过的图片会跳过。 */
-export async function createIllustration({ query = '', title = '', styleName = '', color = '#28765e', fetchImpl = fetch, importImpl = importMediaFromUrl, usedKeys = new Set(), variantIndex = 0, relevanceQuery = '' } = {}) {
-  const online = await findOnlineImage(query, { fetchImpl, importImpl, usedKeys, relevanceQuery });
+export async function createIllustration({ query = '', title = '', styleName = '', color = '#28765e', fetchImpl = fetch, importImpl = importMediaFromUrl, usedKeys = new Set(), variantIndex = 0, relevanceQuery = '', context = {}, model = null, onTrace = null } = {}) {
+  const trace = entry => { try { onTrace?.({ ...entry, query }); } catch { /* 溯源不影响配图 */ } };
+  const online = await findOnlineImage(query, { fetchImpl, importImpl, usedKeys, relevanceQuery, context, model, onTrace });
   if (online && !usedKeys.has(online.illustrationKey)) return online;
   const generated = await generateWithImageService({ query, styleName, fetchImpl, importImpl });
-  if (generated && !usedKeys.has(generated.illustrationKey)) return generated;
+  if (generated && !usedKeys.has(generated.illustrationKey)) {
+    trace({ type: 'ai-generated', reason: '没有采用网络素材' });
+    return generated;
+  }
+  const label = unique(asciiWords(`${query} ${title}`)).slice(0, 2).join(' ').toUpperCase();
   const buffer = drawConceptPng({
     seed: `${title}|${query}|${variantIndex}|${usedKeys.size}`,
-    color, variant: variantIndex,
+    color, variant: variantIndex, label, topic: `${query} ${title}`,
   });
   const item = saveMedia(buffer, {
-    name: `${title || '文章'} 概念示意图 ${variantIndex + 1}`,
-    caption: '本地绘制的概念示意图',
+    name: `${title || '文章'} 结构示意图 ${variantIndex + 1}`,
+    caption: query ? `依据「${query}」生成的结构示意图` : '依据文章要点生成的结构示意图',
     source: '本地绘制 · 没有找到高相关网络素材',
   });
-  return { ...item, illustrationKey: `drawn:${sha256(buffer)}`, illustrationOrigin: 'drawn', illustrationRelevance: 0, illustrationQuery: String(query || '') };
+  trace({ type: 'drawn', label, reason: '网络素材不达标且图片服务不可用' });
+  return { ...item, illustrationKey: `drawn:${sha256(buffer)}`, illustrationOrigin: 'drawn', illustrationRelevance: 0, illustrationQuery: String(query || ''), illustrationLabel: label };
 }

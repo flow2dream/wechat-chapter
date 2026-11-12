@@ -107,7 +107,10 @@ export function createAgentService({ registry, store, modelGateway }) {
         const record = beginStep(workflow, name, '正在执行文章插件。');
         try {
           const result = await action();
-          updateStep(workflow, record.id, {status:'completed', detail:'已完成', reasoningSummary:result?.reasoningSummary, output: result?.outline ? result : {title:result?.title, model:result?.model}, articleId:article?.id});
+          const output = result?.outline ? result
+            : result?.illustrationReport ? {title:result?.title, illustrationReport:result.illustrationReport, webPages:result.webPages, searchPages:result.searchPages, trace:result.trace}
+              : {title:result?.title, model:result?.model};
+          updateStep(workflow, record.id, {status:'completed', detail:result?.illustrationSummary||'已完成', reasoningSummary:result?.reasoningSummary, output, articleId:article?.id});
           return result;
         } catch(error) { updateStep(workflow,record.id,{status:'failed',detail:error.message}); throw error; }
       };

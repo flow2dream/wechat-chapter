@@ -27,7 +27,7 @@ export async function downloadGeneratedImage(url,fetchImpl=fetch){
  return buffer;
 }
 
-export function createArticlePlugins({fetchImpl=fetch,store=null}={}){return [
+export function createArticlePlugins({fetchImpl=fetch,store=null,logger=null}={}){return [
  {manifest:manifest('article-structured','结构化图文生成','article-generator','先规划大纲与配图，再依据样式撰写正文。'),execute:async(_action,input,ctx)=>{
   const plan=await ctx.step('规划大纲与配图',()=>ctx.model.planArticle(input.topic,input.profile,input.options));
   const article=await ctx.step('生成图文初稿',()=>ctx.model.generateArticle(input.topic,input.profile,{...input.options,plan}));return {...article,plan};
@@ -38,7 +38,7 @@ export function createArticlePlugins({fetchImpl=fetch,store=null}={}){return [
   for(let i=0;i<assets.length;i++){const block=mediaMarkdown(assets[i]);if(i===0)content=block+'\n\n'+content;else {const sections=content.split(/(?=^## )/m);const index=Math.min(i,sections.length-1);sections[index]+='\n\n'+block+'\n';content=sections.join('');}}
   return {...input.article,content,media:assets};
  }},
- {manifest:{...manifest('article-illustration','智能配图','article-enhancer','默认启用：按章节生成检索词，联网筛出高相关图片并去重；没有达标素材时调用图片服务或本地绘制。',22),configured:true},execute:async(_action,input,ctx)=>{
+ {manifest:{...manifest('article-illustration','智能配图','article-enhancer','默认启用：按章节生成检索词，由文章 agent 筛选高相关网络图片并记录来源网页；没有达标素材时调用图片服务或绘制带主题词的结构图。',22),configured:true},execute:async(_action,input,ctx)=>{
   // 用户已显式选好本机素材时，由「素材配图」插件负责插图，这里不重复加图。
   if(input.options.mediaIds?.length)return input.article;
   const style=getArticleStyle(input.options.styleId);
@@ -46,22 +46,37 @@ export function createArticlePlugins({fetchImpl=fetch,store=null}={}){return [
   const briefs=(Array.isArray(plan.imageBriefs)?plan.imageBriefs:[]).filter(brief=>typeof brief==='string'&&brief.trim());
   const outline=Array.isArray(plan.outline)?plan.outline:[];
   const headings=(String(input.article.content||'').match(/^##\s+(.+)$/gm)||[]).map(line=>line.replace(/^##\s+/,''));
-  const queries=await buildSearchQueries({title:input.article.title,outline:[...outline,...headings],imageBriefs:briefs,styleName:style.name,model:ctx?.model});
+  const context={title:input.article.title,outline:[...outline,...headings],imageBriefs:briefs,styleName:style.name};
+  const queries=await buildSearchQueries({...context,model:ctx?.model});
   const usedKeys=loadUsedKeys(store);
-  const items=[],report=[];
+  const items=[],report=[],trace=[];
+  const onTrace=entry=>{if(trace.length<80)trace.push(entry);};
   const step=ctx?.step||((_name,fn)=>fn());
-  await step('检索高相关配图',async()=>{
+  const stepResult=await step('检索高相关配图',async()=>{
    for(let index=0;index<queries.length;index+=1){
     const relevanceQuery=[queries[index],input.article.title,briefs[index]||outline[index]||''].join(' ').slice(0,240);
-    const item=await createIllustration({query:queries[index],relevanceQuery,title:input.article.title,styleName:style.name,color:style.color,fetchImpl,usedKeys,variantIndex:index});
+    const item=await createIllustration({query:queries[index],relevanceQuery,title:input.article.title,styleName:style.name,color:style.color,fetchImpl,usedKeys,variantIndex:index,context:{...context,currentBrief:briefs[index]||outline[index]||headings[index]||''},model:ctx?.model,onTrace});
     if(!item||usedKeys.has(item.illustrationKey))continue;
     usedKeys.add(item.illustrationKey);items.push(item);
-    report.push({query:queries[index],origin:item.illustrationOrigin,relevance:item.illustrationRelevance,key:item.illustrationKey});
+    report.push({
+     query:queries[index],origin:item.illustrationOrigin,relevance:item.illustrationRelevance,key:item.illustrationKey,
+     page:item.illustrationPage||'',pageHost:item.illustrationPageHost||'',imageUrl:item.illustrationImageUrl||'',
+     reason:item.illustrationModelReason||'本地生成',label:item.illustrationLabel||'',
+    });
    }
    saveUsedKeys(store,usedKeys);
-   return report;
+   const seen=new Set();
+   const webPages=trace.filter(entry=>entry.page).map(entry=>({page:entry.page,host:entry.pageHost,title:entry.title,status:entry.type,reason:entry.reason||'',score:entry.score??null})).filter(entry=>{
+    const key=`${entry.page}|${entry.status}`;if(seen.has(key))return false;seen.add(key);return true;
+   }).slice(0,40);
+   const searchPages=trace.filter(entry=>entry.type==='search').map(entry=>entry.searchUrl);
+   const summary=`检索 ${queries.length} 组关键词，查看 ${webPages.length} 个候选网页，采用 ${report.filter(item=>item.origin==='online').length} 张网络图、${report.filter(item=>item.origin==='drawn').length} 张本地结构图`;
+   logger?.info?.('media','配图检索',JSON.stringify({title:input.article.title,queries,searchPages,webPages,selected:report}).slice(0,3600));
+   return {title:input.article.title,illustrationReport:report,webPages,searchPages,trace:trace.slice(0,60),illustrationSummary:summary};
   });
-  if(!items.length)return {...input.article,illustrationReport:report};
+  const webPages=Array.isArray(stepResult?.webPages)?stepResult.webPages:[];
+  const searchPages=Array.isArray(stepResult?.searchPages)?stepResult.searchPages:[];
+  if(!items.length)return {...input.article,illustrationReport:report,webPages,searchPages};
   // 首图放在标题后，其余图片分布到不同章节，正文里不重复出现同一张图。
   let content=`${mediaMarkdown(items[0])}\n\n${input.article.content}`;
   const extra=items.slice(1);
@@ -73,7 +88,7 @@ export function createArticlePlugins({fetchImpl=fetch,store=null}={}){return [
    }
    content=sections.join('');
   }
-  return {...input.article,content,media:[...(input.article.media||[]),...items],illustrationReport:report};
+  return {...input.article,content,media:[...(input.article.media||[]),...items],illustrationReport:report,webPages,searchPages};
  }},
  {manifest:{...manifest('article-imagegen','AI 配图','article-enhancer','通过单独配置的图片服务生成插图；未配置时不可使用。',25),configured:Boolean(process.env.IMAGE_BASE_URL&&process.env.IMAGE_API_KEY&&process.env.IMAGE_MODEL)},execute:async(_action,input)=>{
   if(!process.env.IMAGE_BASE_URL||!process.env.IMAGE_API_KEY||!process.env.IMAGE_MODEL)throw new Error('未配置图片服务，请在设置中配置图片接口');

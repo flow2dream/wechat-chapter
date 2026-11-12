@@ -23,13 +23,13 @@ import { normalizeArticleInput, normalizeArticlePatch, articleStatuses } from '.
 import { createLogger } from './app-logger.js';
 
 const app = express();
+const logger = createLogger({ store });
 const wechatPublisher = new WechatPublisher({ store });
-const plugins = createBuiltInPlugins({ publisher: wechatPublisher, store });
+const plugins = createBuiltInPlugins({ publisher: wechatPublisher, store, logger });
 for (const plugin of plugins.list()) {
   plugins.setEnabled(plugin.manifest.id, store.getSetting(`plugin:${plugin.manifest.id}`, plugin.enabled));
 }
 const modelGateway = new ModelGateway();
-const logger = createLogger({ store });
 const topicResearch = createTopicResearch({store,modelGateway,registry:plugins,logger});
 const agent = createAgentService({ registry: plugins, store, modelGateway });
 

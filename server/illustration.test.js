@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import {
   parseImageSearchHtml, findOnlineImage, generateWithImageService,
   drawConceptPng, createIllustration, relevanceScore, tokenize,
-  buildSearchQueries, loadUsedKeys, saveUsedKeys, imageKey,
+  buildSearchQueries, rankCandidatesWithModel, loadUsedKeys, saveUsedKeys, imageKey,
 } from './illustration.js';
 import { createBuiltInPlugins } from './plugin-registry.js';
 import { validateArticleOptions } from './article-pipeline.js';
@@ -59,13 +59,18 @@ test('检索词由大纲生成，单词查询会补足为可区分短语', async
   assert.deepEqual(await buildSearchQueries({ title: '标题', outline: [], model }), ['OpenClaw 工具调用 边界', '热搜 歧义句 评测']);
 });
 
-test('英文产品名同时命中时，长中文短语不会削弱高相关判定', () => {
+test('长中文短语不会被英文产品名蒙混过关，必须由模型确认', async () => {
   const query = 'DeepSeek Harness 工具调用 评测 热搜歧义句';
-  const strong = relevanceScore(query, { title: 'DeepSeek Harness 快速上手', page: 'https://cnblogs.com/a', url: 'https://cdn.example.test/deepseek-harness.png' });
   const single = relevanceScore(query, { title: 'DeepSeek 新模型大揭秘', page: 'https://example.com/a', url: 'https://cdn.example.test/deepseek.jpg' });
-  assert.equal(strong.accepted, true);
-  assert.equal(strong.matchedEnglish >= 2, true);
   assert.equal(single.accepted, false);
+  const candidates = [
+    { title: '焊缝检测尺焊接检验尺', page: 'https://b2b.baidu.com/a', url: 'https://images.unsplash.com/weld.jpg', relevance: relevanceScore(query, { title: '焊缝检测尺焊接检验尺', page: 'https://b2b.baidu.com/a', url: 'https://images.unsplash.com/weld.jpg' }) },
+    { title: '家庭群聊机器人汇总采购清单界面示意', page: 'https://unsplash.com/family', url: 'https://images.unsplash.com/family.png', relevance: relevanceScore(query, { title: '家庭群聊机器人汇总采购清单界面示意', page: 'https://unsplash.com/family', url: 'https://images.unsplash.com/family.png' }) },
+  ];
+  const model = { articleJson: async () => ({ selected: [1], reasons: { '1': '与家庭群聊采购主题直接相关' } }) };
+  const rank = await rankCandidatesWithModel({ candidates, context: { title: '家庭采购群助手' }, query, model });
+  assert.deepEqual(rank.selected, [1]);
+  assert.match(rank.reasons['1'], /相关/);
 });
 
 test('检索词优先取文章里的两个英文产品/工具名', async () => {
@@ -76,17 +81,24 @@ test('检索词优先取文章里的两个英文产品/工具名', async () => {
 test('联网搜图用紧凑短语检索、用完整短语判定相关性', () => withTempData(async () => {
   process.env.ILLUSTRATION_SEARCH_URL = 'https://search.example.test/images';
   delete process.env.ILLUSTRATION_SEARCH_DISABLED;
-  const page = '<a m="{&quot;murl&quot;:&quot;https://cdn.example.test/deepseek-harness.png&quot;,&quot;purl&quot;:&quot;https://cnblogs.com/a&quot;,&quot;t&quot;:&quot;DeepSeek Harness 快速上手&quot;}"></a>';
+  const page = '<a m="{&quot;murl&quot;:&quot;https://images.unsplash.com/deepseek-harness.png&quot;,&quot;purl&quot;:&quot;https://unsplash.com/a&quot;,&quot;t&quot;:&quot;DeepSeek Harness 快速上手&quot;}"></a>';
   let seen = null;
+  const traces = [];
   const item = await findOnlineImage('DeepSeek Harness', {
     relevanceQuery: 'DeepSeek Harness 工具调用 评测 热搜歧义句',
     fetchImpl: async url => { seen = String(url); return { ok: true, text: async () => page }; },
     importImpl: async () => ({ id: 'online-tech', url: '/api/media/online-tech/file' }),
+    model: { articleJson: async () => ({ selected: [0], reasons: { '0': '与文章主题一致' } }) },
+    onTrace: entry => traces.push(entry),
   });
   assert.match(seen, /q=DeepSeek\+Harness/);
   assert.equal(item.id, 'online-tech');
   assert.match(item.illustrationRelevanceQuery, /热搜歧义句/);
-  assert.equal(item.illustrationRelevance, 0.75);
+  assert.equal(item.illustrationPageHost, 'unsplash.com');
+  assert.match(item.illustrationModelReason, /一致/);
+  assert.ok(traces.some(entry => entry.type === 'search' && /search\.example\.test/.test(entry.searchUrl)), '需记录搜索页');
+  assert.ok(traces.some(entry => entry.type === 'candidate' && entry.pageHost === 'unsplash.com'), '需记录候选网页');
+  assert.ok(traces.some(entry => entry.type === 'selected'), '需记录采用的网页');
 }));
 
 test('在线素材可用时直接入库并标注来源，不再调用图片服务', () => withTempData(async () => {
@@ -172,6 +184,31 @@ test('本地绘制 4 种版式互不相同', () => {
   const buffers = [0, 1, 2, 3].map(variant => drawConceptPng({ seed: '同一篇文章', color: '#a27624', variant }));
   assert.equal(new Set(buffers.map(buffer => buffer.toString('base64'))).size, 4);
   assert.ok(buffers.every(buffer => buffer.subarray(0, 8).toString('hex') === '89504e470d0a1a0a'));
+});
+
+test('本地绘制把文章里的英文工具名写进图片，并记录检索网页', () => withTempData(async () => {
+  process.env.ILLUSTRATION_SEARCH_DISABLED = '1';
+  delete process.env.IMAGE_BASE_URL; delete process.env.IMAGE_API_KEY; delete process.env.IMAGE_MODEL;
+  const traces = [];
+  const item = await createIllustration({
+    query: 'OpenClaw 群聊机器人', title: '用 OpenClaw 搭家庭采购群助手', color: '#28765e',
+    onTrace: entry => traces.push(entry),
+  });
+  assert.equal(item.illustrationOrigin, 'drawn');
+  assert.match(item.illustrationLabel, /OPENCLAW/);
+  assert.match(item.caption, /OpenClaw 群聊机器人/);
+  assert.ok(traces.some(entry => entry.type === 'drawn' && entry.label.includes('OPENCLAW')));
+  const withLabel = readMedia(item.id).buffer;
+  const withoutLabel = drawConceptPng({ seed: 'same', color: '#28765e', variant: 0 });
+  assert.notEqual(withLabel.toString('base64'), withoutLabel.toString('base64'));
+}));
+
+test('本地结构图按采购/工具主题选择不同语义图形', () => {
+  const shopping = drawConceptPng({ seed: '相同种子', color: '#28765e', variant: 0, topic: 'OpenClaw 家庭采购清单 群聊', label: 'OPENCLAW' });
+  const technical = drawConceptPng({ seed: '相同种子', color: '#28765e', variant: 0, topic: 'DeepSeek API 工具调用', label: 'DEEPSEEK' });
+  assert.notEqual(shopping.toString('base64'), technical.toString('base64'));
+  assert.equal(shopping.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  assert.equal(technical.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
 });
 
 test('智能配图为同一篇文章插入多张互不重复的图片', () => withTempData(async () => {

@@ -502,7 +502,13 @@ try {
     assert.ok(generated.illustrationReport?.length >= 2, '需记录每个检索词与图片来源');
     const step = workflow.steps.find(item => item.name === '配图检查');
     assert.ok(step && step.output.imageCount >= 2, '配图检查应统计到多张图片');
-    assert.ok(workflow.steps.some(item => item.name === '检索高相关配图'), '需留下配图检索步骤');
+    const searchStep = workflow.steps.find(item => item.name === '检索高相关配图');
+    assert.ok(searchStep, '需留下配图检索步骤');
+    assert.ok(Array.isArray(searchStep.output?.illustrationReport), '检索步骤需保留配图报告');
+    assert.ok(Array.isArray(searchStep.output?.webPages), '检索步骤需保留候选网页');
+    assert.ok(Array.isArray(searchStep.output?.searchPages), '检索步骤需保留搜索页');
+    assert.match(searchStep.detail, /检索 \d+ 组关键词/);
+    assert.ok(Array.isArray(generated.webPages) && Array.isArray(generated.searchPages), '文章需携带候选网页与搜索页');
   });
 
   // ── 9. 审批非法状态 → 400/409 ────────────────────────────────────────────
