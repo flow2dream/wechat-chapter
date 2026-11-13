@@ -2,7 +2,7 @@ import {getArticleStyle} from '../article-styles.js';
 import {createIllustration,loadUsedKeys,saveUsedKeys,planImageSlots,ensureSpecificQuery} from '../illustration.js';
 import {findSourcePageImage,discoverWebPages} from '../illustration-pages.js';
 import {getMedia,mediaMarkdown,saveMedia} from '../article-media.js';
-const manifest=(id,name,type,description,order=0)=>({id,name,type,description,version:'1.0.0',apiVersion:'1',actions:[type==='article-generator'?'generate':'transform'],permissions:type==='article-generator'?['model.generate']:['article.read','article.transform'],events:['article.generated'],configSchema:{},order});
+const manifest=(id,name,type,description,order=0)=>({id,name,type,description,version:'1.0.0',apiVersion:'1',actions:[type==='article-generator'?'generate':'transform'],permissions:type==='article-generator'?['model.generate']:['article.read','article.transform','model.generate'],events:['article.generated'],configSchema:{},order});
 
 const imageMaxBytes=8*1024*1024;
 const imageDownloadTimeoutMs=60_000;

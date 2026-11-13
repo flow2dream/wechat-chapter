@@ -1,7 +1,7 @@
 # 插件能力化与 Agent 槽位发现设计（0.3.0）
 
 日期：2026-11-13
-状态：待用户审阅（方向、调度方式与实施范围已确认：插件作为 Agent 工具；能力槽位发现；统一 context 契约 + 工作流阶段化一次完成）
+状态：已批准并实施（0.3.0）
 
 ## 背景与问题
 
@@ -56,7 +56,7 @@
 
 - 展开 base，保留 `workflowId`、`now`、`idempotencyKey`、`idempotent`、`readSnapshots`、`setEvidence`、`generateTopics` 等既有宿主字段。
 - 始终提供 `step(name, fn)`：优先使用 `base.step`，没有时直接执行 `fn()`；`log(message)`：优先使用 `base.log`，否则写入 `logger.info('plugin', ...)`。两者都不记录正文或密钥。
-- 注入 `model` 的条件：插件 capabilities 含 `model.use` 且 base.model 存在。注入对象是受限 facade，仅包含 `generateArticle(topic, profile, options)`、`planArticle(topic, profile, options)`、`refineArticle(article, mode)`；其余场景不暴露 `model`，内置文章/选题插件通过类型推断得到 `model.use`，行为保持兼容。
+- 注入 `model` 的条件：插件 capabilities 含 `model.use` 且 base.model 存在。注入对象是受限 facade，包含 `generateArticle(topic, profile, options)`、`planArticle(topic, profile, options)`、`refineArticle(article, mode)`，以及内置配图链需要的 `articleJson(...)`；不暴露 `generateTopics` 等更宽能力。其余场景不暴露 `model`，内置文章/选题/配图插件通过类型推断得到 `model.use`，行为保持兼容。
 - action × permission 默认表：
   - `generate → model.generate`
   - `transform → article.transform`
@@ -119,11 +119,10 @@
 
 更新：plugin-sources.test.js、e2e-api.mjs、check-plugin-ui.cjs、README、docs/plugin-center.md。GUI 检查覆盖两标签、无共享模块按钮、能力勾选、validate 试运行结果、390px 布局。
 
-验收（全绿后发布 0.3.0）：
+验收结果（0.3.0 全绿）：
 
-- `npm test`（预计 375+）
-- `node scripts/e2e-api.mjs`（预计 36+）
-- `npm run test:ui`、`npm run test:ui:article`、`npm run test:ui:plugins`
+- `npm run build`：通过；`npm test`：378 / 378；`node scripts/e2e-api.mjs`：34 / 34
+- `npm run test:ui`、`npm run test:ui:article`、`npm run test:ui:plugins`：全部通过
 - 打包 asar 校验 `plugin-context.js` 与新 UI 字符串；解包服务 `/api/health` 返回 `0.3.0`；能力槽位接口冒烟
 - `codesign --verify --deep --strict`；ZIP；提交
 

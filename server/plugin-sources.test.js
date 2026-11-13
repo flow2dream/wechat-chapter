@@ -33,11 +33,11 @@ test('同一工厂中的文章插件返回不同专属实现片段与真实行�
   assert.match(structured.snippetCode, /article-structured/);
   assert.match(humanize.snippetCode, /article-humanize/);
   assert.notEqual(structured.snippetCode, humanize.snippetCode);
-  assert.equal(structured.fileCode, humanize.fileCode, '共享模块仍可供对照');
-  assert.equal(structured.sharedModule, true);
+  assert.equal(structured.sharedModule, undefined);
+  assert.equal(structured.fileCode, undefined);
+  assert.equal(structured.relatedFiles, undefined);
   assertExactSourceLines(structured, 'article-plugins/index.js');
   assertExactSourceLines(humanize, 'article-plugins/index.js');
-  assert.ok(structured.relatedFiles.length > 0, '应列出源码依赖模块');
 });
 
 test('大型插件的专属片段持续到 execute 结束，不受内部数组或正则干扰', () => {
@@ -69,11 +69,11 @@ test('注册表中的源插件和内容分析插件返回各自的 registry.regi
   assertExactSourceLines(quality, 'plugin-registry.js');
 });
 
-test('发布器插件的专属定义与实现模块分开返回', () => {
+test('发布器插件只返回注册定义片段，不再暴露共享实现模块', () => {
   const publisher = sourceFor('wechat-publisher');
   assert.match(publisher.sourceFile, /plugin-registry\.js/);
-  assert.match(publisher.moduleFile, /wechat-publisher\.js/);
+  assert.equal(publisher.moduleFile, undefined);
+  assert.equal(publisher.fileCode, undefined);
   assert.match(publisher.snippetCode, /wechat-publisher/);
-  assert.match(publisher.fileCode, /class WechatPublisher/);
   assertExactSourceLines(publisher, 'plugin-registry.js');
 });

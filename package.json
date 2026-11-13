@@ -1,6 +1,6 @@
 {
   "name": "wechat-agent-publisher",
-  "version": "0.2.47",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -69,7 +69,7 @@
       ]
     },
     "directories": {
-      "output": "release/v0.2.47"
+      "output": "release/v0.3.0"
     }
   },
   "allowScripts": {

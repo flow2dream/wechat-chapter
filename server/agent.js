@@ -1,4 +1,5 @@
 import {validateArticleOptions,generateWithPlugins} from './article-pipeline.js';
+import { normalizeCapabilities } from './plugin-context.js';
 import { randomUUID } from 'node:crypto';
 
 const visibleReason = topic => `依据「${topic.title}」的选题摘要和账号定位，采用「${topic.angle}」作为文章切入点，并围绕背景、实践和边界组织正文。`;
@@ -65,14 +66,76 @@ export function createAgentService({ registry, store, modelGateway }) {
     store.addAudit({ id: randomUUID(), action: 'workflow.failed', actor: 'agent', targetId: id, detail: workflow.steps.at(-1).detail, createdAt: new Date().toISOString() });
   }
 
+  function capabilityPlugins(capability) {
+    let plugins = [];
+    if (typeof registry?.findByCapability === 'function') {
+      plugins = registry.findByCapability(capability) || [];
+    } else if (typeof registry?.list === 'function') {
+      plugins = (registry.list() || []).filter(item => {
+        const caps = normalizeCapabilities(item?.manifest?.capabilities, item?.manifest?.type);
+        return item?.enabled !== false && caps.includes(capability);
+      });
+    } else {
+      plugins = [{ manifest: { id: `capability:${capability}`, name: capability, actions: [], capabilities: [capability], order: 0 }, enabled: true }];
+    }
+    return [...plugins]
+      .filter(plugin => plugin?.enabled !== false)
+      .sort((a, b) => (a.manifest?.order || 0) - (b.manifest?.order || 0));
+  }
+
+  function sanitizeChecks(value) {
+    const list = Array.isArray(value?.checks) ? value.checks : Array.isArray(value) ? value : [];
+    const statuses = new Set(['passed', 'warning', 'failed']);
+    return list.slice(0, 20).map(item => {
+      if (!item || typeof item !== 'object' || typeof item.name !== 'string' || !statuses.has(item.status)) return null;
+      return {
+        name: item.name.trim().slice(0, 60) || '自定义检查',
+        status: item.status,
+        detail: String(item.detail ?? '').slice(0, 200),
+      };
+    }).filter(Boolean);
+  }
+
+  function publisherPlugin(preferredId = null) {
+    if (preferredId) {
+      try {
+        if (typeof registry?.get === 'function') return registry.get(preferredId);
+        if (typeof registry?.peek === 'function') {
+          const plugin = registry.peek(preferredId);
+          if (plugin) return plugin;
+        }
+      } catch {}
+    }
+    const plugins = capabilityPlugins('publish.wechat');
+    return plugins.find(plugin => (plugin.manifest?.actions || []).includes('createDraft')) || plugins[0] || {
+      manifest: { id: 'capability:publish.wechat', name: 'publish.wechat', actions: ['createDraft', 'submitPublish', 'queryPublishStatus'] },
+      enabled: true,
+    };
+  }
+
+  function publisherId(workflow = null) {
+    return workflow?.publication?.pluginId || publisherPlugin().manifest.id;
+  }
+
+
   async function executeTask(id) {
     const workflow = store.getWorkflow(id);
     if (!workflow) return;
     try {
+      const sources = capabilityPlugins('source.discover');
+      const analyzers = capabilityPlugins('content.validate');
+      const publisher = publisherPlugin();
+      const plan = [
+        sources[0] ? `匹配选题（${sources[0].manifest.name}）` : '匹配选题',
+        '生成文章初稿',
+        analyzers.length ? `执行内容质检（${analyzers.map(item => item.manifest.name).join('、')}）` : '执行内容质检',
+        `创建公众号草稿（${publisher.manifest.name}）`,
+        '等待人工审批',
+      ];
       workflow.status = 'planning';
       persistStep(workflow, {
         name: '规划执行步骤', status: 'completed', detail: '本次任务将匹配选题、生成初稿、检查内容并尝试创建公众号草稿。',
-        plan: ['匹配选题', '生成文章初稿', '执行内容质检', '创建公众号草稿', '等待人工审批'],
+        plan,
       });
 
       workflow.status = 'collecting';
@@ -93,7 +156,25 @@ export function createAgentService({ registry, store, modelGateway }) {
       if (!selectedTopic) throw new Error('没有可用选题');
 
       const discoveryStep = beginStep(workflow, '匹配选题', '正在将任务与工作区选题库匹配。', { query: workflow.prompt, requestedTopicId: selectedTopic.id });
-      const sourceResult = await registry.invoke('topic-radar', 'discover', { query: workflow.prompt, topic: selectedTopic }, { now: new Date().toISOString(), workflowId: id, idempotencyKey: randomUUID() });
+      let sourceResult = null;
+      let lastSourceError = null;
+      for (const plugin of sources) {
+        try {
+          const result = await registry.invoke(plugin.manifest.id, 'discover', { query: workflow.prompt, topic: selectedTopic }, { now: new Date().toISOString(), workflowId: id, idempotencyKey: randomUUID(), model: modelGateway });
+          if (Number.isFinite(result?.sourceCount)) { sourceResult = result; break; }
+        } catch (error) {
+          lastSourceError = error;
+        }
+      }
+      if (!sourceResult) {
+        sourceResult = {
+          query: workflow.prompt,
+          topicId: selectedTopic.id,
+          sourceReferences: selectedTopic.sources ?? [],
+          sourceCount: selectedTopic.sources?.length ?? 0,
+          ...(lastSourceError ? { fallbackReason: String(lastSourceError.message || lastSourceError).slice(0, 200) } : {}),
+        };
+      }
       updateStep(workflow, discoveryStep.id, {
         status: 'completed', detail: `选中「${selectedTopic.title}」，匹配度 ${selectedTopic.score ?? '未评分'}。`,
         output: { topic: selectedTopic, sourceResult }, reasoningSummary: `任务意图与「${selectedTopic.category}」方向相符；建议角度是：${selectedTopic.angle}`,
@@ -132,20 +213,41 @@ export function createAgentService({ registry, store, modelGateway }) {
       });
 
       workflow.status = 'validating';
-      const validationStep = beginStep(workflow, '执行内容质检', '正在检查标题、摘要和正文结构。', { articleId: article.id });
-      const quality = await registry.invoke('content-quality', 'validate', article, { now: new Date().toISOString(), workflowId: id, idempotencyKey: randomUUID() });
-      workflow.result.quality = quality;
-      updateStep(workflow, validationStep.id, {
-        status: 'completed', detail: `${quality.checks.filter(check => check.status === 'passed').length} 项通过，${quality.checks.filter(check => check.status === 'warning').length} 项建议。`,
-        output: quality,
-      });
+      const mergedChecks = [];
+      if (!analyzers.length) {
+        const validationStep = beginStep(workflow, '执行内容质检', '正在检查标题、摘要和正文结构。', { articleId: article.id });
+        workflow.result.quality = { checks: [] };
+        updateStep(workflow, validationStep.id, { status: 'completed', detail: '0 项通过，0 项建议。', output: { checks: [] } });
+      } else {
+        for (const [index, plugin] of analyzers.entries()) {
+          const stepName = index === 0 ? '执行内容质检' : `内容质检 · ${plugin.manifest.name}`;
+          const validationStep = beginStep(workflow, stepName, '正在检查标题、摘要和正文结构。', { articleId: article.id, pluginId: plugin.manifest.id });
+          const actions = plugin.manifest.actions || [];
+          let raw;
+          if (actions.includes('validate') || !actions.length) {
+            raw = await registry.invoke(plugin.manifest.id, 'validate', article, { now: new Date().toISOString(), workflowId: id, idempotencyKey: randomUUID(), model: modelGateway });
+          } else if (actions.includes('transform')) {
+            raw = await registry.invoke(plugin.manifest.id, 'transform', { article, options: workflow.inputSnapshot.articleOptions || {}, topic: selectedTopic }, { now: new Date().toISOString(), workflowId: id, idempotencyKey: randomUUID(), model: modelGateway });
+          } else {
+            raw = { checks: [] };
+          }
+          const checks = sanitizeChecks(raw);
+          mergedChecks.push(...checks);
+          updateStep(workflow, validationStep.id, {
+            status: 'completed',
+            detail: `${checks.filter(check => check.status === 'passed').length} 项通过，${checks.filter(check => check.status !== 'passed').length} 项建议。`,
+            output: { checks },
+          });
+        }
+        workflow.result.quality = { checks: mergedChecks };
+      }
 
       const draftKey = randomUUID();
-      const draftStep = beginStep(workflow, '创建公众号草稿', '正在请求微信公众号接口创建草稿。', { articleId: article.id, adapter: 'wechat-publisher' });
+      const draftStep = beginStep(workflow, '创建公众号草稿', '正在请求微信公众号接口创建草稿。', { articleId: article.id, adapter: publisher.manifest.id });
       try {
-        const draft = await registry.invoke('wechat-publisher', 'createDraft', { article }, { now: new Date().toISOString(), workflowId: id, idempotencyKey: draftKey, idempotent: true });
+        const draft = await registry.invoke(publisher.manifest.id, 'createDraft', { article }, { now: new Date().toISOString(), workflowId: id, idempotencyKey: draftKey, idempotent: true, model: modelGateway });
         workflow.status = 'awaiting_approval';
-        workflow.publication = { draftId: draft.draftId, status: 'awaiting_approval', draftIdempotencyKey: draftKey, publishIdempotencyKey: null };
+        workflow.publication = { draftId: draft.draftId, status: 'awaiting_approval', draftIdempotencyKey: draftKey, publishIdempotencyKey: null, pluginId: publisher.manifest.id };
         store.saveArticle({ ...article, status: '待审核' });
         updateStep(workflow, draftStep.id, { status: 'completed', detail: `微信公众号草稿已创建：${draft.draftId}。`, output: draft });
         persistStep(workflow, { name: '等待发布审批', status: 'waiting', detail: '公众号草稿已创建，正式发布前需要人工确认。' });
@@ -204,11 +306,12 @@ export function createAgentService({ registry, store, modelGateway }) {
     const idempotencyKey = workflow.publication.publishIdempotencyKey;
     const publishStep = beginStep(workflow, '提交正式发布', '正在调用微信公众号接口。', { draftId: workflow.publication.draftId, idempotencyKey });
     try {
-      const result = await registry.invoke('wechat-publisher', 'submitPublish', { draftId: workflow.publication.draftId }, { now: at, workflowId: id, idempotencyKey, idempotent: true });
+      const channelId = publisherId(workflow);
+      const result = await registry.invoke(channelId, 'submitPublish', { draftId: workflow.publication.draftId }, { now: at, workflowId: id, idempotencyKey, idempotent: true, model: modelGateway });
       workflow.status = 'reconciling';
-      workflow.publication = { ...workflow.publication, publicationId: result.publicationId, status: result.status };
+      workflow.publication = { ...workflow.publication, publicationId: result.publicationId, status: result.status, pluginId: channelId };
       updateStep(workflow, publishStep.id, { status: 'completed', detail: `微信公众号已受理 ${result.publicationId}。`, output: result });
-      const status = await registry.invoke('wechat-publisher', 'queryPublishStatus', { publicationId: result.publicationId }, { now: new Date().toISOString(), workflowId: id, idempotencyKey: randomUUID() });
+      const status = await registry.invoke(channelId, 'queryPublishStatus', { publicationId: result.publicationId }, { now: new Date().toISOString(), workflowId: id, idempotencyKey: randomUUID(), model: modelGateway });
       workflow.status = status.status === 'succeeded' ? 'succeeded' : 'unknown';
       workflow.publication.status = status.status;
       if (workflow.status === 'succeeded' && workflow.result?.articleId) {
@@ -280,7 +383,7 @@ export function createAgentService({ registry, store, modelGateway }) {
     const at = new Date().toISOString();
     let status;
     try {
-      status = await registry.invoke('wechat-publisher', 'queryPublishStatus', { publicationId: publication.publicationId }, { now: at, workflowId: id, idempotencyKey: randomUUID() });
+      status = await registry.invoke(publisherId(workflow), 'queryPublishStatus', { publicationId: publication.publicationId }, { now: at, workflowId: id, idempotencyKey: randomUUID(), model: modelGateway });
     } catch (error) {
       workflow.status = 'unknown';
       workflow.publication = { ...publication, status: 'unknown', checkedAt: at };

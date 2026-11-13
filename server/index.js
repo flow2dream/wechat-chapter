@@ -512,10 +512,9 @@ app.get('/api/plugins/:id/source', (request, response) => {
     const lines = String(record.code || '').split('\n');
     return response.json({
       id: record.id, name: record.name, version: record.version || '1.0.0',
-      sourceFile: '本机自定义插件 · SQLite settings', snippetFile: '本机自定义插件 · SQLite settings', moduleFile: '本机自定义插件 · SQLite settings',
+      sourceFile: '本机自定义插件 · SQLite settings', snippetFile: '本机自定义插件 · SQLite settings',
       snippetCode: record.code, snippetStartLine: 1, snippetEndLine: lines.length,
-      entryCode: record.code, fileCode: record.code, relatedFiles: [], sharedModule: false,
-      language: 'javascript', readOnly: false,
+      entryCode: record.code, language: 'javascript', readOnly: false,
       manifest: customPluginManifest(record),
     });
   }
@@ -526,15 +525,15 @@ app.get('/api/plugins/:id/source', (request, response) => {
 app.post('/api/plugins/custom/validate', async (request, response) => {
   try {
     const candidate = normalizeCustomPlugin({ name: '试运行', ...request.body, code: request.body?.code });
-    const result = await testCustomPlugin(candidate.code);
-    return response.json({ ok: true, article: result.article, sample: result.sample, logs: result.logs });
+    const result = await testCustomPlugin(candidate.code, candidate.capabilities);
+    return response.json({ ok: true, ...result });
   } catch (error) { return response.status(400).json({ error: error.message }); }
 });
 app.post('/api/plugins/custom', async (request, response) => {
   try {
     const record = normalizeCustomPlugin(request.body);
     if (plugins.has(record.id)) return response.status(409).json({ error: `插件已存在：${record.id}` });
-    await testCustomPlugin(record.code);
+    await testCustomPlugin(record.code, record.capabilities);
     saveCustomPlugins(store, [...listCustomPlugins(store), record]);
     plugins.register(createCustomPlugin(record, { logger }));
     store.saveSetting(`plugin:${record.id}`, true);
@@ -553,7 +552,7 @@ app.put('/api/plugins/custom/:id', async (request, response) => {
     const previous = records[index];
     const wasEnabled = plugins.peek(id)?.enabled ?? Boolean(store.getSetting(`plugin:${id}`, true));
     const record = normalizeCustomPlugin({ ...previous, ...request.body, id }, { existingId: id });
-    await testCustomPlugin(record.code);
+    await testCustomPlugin(record.code, record.capabilities);
     const next = records.slice(); next[index] = record; saveCustomPlugins(store, next);
     plugins.unregister(id);
     const plugin = createCustomPlugin(record, { logger });

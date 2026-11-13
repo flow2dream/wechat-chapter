@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join, posix } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const serverDir = dirname(fileURLToPath(import.meta.url));
@@ -19,25 +19,8 @@ const definitionById = {
   'wechat-publisher': 'plugin-registry.js',
 };
 
-// 共享实现模块：发布器的具体类在 wechat-publisher.js，其余插件默认与定义同文件。
-const moduleByType = {
-  'article-generator': 'article-plugins/index.js',
-  'article-enhancer': 'article-plugins/index.js',
-  'topic-generator': 'topic-plugins/index.js',
-  source: 'plugin-registry.js',
-  publisher: 'wechat-publisher.js',
-  analyzer: 'plugin-registry.js',
-};
-const moduleById = {
-  'wechat-publisher': 'wechat-publisher.js',
-};
-
 function definitionFileFor(plugin) {
   return definitionById[plugin?.manifest?.id] || definitionByType[plugin?.manifest?.type] || 'plugin-registry.js';
-}
-
-function moduleFileFor(plugin) {
-  return moduleById[plugin?.manifest?.id] || moduleByType[plugin?.manifest?.type] || definitionFileFor(plugin);
 }
 
 function readSource(relative) {
@@ -102,17 +85,14 @@ function snippetRange(lines, id, relative) {
     return { start, end: end < 0 ? Math.min(lines.length - 1, start + 20) : end };
   }
 
-  return {
-    start: Math.max(0, anchor - 4),
-    end: Math.min(lines.length - 1, anchor + 40),
-  };
+  return { start: Math.max(0, anchor - 4), end: Math.min(lines.length - 1, anchor + 40) };
 }
 
 function pluginSnippet(fileCode, id, relative) {
   const lines = fileCode.replace(/\r\n/g, '\n').split('\n');
   const range = snippetRange(lines, id, relative);
   if (!range) {
-    return { snippetCode: `// 未在共享模块中定位到插件 ${id} 的定义`, snippetStartLine: 1, snippetEndLine: 1 };
+    return { snippetCode: `// 未在定义文件中定位到插件 ${id} 的实现`, snippetStartLine: 1, snippetEndLine: 1 };
   }
   const start = Math.max(0, range.start);
   const end = Math.max(start, range.end);
@@ -123,25 +103,10 @@ function pluginSnippet(fileCode, id, relative) {
   };
 }
 
-function relatedSourceFiles(definitionRelative, moduleRelative, definitionCode) {
-  const base = posix.dirname(definitionRelative);
-  const found = new Set([moduleRelative]);
-  for (const match of definitionCode.matchAll(/from\s+['"](\.[^'"]+)['"]/g)) {
-    const candidate = posix.normalize(posix.join(base, match[1])).replace(/^\.\//, '');
-    if (candidate && existsSync(join(serverDir, candidate))) found.add(candidate);
-  }
-  return [...found].slice(0, 12).map(file => `server/${file}`);
-}
-
-/**
- * 内置插件默认展示按 ID 截取的专属实现片段，并保留运行时入口与共享模块供对照。
- * 自定义插件由 API 路由直接返回用户保存的完整代码。
- */
+/** 内置插件只返回插件自身代码与运行时入口；共享实现文件不再暴露给界面。 */
 export function builtInPluginSource(plugin) {
   const definitionRelative = definitionFileFor(plugin);
-  const moduleRelative = moduleFileFor(plugin);
   const definitionCode = readSource(definitionRelative);
-  const moduleCode = moduleRelative === definitionRelative ? definitionCode : readSource(moduleRelative);
   const snippet = pluginSnippet(definitionCode, plugin.manifest.id, definitionRelative);
   return {
     id: plugin.manifest.id,
@@ -149,12 +114,8 @@ export function builtInPluginSource(plugin) {
     version: plugin.manifest.version,
     sourceFile: `server/${definitionRelative}`,
     snippetFile: `server/${definitionRelative}`,
-    moduleFile: `server/${moduleRelative}`,
     ...snippet,
     entryCode: typeof plugin.execute === 'function' ? plugin.execute.toString() : '',
-    fileCode: moduleCode,
-    relatedFiles: relatedSourceFiles(definitionRelative, moduleRelative, definitionCode),
-    sharedModule: true,
     language: 'javascript',
     readOnly: true,
   };
