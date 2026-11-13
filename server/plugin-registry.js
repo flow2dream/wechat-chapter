@@ -1,6 +1,7 @@
 import { createArticlePlugins } from './article-plugins/index.js';
 import { createTopicPlugins } from './topic-plugins/index.js';
 import { WechatPublisher } from './wechat-publisher.js';
+import { registerCustomPlugins } from './custom-plugins.js';
 
 // Only externally visible side effects are deduplicated: repeated approvals must not
 // create a second draft or submit the same article twice.
@@ -29,6 +30,18 @@ export class PluginRegistry {
 
   list() {
     return [...this.#plugins.values()].map(({ manifest, enabled }) => ({ manifest, enabled }));
+  }
+
+  has(id) {
+    return this.#plugins.has(id);
+  }
+
+  peek(id) {
+    return this.#plugins.get(id) ?? null;
+  }
+
+  unregister(id) {
+    return this.#plugins.delete(id);
   }
 
   get(id) {
@@ -101,5 +114,6 @@ export function createBuiltInPlugins({ publisher = new WechatPublisher(), hotSou
   });
   for (const plugin of createTopicPlugins({hotSource, store})) registry.register(plugin);
   for (const plugin of createArticlePlugins({ store, logger, fetchImpl })) registry.register(plugin);
+  registerCustomPlugins(registry, { store, logger });
   return registry;
 }

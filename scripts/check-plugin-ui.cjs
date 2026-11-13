@@ -1,0 +1,114 @@
+// 环境适配放在最前面：受限环境下 Chromium 会直接 FATAL 退出，本脚本随后
+// 以 skip 语义退出 0（见 electron-check-runner.cjs）。父进程会在这里终止。
+require('./electron-check-runner.cjs')(__filename);
+
+const { app, BrowserWindow } = require('electron');
+const { spawn } = require('node:child_process');
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const root = path.resolve(__dirname, '..');
+const temporary = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'gaoxu-plugin-ui-'));
+const out = process.env.UI_SCREENSHOT_DIR || temporary;
+fs.mkdirSync(out, { recursive: true });
+app.setPath('userData', path.join(temporary, 'profile'));
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+(async () => {
+  await app.whenReady();
+  const socket = http.createServer();
+  await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve));
+  const port = socket.address().port;
+  await new Promise(resolve => socket.close(resolve));
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(path.join(root, 'server/index.js'))});`], {
+    env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: '1',
+      DATA_DIR: path.join(temporary, 'data'),
+      PORT: String(port), HOST: '127.0.0.1',
+      MODEL_BASE_URL: '', MODEL_API_KEY: '', MODEL_NAME: '',
+      WECHAT_APP_ID: '', WECHAT_APP_SECRET: '', WECHAT_THUMB_MEDIA_ID: '',
+      SCHEDULER_DISABLED: '1',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  child.stderr.on('data', chunk => { output += chunk; });
+  const win = new BrowserWindow({ width: 1440, height: 1100, show: false, webPreferences: { contextIsolation: true, nodeIntegration: false } });
+  const errors = [];
+  win.webContents.on('console-message', event => { if (event.level === 'error') errors.push(event.message); });
+  const run = script => win.webContents.executeJavaScript(script, true);
+  const click = async (text, selector = 'button') => {
+    console.log('Click:', text);
+    await run(`(()=>{const button=[...document.querySelectorAll(${JSON.stringify(selector)})].find(item=>item.textContent.includes(${JSON.stringify(text)}));if(!button)throw new Error('Missing button '+${JSON.stringify(text)});button.click();})()`);
+    await pause(250);
+  };
+  const setValue = async (selector, value) => run(`(()=>{const el=document.querySelector(${JSON.stringify(selector)});if(!el)throw new Error('Missing field '+${JSON.stringify(selector)});const setter=Object.getOwnPropertyDescriptor(el.constructor.prototype,'value').set;setter.call(el,${JSON.stringify(value)});el.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  const shot = async name => { await pause(180); fs.writeFileSync(path.join(out, name), (await win.webContents.capturePage()).toPNG()); };
+  try {
+    let ready = false;
+    for (let index = 0; index < 100; index += 1) {
+      try { if ((await fetch(`http://127.0.0.1:${port}/api/health`)).ok) { ready = true; break; } } catch { /* 服务仍在启动 */ }
+      await pause(100);
+    }
+    assert.equal(ready, true, `插件中心服务未启动：${output}`);
+    await win.loadURL(`http://127.0.0.1:${port}/#plugins`);
+    await pause(700);
+    assert.ok(await run("document.body.innerText.includes('插件中心')"), '插件中心页面应加载');
+    assert.equal(await run("Boolean(document.querySelector('.plugin-toolbar button'))"), true, '需提供新建自定义插件入口');
+    assert.ok(await run("document.querySelectorAll('[aria-label$=\"代码\"]').length >= 2"), '内置插件需可查看代码');
+    await shot('plugins-center-desktop.png');
+
+    await click('新建自定义插件', '.plugin-toolbar button');
+    assert.equal(await run("Boolean(document.querySelector('.plugin-editor-modal'))"), true, '自定义插件编辑器应打开');
+    const code = `async function transform(input, context) {\n  context.log('UI 自定义插件已执行');\n  return { ...input.article, content: input.article.content + '\\n\\n> UI 自定义段落' };\n}`;
+    await setValue('[aria-label="插件代码"]', code);
+    await click('试运行');
+    await pause(600);
+    assert.equal(await run("Boolean(document.querySelector('.plugin-test-result'))"), true, '试运行通过需显示结果');
+    assert.ok(await run("document.querySelector('.plugin-test-result').textContent.includes('UI 自定义段落')"), '试运行结果需显示正文变化');
+    assert.equal(await run("(()=>{const rect=document.querySelector('.plugin-test-result').getBoundingClientRect();return rect.top>=0&&rect.bottom<=innerHeight;})()"), true, '试运行结果需在可见区域');
+    await shot('plugins-editor-test-run.png');
+    await click('保存插件');
+    await pause(700);
+    assert.equal(await run("Boolean(document.querySelector('.plugin-editor-modal'))"), false, '保存后编辑器应关闭');
+    assert.equal(await run("document.querySelectorAll('.custom-plugin-mark').length >= 1"), true, '插件列表需出现自定义插件');
+
+    await click('查看代码', '[aria-label^="查看"]');
+    await pause(600);
+    assert.equal(await run("Boolean(document.querySelector('.plugin-code-modal'))"), true, '代码查看窗口应打开');
+    assert.ok(await run("document.querySelector('.plugin-code-meta').textContent.includes('server/')"), '需显示内置源码路径');
+    assert.ok(await run("document.querySelectorAll('.plugin-code-line').length > 1"), '需显示带行号的具体代码');
+    await shot('plugins-built-in-source.png');
+    await run("document.querySelector('[aria-label=\"关闭代码查看\"]').click()");
+    await pause(250);
+
+    await click('编辑代码', '[aria-label^="编辑"]');
+    await pause(600);
+    assert.equal(await run("Boolean(document.querySelector('.plugin-editor-modal'))"), true, '自定义插件应可重新编辑');
+    assert.ok(await run("document.querySelector('[aria-label=\"插件代码\"]').value.includes('transform')"), '编辑器需加载已保存代码');
+    await click('删除插件', '.plugin-editor-actions button');
+    assert.equal(await run("Boolean(document.querySelector('.confirm-dialog'))"), true, '删除插件需二次确认');
+    await run("document.querySelector('.confirm-actions button[aria-label=\"删除插件\"]').click()");
+    await pause(700);
+    assert.equal(await run("document.querySelectorAll('.custom-plugin-mark').length"), 0, '确认删除后列表应移除自定义插件');
+    await win.setContentSize(390, 844);
+    await pause(300);
+    assert.equal(await run('document.documentElement.scrollWidth<=innerWidth'), true, '插件中心在 390 宽度下不应横向溢出');
+    await shot('plugins-center-mobile.png');
+    assert.deepEqual(errors, []);
+    console.log('PLUGIN UI PASS: built-in source viewer, custom editor, sandbox test run, persistence, deletion, 390px layout. Screenshots: ' + out);
+  } catch (error) {
+    console.error(error);
+    console.error(errors);
+    console.error(await run('document.body.innerText'));
+    console.error(output);
+    process.exitCode = 1;
+  } finally {
+    win.destroy();
+    child.kill();
+    app.exit(process.exitCode || 0);
+  }
+})();

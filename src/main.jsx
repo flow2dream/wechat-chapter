@@ -8,7 +8,7 @@ import DOMPurify from 'dompurify';
 import {
   Activity, ArrowDownRight, ArrowUpRight, ArrowUpRightFromSquare, Bell, BookOpenText, Bot,
   Check, CheckCheck, ChevronDown, ChevronRight, CircleHelp, Clock3, Command, FileCheck2,
-  CalendarClock, DatabaseBackup, Download, FileText, Filter, Gauge, Globe2, Headphones, Images, Layers3,
+  CalendarClock, Code2, DatabaseBackup, Download, FileText, Filter, Gauge, Globe2, Headphones, Images, Layers3, Play, Save,
   LoaderCircle, LogOut, Menu, MoreHorizontal, PanelLeftClose, PauseCircle, Plus, Puzzle, RefreshCw, Rss, Search,
   ScrollText, Send, Settings2, ShieldCheck, Sparkles, Tags,
   ThumbsDown, ThumbsUp, Trash2, TrendingUp, Upload, WandSparkles, X,
@@ -479,7 +479,7 @@ function App() {
           onOpen={openWechatLogin} onClose={() => window.wechatDesktop?.close().then(refreshWechatStatus)} onSignOut={signOutWechat}
         />}
         {page === 'logs' && <LogsPage />}
-        {page === 'plugins' && <PluginsPage plugins={plugins} onChange={async (id, enabled) => { try { await api(`/plugins/${id}`, { method: 'PATCH', body: { enabled } }); await refresh(); setToast(enabled ? '插件已启用' : '插件已停用'); } catch (error) { setToast(error.message, 'error'); } }} />}
+        {page === 'plugins' && <PluginsPage plugins={plugins} onChange={async (id, enabled) => { try { await api(`/plugins/${id}`, { method: 'PATCH', body: { enabled } }); await refresh(); setToast(enabled ? '插件已启用' : '插件已停用'); } catch (error) { setToast(error.message, 'error'); } }} onRefresh={refresh} notify={setToast} />}
         {page === 'settings' && <SettingsPage account={account} onSave={async values => { try { const saved = await api('/settings/account', { method: 'PUT', body: values }); await refresh(); setToast('账号设置已保存'); return saved; } catch (error) { setToast(error.message, 'error'); throw error; } }} desktopSupported={Boolean(window.wechatDesktop)} desktopConfig={desktopConfig} onSaveDesktopConfig={saveDesktopConfig} onImportDesktopConfig={importDesktopConfig} desktopConfigBusy={desktopConfigBusy} notify={setToast} />}
       </div>
     </main>
@@ -985,16 +985,84 @@ function WorkflowDetail({ workflow, onDecide, onReplay, onOpenArticle, busy, onR
   </div>;
 }
 
-function PluginsPage({ plugins, onChange }) {
-  const types = { 'article-generator':['文章生成','article-generators'], 'article-enhancer':['文章增强','article-enhancers'], 'topic-generator': ['选题生成', 'topic-generators'], source: ['选题来源', 'source'], publisher: ['发布渠道', 'channels'], analyzer: ['内容分析', 'analyzers'] };
-  return <><SectionTitle eyebrow="扩展能力 / EXTENSIONS" title="插件中心" subtitle="通过稳定接口扩展选题、分析、内容转换和发布能力。"  /><div className="plugin-notice"><div className="notice-icon"><ShieldCheck size={17} /></div><div><strong>管理内置能力</strong><span>按需启用选题、内容分析与发布插件。以下权限为插件声明，当前仅支持内置插件。</span></div></div>{Object.entries(types).map(([type, [title, anchor]]) => <section className="plugin-section" id={anchor} key={type}><div className="section-heading"><div><div className="eyebrow">{type.toUpperCase()} PLUGINS</div><h2>{title}</h2></div><span className="count-label">{plugins.filter(plugin => plugin.manifest.type === type).length} 个插件</span></div><div className="plugin-list">{plugins.filter(plugin => plugin.manifest.type === type).map(plugin => <PluginRow key={plugin.manifest.id} plugin={plugin} onChange={onChange} />)}</div></section>)}</>;
+const defaultPluginCode = String.raw`async function transform(input, context) {
+  const { article, options } = input;
+  context.log('样式：' + (options.styleId || 'clean'));
+  return {
+    ...article,
+    content: article.content + '\n\n> 这段内容由自定义插件添加。'
+  };
+}`;
+
+function CodeLines({ code }) {
+  const lines = String(code || '').split('\n').slice(0, 1600);
+  return <div className="plugin-code-lines">{lines.map((line, index) => <div className="plugin-code-line" key={`line-${index}`}><span>{index + 1}</span><code>{line || ' '}</code></div>)}</div>;
 }
 
-function PluginRow({ plugin, onChange }) {
+function PluginCodeDialog({ plugin, onClose }) {
+  const [source, setSource] = useState(null), [mode, setMode] = useState('entry'), [error, setError] = useState(''), [copied, setCopied] = useState(false);
+  useEffect(() => {
+    let active = true;
+    api(`/plugins/${encodeURIComponent(plugin.manifest.id)}/source`).then(result => { if (active) setSource(result); }).catch(value => { if (active) setError(value.message); });
+    return () => { active = false; };
+  }, [plugin.manifest.id]);
+  const code = mode === 'entry' ? source?.entryCode : source?.fileCode;
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(String(code || '')); setCopied(true); setTimeout(() => setCopied(false), 1400); }
+    catch (value) { setError(value.message); }
+  };
+  return <div className="modal-scrim"><section className="studio-modal plugin-code-modal" role="dialog" aria-modal="true" aria-label={`${plugin.manifest.name} 代码实现`}><header className="editor-top"><div><span className="eyebrow">PLUGIN SOURCE</span><strong>{plugin.manifest.name} · 代码实现</strong></div><button className="icon-button" aria-label="关闭代码查看" onClick={onClose}><X size={17} /></button></header><div className="plugin-code-body"><div className="plugin-code-meta"><div><strong>{source?.sourceFile || '正在加载源码…'}</strong><span>{source?.readOnly ? '内置实现 · 只读' : '本机自定义插件'}</span></div><div className="plugin-code-tabs"><button className={mode === 'entry' ? 'on' : ''} onClick={() => setMode('entry')}>入口函数</button><button className={mode === 'file' ? 'on' : ''} onClick={() => setMode('file')}>完整实现文件</button><button type="button" onClick={copy} disabled={!source}>{copied ? <Check size={14} /> : <Code2 size={14} />}{copied ? '已复制' : '复制代码'}</button></div></div>{error && <p className="inline-error" role="alert">{error}</p>}{source ? <CodeLines code={code} /> : <p>正在读取插件代码…</p>}</div><footer className="editor-footer"><span>入口函数显示 execute / transform 的实际实现；完整文件包含依赖和辅助函数。</span><button className="button secondary-button" onClick={onClose}>关闭</button></footer></section></div>;
+}
+
+function PluginEditorDialog({ plugin, onClose, onSaved, notify }) {
+  const resultRef = useRef(null);
+  const editing = Boolean(plugin?.manifest?.custom);
+  const [name, setName] = useState(plugin?.manifest?.name || '我的文章增强插件'), [description, setDescription] = useState(plugin?.manifest?.description || '在正文中加入自定义内容'), [code, setCode] = useState(defaultPluginCode);
+  const [busy, setBusy] = useState(false), [error, setError] = useState(''), [result, setResult] = useState(null), [confirmDelete, setConfirmDelete] = useState(false);
+  useEffect(() => {
+    if (!editing) return;
+    let active = true;
+    api(`/plugins/${encodeURIComponent(plugin.manifest.id)}/source`).then(source => {
+      if (!active) return;
+      setName(plugin.manifest.name); setDescription(plugin.manifest.description || ''); setCode(source.entryCode || source.fileCode || defaultPluginCode);
+    }).catch(value => active && setError(value.message));
+    return () => { active = false; };
+  }, [editing, plugin?.manifest?.id]);
+  useEffect(() => { if (result) resultRef.current?.scrollIntoView({ block: 'nearest' }); }, [result]);
+  const validate = async () => {
+    setBusy(true); setError(''); setResult(null);
+    try { setResult(await api('/plugins/custom/validate', { method: 'POST', body: { code } })); }
+    catch (value) { setError(value.message); }
+    finally { setBusy(false); }
+  };
+  const save = async () => {
+    setBusy(true); setError('');
+    try {
+      const body = { name, description, code };
+      await api(editing ? `/plugins/custom/${encodeURIComponent(plugin.manifest.id)}` : '/plugins/custom', { method: editing ? 'PUT' : 'POST', body });
+      await onSaved?.(); notify?.(editing ? '自定义插件已更新' : '自定义插件已保存'); onClose();
+    } catch (value) { setError(value.message); }
+    finally { setBusy(false); }
+  };
+  const remove = async () => {
+    setBusy(true); setError('');
+    try { await api(`/plugins/custom/${encodeURIComponent(plugin.manifest.id)}`, { method: 'DELETE' }); await onSaved?.(); notify?.('自定义插件已删除'); onClose(); }
+    catch (value) { setError(value.message); setBusy(false); }
+  };
+  return <div className="modal-scrim"><section className="studio-modal plugin-editor-modal" role="dialog" aria-modal="true" aria-label={editing ? '编辑自定义插件' : '新建自定义插件'}><header className="editor-top"><div><span className="eyebrow">CUSTOM PLUGIN</span><strong>{editing ? '编辑自定义插件' : '新建自定义插件'}</strong></div><button className="icon-button" aria-label="关闭插件编辑器" disabled={busy} onClick={onClose}><X size={17} /></button></header><div className="plugin-editor-body"><div className="plugin-editor-fields"><label className="form-field"><span>插件名称</span><input aria-label="插件名称" value={name} maxLength={40} disabled={busy} onChange={event => setName(event.target.value)} /></label><label className="form-field"><span>插件说明</span><input aria-label="插件说明" value={description} maxLength={160} disabled={busy} onChange={event => setDescription(event.target.value)} /></label></div><p className="plugin-security-note"><ShieldCheck size={15} />自定义代码只在本机受限上下文运行：拿不到文件、网络、模型与 Node.js 全局对象；保存前必须通过示例文章试运行。</p><label className="plugin-code-editor"><span>插件代码 · 必须定义 `transform(input, context)` 并返回完整文章对象</span><textarea aria-label="插件代码" spellCheck="false" value={code} disabled={busy} onChange={event => setCode(event.target.value)} /></label>{error && <p className="inline-error" role="alert">{error}</p>}{result && <section ref={resultRef} className="plugin-test-result"><strong><Check size={14} /> 试运行通过</strong><span>示例正文输出：{String(result.article?.content || '').slice(-140)}</span>{Array.isArray(result.logs) && result.logs.length > 0 && <small>{result.logs.join(' · ')}</small>}</section>}</div><footer className="editor-footer"><div className="plugin-editor-actions">{editing && <button className="button danger-button" disabled={busy} onClick={() => setConfirmDelete(true)}><Trash2 size={14} />删除插件</button>}<button className="button secondary-button" disabled={busy} onClick={validate}><Play size={14} />试运行</button><button className="button primary-button" disabled={busy || !name.trim() || !code.trim()} onClick={save}>{busy ? <LoaderCircle size={14} className="spin" /> : <Save size={14} />}{editing ? '保存修改' : '保存插件'}</button></div></footer></section>{confirmDelete && <ConfirmDialog title="删除这个自定义插件？" description="插件代码和启用状态会从本机删除，已生成文章中的修改记录会保留。" confirmLabel="删除插件" busy={busy} onCancel={() => setConfirmDelete(false)} onConfirm={remove} />}</div>;
+}
+
+function PluginsPage({ plugins, onChange, onRefresh, notify }) {
+  const types = { 'article-generator':['文章生成','article-generators'], 'article-enhancer':['文章增强','article-enhancers'], 'topic-generator': ['选题生成', 'topic-generators'], source: ['选题来源', 'source'], publisher: ['发布渠道', 'channels'], analyzer: ['内容分析', 'analyzers'] };
+  const [codePlugin, setCodePlugin] = useState(null), [editorPlugin, setEditorPlugin] = useState(null);
+  return <><SectionTitle eyebrow="扩展能力 / EXTENSIONS" title="插件中心" subtitle="查看内置插件的具体实现，也可以编写本机文章增强插件。" /><div className="plugin-toolbar"><button className="button primary-button" onClick={() => setEditorPlugin({})}><Plus size={14} />新建自定义插件</button></div><div className="plugin-notice"><div className="notice-icon"><ShieldCheck size={17} /></div><div><strong>代码可读、可写、可验证</strong><span>每个内置插件都可查看入口函数和完整实现文件。自定义插件使用受限上下文，保存前会用示例文章试运行。</span></div></div>{Object.entries(types).map(([type, [title, anchor]]) => <section className="plugin-section" id={anchor} key={type}><div className="section-heading"><div><div className="eyebrow">{type.toUpperCase()} PLUGINS</div><h2>{title}</h2></div><span className="count-label">{plugins.filter(plugin => plugin.manifest.type === type).length} 个插件</span></div><div className="plugin-list">{plugins.filter(plugin => plugin.manifest.type === type).map(plugin => <PluginRow key={plugin.manifest.id} plugin={plugin} onChange={onChange} onViewCode={() => setCodePlugin(plugin)} onEdit={() => setEditorPlugin(plugin)} />)}</div></section>)}{codePlugin && <PluginCodeDialog plugin={codePlugin} onClose={() => setCodePlugin(null)} />}{editorPlugin && <PluginEditorDialog plugin={editorPlugin} onClose={() => setEditorPlugin(null)} onSaved={onRefresh} notify={notify} />}</>;
+}
+
+function PluginRow({ plugin, onChange, onViewCode, onEdit }) {
   const { manifest } = plugin;
   const Icon = manifest.type === 'publisher' ? ArrowUpRight : ['source','topic-generator'].includes(manifest.type) ? TrendingUp : FileCheck2;
   const configured = manifest.configured !== false;
-  return <div className="plugin-row"><div className={`plugin-icon plugin-${manifest.type}`}><Icon size={19} /></div><div className="plugin-main"><div className="plugin-name"><strong>{manifest.name}</strong><span>v{manifest.version}</span><span className="verified-mark"><Check size={10} /></span></div><p>{manifest.description}</p><div className="plugin-permissions">{manifest.permissions.map(permission => <code key={permission}>{permission}</code>)}</div></div><div className="plugin-health"><span className={plugin.enabled && configured ? 'health-dot' : 'health-dot disabled'} />{!plugin.enabled ? '已停用' : configured ? '运行正常' : '未配置'}</div><Toggle checked={plugin.enabled} onChange={enabled => onChange(manifest.id, enabled)} label={`${plugin.enabled ? '停用' : '启用'}${manifest.name}`} /></div>;
+  return <div className="plugin-row"><div className={`plugin-icon plugin-${manifest.type}`}><Icon size={19} /></div><div className="plugin-main"><div className="plugin-name"><strong>{manifest.name}</strong><span>v{manifest.version}</span>{manifest.custom ? <span className="custom-plugin-mark">自定义</span> : <span className="verified-mark"><Check size={10} /></span>}</div><p>{manifest.description}</p><div className="plugin-permissions">{manifest.permissions.map(permission => <code key={permission}>{permission}</code>)}</div></div><div className="plugin-health"><span className={plugin.enabled && configured ? 'health-dot' : 'health-dot disabled'} />{!plugin.enabled ? '已停用' : configured ? '运行正常' : '未配置'}</div><div className="plugin-actions"><button type="button" className="text-action" aria-label={`查看${manifest.name}代码`} onClick={onViewCode}>查看代码</button>{manifest.custom && <button type="button" className="text-action" aria-label={`编辑${manifest.name}代码`} onClick={onEdit}>编辑代码</button>}</div><Toggle checked={plugin.enabled} onChange={enabled => onChange(manifest.id, enabled)} label={`${plugin.enabled ? '停用' : '启用'}${manifest.name}`} /></div>;
 }
 
 function SettingsPage({ account, onSave, desktopSupported, desktopConfig, onSaveDesktopConfig, onImportDesktopConfig, desktopConfigBusy, notify }) {

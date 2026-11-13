@@ -72,7 +72,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Electron GUI 检查（scripts/check-ui.cjs、scripts/check-article-ui.cjs）依赖
+  # Electron GUI 检查（scripts/check-ui.cjs、scripts/check-article-ui.cjs、scripts/check-plugin-ui.cjs）依赖
   # 真实 Chromium 渲染与显示会话。macOS runner 是 headless 环境，Chromium 可能
   # 因沙箱/GPU 被内核拒绝而无法启动：scripts/electron-check-runner.cjs 与
   # electron/wechat-navigation-browser.test.js 只在启动确实失败且输出命中环境
@@ -110,6 +110,9 @@ jobs:
       - name: UI check · 图文创作工作室
         run: npm run test:ui:article
 
+      - name: UI check · 插件源码与自定义编辑器
+        run: npm run test:ui:plugins
+
       - name: Upload UI screenshots on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -118,5 +121,6 @@ jobs:
           path: |
             **/gaoxu-ui-check-*/**/*.png
             **/gaoxu-article-ui-*/**/*.png
+            **/gaoxu-plugin-ui-*/**/*.png
           if-no-files-found: ignore
           retention-days: 7

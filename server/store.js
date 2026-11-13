@@ -245,6 +245,9 @@ export const store = {
     db.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').run(key, JSON.stringify(value), now);
     return value;
   },
+  deleteSetting(key) {
+    return db.prepare('DELETE FROM settings WHERE key = ?').run(key).changes;
+  },
   settings() {
     const result = {};
     for (const row of db.prepare('SELECT key, value FROM settings ORDER BY key').all()) {

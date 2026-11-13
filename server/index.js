@@ -21,6 +21,8 @@ import { WechatPublisher } from './wechat-publisher.js';
 import { validateWechatSyncPayload } from './wechat-sync.js';
 import { normalizeArticleInput, normalizeArticlePatch, articleStatuses } from './article-patch.js';
 import { createLogger } from './app-logger.js';
+import { builtInPluginSource } from './plugin-sources.js';
+import { createCustomPlugin, customPluginManifest, listCustomPlugins, normalizeCustomPlugin, saveCustomPlugins, testCustomPlugin } from './custom-plugins.js';
 
 const app = express();
 const logger = createLogger({ store });
@@ -503,6 +505,72 @@ app.post('/api/tasks/:id/schedule/cancel', (request, response) => {
 app.get('/api/scheduler', (_request, response) => response.json(scheduler.status()));
 
 app.get('/api/plugins', (_request, response) => response.json(plugins.list()));
+app.get('/api/plugins/:id/source', (request, response) => {
+  const id = String(request.params.id || '');
+  const record = listCustomPlugins(store).find(item => item.id === id);
+  if (record) {
+    return response.json({
+      id: record.id, name: record.name, version: record.version || '1.0.0',
+      sourceFile: '本机自定义插件 · SQLite settings', entryCode: record.code, fileCode: record.code,
+      language: 'javascript', readOnly: false,
+      manifest: customPluginManifest(record),
+    });
+  }
+  const plugin = plugins.peek(id);
+  if (!plugin) return response.status(404).json({ error: `插件不存在：${id}` });
+  return response.json(builtInPluginSource(plugin));
+});
+app.post('/api/plugins/custom/validate', async (request, response) => {
+  try {
+    const candidate = normalizeCustomPlugin({ name: '试运行', ...request.body, code: request.body?.code });
+    const result = await testCustomPlugin(candidate.code);
+    return response.json({ ok: true, article: result.article, sample: result.sample, logs: result.logs });
+  } catch (error) { return response.status(400).json({ error: error.message }); }
+});
+app.post('/api/plugins/custom', async (request, response) => {
+  try {
+    const record = normalizeCustomPlugin(request.body);
+    if (plugins.has(record.id)) return response.status(409).json({ error: `插件已存在：${record.id}` });
+    await testCustomPlugin(record.code);
+    saveCustomPlugins(store, [...listCustomPlugins(store), record]);
+    plugins.register(createCustomPlugin(record, { logger }));
+    store.saveSetting(`plugin:${record.id}`, true);
+    store.addAudit({ id: randomUUID(), action: 'plugin.custom_created', actor: 'workspace-owner', targetId: record.id, detail: record.name, createdAt: new Date().toISOString() });
+    logger?.info?.('plugin', '自定义插件已保存', `${record.name} · ${record.id}`);
+    return response.status(201).json({ plugin: { manifest: customPluginManifest(record), enabled: true }, record });
+  } catch (error) { return response.status(400).json({ error: error.message }); }
+});
+app.put('/api/plugins/custom/:id', async (request, response) => {
+  try {
+    const id = String(request.params.id || '');
+    if (!id.startsWith('custom-')) return response.status(400).json({ error: '内置插件代码只读' });
+    const records = listCustomPlugins(store);
+    const index = records.findIndex(item => item.id === id);
+    if (index < 0) return response.status(404).json({ error: `自定义插件不存在：${id}` });
+    const previous = records[index];
+    const wasEnabled = plugins.peek(id)?.enabled ?? Boolean(store.getSetting(`plugin:${id}`, true));
+    const record = normalizeCustomPlugin({ ...previous, ...request.body, id }, { existingId: id });
+    await testCustomPlugin(record.code);
+    const next = records.slice(); next[index] = record; saveCustomPlugins(store, next);
+    plugins.unregister(id);
+    const plugin = createCustomPlugin(record, { logger });
+    plugin.enabled = wasEnabled;
+    plugins.register(plugin);
+    store.addAudit({ id: randomUUID(), action: 'plugin.custom_updated', actor: 'workspace-owner', targetId: id, detail: record.name, createdAt: new Date().toISOString() });
+    return response.json({ plugin: { manifest: customPluginManifest(record), enabled: wasEnabled }, record });
+  } catch (error) { return response.status(400).json({ error: error.message }); }
+});
+app.delete('/api/plugins/custom/:id', (request, response) => {
+  const id = String(request.params.id || '');
+  if (!id.startsWith('custom-')) return response.status(400).json({ error: '内置插件不可删除' });
+  const records = listCustomPlugins(store);
+  if (!records.some(item => item.id === id)) return response.status(404).json({ error: `自定义插件不存在：${id}` });
+  plugins.unregister(id);
+  saveCustomPlugins(store, records.filter(item => item.id !== id));
+  store.deleteSetting(`plugin:${id}`);
+  store.addAudit({ id: randomUUID(), action: 'plugin.custom_deleted', actor: 'workspace-owner', targetId: id, detail: id, createdAt: new Date().toISOString() });
+  return response.json({ ok: true, id });
+});
 app.patch('/api/plugins/:id', (request, response) => {
   try {
     const plugin = plugins.setEnabled(request.params.id, request.body.enabled);

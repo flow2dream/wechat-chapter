@@ -822,6 +822,57 @@ try {
     }
   });
 
+  await check('插件源码查看与自定义插件试运行、注册、启停、删除', async () => {
+    const source = await call('/api/plugins/article-structured/source');
+    assert.equal(source.status, 200);
+    assert.equal(source.body.readOnly, true);
+    assert.match(source.body.sourceFile, /article-plugins/);
+    assert.match(source.body.fileCode, /createArticlePlugins/);
+    assert.match(source.body.entryCode, /generateArticle/);
+
+    const rejected = await call('/api/plugins/custom/validate', json({ code: 'async function transform(){ return process; }' }));
+    assert.equal(rejected.status, 400);
+    const code = String.raw`async function transform(input, context) {
+      context.log('自定义插件已执行');
+      return { ...input.article, content: input.article.content + '\n\n> E2E 自定义段落' };
+    }`;
+    const validated = await call('/api/plugins/custom/validate', json({ code }));
+    assert.equal(validated.status, 200);
+    assert.match(validated.body.article.content, /E2E 自定义段落/);
+    const created = await call('/api/plugins/custom', json({ name: 'E2E 段落增强', description: '在正文末尾加入一段示例说明', code }));
+    assert.equal(created.status, 201);
+    const id = created.body.record.id;
+    assert.match(id, /^custom-/);
+    try {
+      const listed = await call('/api/plugins');
+      assert.equal(listed.body.some(item => item.manifest.id === id && item.manifest.custom === true), true);
+      const customSource = await call(`/api/plugins/${id}/source`);
+      assert.equal(customSource.body.readOnly, false);
+      assert.match(customSource.body.entryCode, /transform/);
+      const transformed = await call('/api/article-tools/transform', json({
+        pluginId: id, options: { styleId: 'clean' },
+        article: { title: '插件测试', digest: '摘要', content: '## 正文\n\n原文。' },
+      }));
+      assert.equal(transformed.status, 200);
+      assert.match(transformed.body.content, /E2E 自定义段落/);
+      const disabled = await call(`/api/plugins/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: false }) });
+      assert.equal(disabled.status, 200);
+      assert.equal(disabled.body.enabled, false);
+      const blocked = await call('/api/article-tools/transform', json({
+        pluginId: id, options: { styleId: 'clean' },
+        article: { title: '插件测试', digest: '摘要', content: '## 正文\n\n原文。' },
+      }));
+      assert.equal(blocked.status, 400);
+      const updated = await call(`/api/plugins/custom/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'E2E 段落增强 v2', description: '更新后的自定义插件', code }) });
+      assert.equal(updated.status, 200);
+      assert.equal(updated.body.plugin.manifest.name, 'E2E 段落增强 v2');
+    } finally {
+      await call(`/api/plugins/custom/${id}`, { method: 'DELETE' });
+    }
+    const afterDelete = await call('/api/plugins');
+    assert.equal(afterDelete.body.some(item => item.manifest.id === id), false);
+  });
+
   if (verbose) {
     console.log(`\n# 假模型收到 ${model.requests.length} 次请求`);
     console.log(`# 服务端日志：\n${server.logs().trim() || '（无输出）'}`);

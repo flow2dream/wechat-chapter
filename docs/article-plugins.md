@@ -82,11 +82,11 @@
 
 增强插件使用 `type: 'article-enhancer'`、`actions: ['transform']`，接收 `{article, options}`，返回 `{...article, content: newContent}`。可调用 `context.model` 和 `context.step(label, asyncAction)`。需保留文章已有元数据。`options` 包含 `styleId`、`generatorId`、`enhancerIds`、`mediaIds`，生成任务还传入 `prompt`。正文最大 100,000 字符；标题、摘要、正文均必须是非空字符串。图片引用使用素材库返回的 `/api/media/{id}/file`。
 
-创作工作室自动选用最合适的生成器，不再提供生成器下拉框；新增强插件自动出现在选择区及编辑器（素材配图由专用素材控件处理）。禁用插件会阻止后续调用。版本号与文章输出一起保存；重跑使用相同选项，但执行当前已注册的插件版本。
+创作工作室自动选用最合适的生成器，不再提供生成器下拉框；新增强插件自动出现在选择区及编辑器（素材配图由专用素材控件处理）。插件中心可查看内置实现源码，也可以新增 `article-enhancer` 类型的本机自定义插件；自定义代码在受限上下文中执行，保存前必须用示例文章试运行，详见 [插件中心说明](plugin-center.md)。禁用插件会阻止后续调用。版本号与文章输出一起保存；重跑使用相同选项，但执行当前已注册的插件版本。
 
 ## 验证
 
-`npm test` 覆盖插件顺序、替换生成器、失败保留草稿、渲染清理、图片上传与润色保护。`electron scripts/check-article-ui.cjs` 使用临时 SQLite 和本机模拟模型服务，验证样式选择、素材上传、生成、编辑、对比恢复及移动端布局，不使用真实账号或收费服务。
+`npm test` 覆盖插件顺序、替换生成器、失败保留草稿、渲染清理、图片上传与润色保护。`electron scripts/check-article-ui.cjs` 使用临时 SQLite 和本机模拟模型服务，验证样式选择、素材上传、生成、编辑、对比恢复及移动端布局；`node scripts/check-plugin-ui.cjs` 验证内置源码查看、自定义插件试运行和保存删除。两者不使用真实账号或收费服务。
 
 ## 流式模型请求
 

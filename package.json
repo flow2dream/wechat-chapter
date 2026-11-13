@@ -1,6 +1,6 @@
 {
   "name": "wechat-agent-publisher",
-  "version": "0.2.44",
+  "version": "0.2.45",
   "private": true,
   "type": "module",
   "scripts": {
@@ -17,6 +17,7 @@
     "test": "node --test server/*.test.js electron/*.test.js",
     "test:ui": "npm run build && node scripts/check-ui.cjs",
     "test:ui:article": "npm run build && node scripts/check-article-ui.cjs",
+    "test:ui:plugins": "npm run build && node scripts/check-plugin-ui.cjs",
     "test:e2e": "node scripts/e2e-api.mjs"
   },
   "dependencies": {
@@ -68,7 +69,7 @@
       ]
     },
     "directories": {
-      "output": "release/v0.2.44"
+      "output": "release/v0.2.45"
     }
   },
   "allowScripts": {
