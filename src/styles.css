@@ -1576,7 +1576,13 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .plugin-security-note svg { flex:0 0 auto; margin-top:2px; color:#4c8b60; }
 .plugin-code-editor { display:flex; flex-direction:column; gap:7px; }
 .plugin-code-editor > span { font-size:12px; color:#627166; }
-.plugin-code-editor textarea { height:340px; min-height:260px; max-height:420px; padding:12px; border:1px solid #dce5df; border-radius:8px; background:#111b16; color:#d8e9dd; font:12px/1.65 'SFMono-Regular',Consolas,monospace; tab-size:2; resize:vertical; }
+.plugin-code-editor-shell { position:relative; height:340px; min-height:260px; max-height:420px; border:1px solid #dce5df; border-radius:8px; background:#111b16; overflow:hidden; }
+.plugin-code-highlight,.plugin-code-editor-shell textarea { position:absolute; inset:0; box-sizing:border-box; width:100%; height:100%; margin:0; padding:12px; border:0; font:12px/1.65 'SFMono-Regular',Consolas,monospace; tab-size:2; white-space:pre; overflow:auto; }
+.plugin-code-highlight { z-index:1; pointer-events:none; color:#d8e9dd; background:transparent; scrollbar-width:none; }
+.plugin-code-highlight::-webkit-scrollbar { display:none; }
+.plugin-code-editor-shell textarea { z-index:2; background:transparent; color:rgba(0,0,0,0); -webkit-text-fill-color:transparent; caret-color:#e4f3e9; resize:none; outline:none; }
+.plugin-code-editor-shell textarea::selection { background:rgba(104,167,130,.42); }
+.plugin-code-highlight-line { display:inline; }
 .plugin-test-result { display:flex; flex-direction:column; gap:4px; margin-top:12px; padding:10px 12px; border:1px solid #d8eadc; border-radius:7px; background:#f1f8f2; font-size:11px; color:#4a6652; }
 .plugin-test-result strong { display:flex; align-items:center; gap:5px; color:#34744a; }
 .plugin-test-result small { color:#839187; }
@@ -1589,3 +1595,29 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
   .plugin-row { flex-wrap:wrap; }
   .plugin-actions { width:100%; order:5; }
 }
+
+/* 源码查看器：浅色主题语法着色 */
+.plugin-code-lines .tok-keyword { color:#8a3ffc; font-weight:600; }
+.plugin-code-lines .tok-string { color:#0a7b55; }
+.plugin-code-lines .tok-comment { color:#8a958e; font-style:italic; }
+.plugin-code-lines .tok-number { color:#b2620a; }
+.plugin-code-lines .tok-literal { color:#7a4fc0; }
+.plugin-code-lines .tok-builtin { color:#2563a6; }
+.plugin-code-lines .tok-function { color:#1c6e8c; }
+.plugin-code-lines .tok-property { color:#3d6f4e; }
+.plugin-code-lines .tok-operator { color:#9a5b18; }
+.plugin-code-lines .tok-punctuation { color:#6b7770; }
+.plugin-code-lines .tok-plain { color:#34463a; }
+
+/* 编辑器覆盖层：深色主题语法着色 */
+.plugin-code-highlight .tok-keyword { color:#c4a7f7; font-weight:600; }
+.plugin-code-highlight .tok-string { color:#9bd6a4; }
+.plugin-code-highlight .tok-comment { color:#7f9187; font-style:italic; }
+.plugin-code-highlight .tok-number { color:#f0b37e; }
+.plugin-code-highlight .tok-literal { color:#d7a7f7; }
+.plugin-code-highlight .tok-builtin { color:#8cc7f5; }
+.plugin-code-highlight .tok-function { color:#7fd3e8; }
+.plugin-code-highlight .tok-property { color:#a7d8b0; }
+.plugin-code-highlight .tok-operator { color:#f0c98a; }
+.plugin-code-highlight .tok-punctuation { color:#aeb9b1; }
+.plugin-code-highlight .tok-plain { color:#d8e9dd; }

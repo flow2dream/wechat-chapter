@@ -9,7 +9,10 @@
 - 入口函数：`execute`（或自定义插件的 `transform`）的实际函数源码；
 - 完整实现文件：对应的 `server/*.js` 源文件，带行号；
 - 源文件路径和只读状态；
-- 「复制代码」按钮。
+- 「复制代码」按钮；
+- JavaScript 语法高亮：关键字、字符串、注释、数字、函数名、内置对象、运算符各有独立颜色。
+
+高亮由轻量 tokenizer [src/plugin-syntax.js](../src/plugin-syntax.js) 生成，源码文本按 React 文本节点渲染，源码内容不会作为 HTML 执行。
 
 内置实现按类型映射到 [server/article-plugins/index.js](../server/article-plugins/index.js)、[server/topic-plugins/index.js](../server/topic-plugins/index.js)、[server/wechat-publisher.js](../server/wechat-publisher.js) 或 [server/plugin-registry.js](../server/plugin-registry.js)。接口为 `GET /api/plugins/:id/source`。
 
@@ -17,7 +20,7 @@
 
 ## 自定义文章增强插件
 
-点击「新建自定义插件」可以填写名称、说明和 JavaScript 代码。保存后插件会出现在「文章增强」分组，也会进入创作工作室的按需增强列表和文章编辑器工具栏。
+点击「新建自定义插件」可以填写名称、说明和 JavaScript 代码。编辑器使用透明文本域叠在同字体、同行距的高亮层上，输入时实时显示代码颜色，光标、选择和滚动仍由文本域控制。保存后插件会出现在「文章增强」分组，也会进入创作工作室的按需增强列表和文章编辑器工具栏。
 
 代码必须定义：
 
@@ -64,5 +67,6 @@ async function transform(input, context) {
 ## 验证
 
 - `node --test server/custom-plugins.test.js`：沙箱、输出校验、持久化、注册表与源码读取；
+- `node --test electron/plugin-syntax.test.js`：关键字、字符串、注释、跨行块注释、模板字符串、原文还原与行数上限；
 - `node scripts/e2e-api.mjs`：源码查看、试运行、创建、文章转换、启停、更新、删除的 API 闭环；
-- `npm run test:ui:plugins`：Electron 界面检查，覆盖源码弹窗、自定义编辑器、试运行结果、保存、删除和 390px 布局。
+- `npm run test:ui:plugins`：Electron 界面检查，覆盖源码弹窗语法颜色、编辑器实时高亮、试运行结果、保存、删除和 390px 布局。
