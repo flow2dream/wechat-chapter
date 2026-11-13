@@ -826,9 +826,29 @@ try {
     const source = await call('/api/plugins/article-structured/source');
     assert.equal(source.status, 200);
     assert.equal(source.body.readOnly, true);
+    assert.equal(source.body.sharedModule, true);
     assert.match(source.body.sourceFile, /article-plugins/);
+    assert.match(source.body.moduleFile, /article-plugins/);
+    assert.match(source.body.snippetCode, /article-structured/);
+    assert.ok(source.body.snippetStartLine > 1, '专属片段应保留源文件行号');
+    assert.ok(source.body.snippetEndLine >= source.body.snippetStartLine);
+    assert.notEqual(source.body.snippetCode, source.body.fileCode, '专属片段不应直接返回整个共享模块');
     assert.match(source.body.fileCode, /createArticlePlugins/);
     assert.match(source.body.entryCode, /generateArticle/);
+    assert.ok(Array.isArray(source.body.relatedFiles) && source.body.relatedFiles.length > 0);
+
+    const humanize = await call('/api/plugins/article-humanize/source');
+    assert.equal(humanize.status, 200);
+    assert.match(humanize.body.snippetCode, /article-humanize/);
+    assert.notEqual(source.body.snippetCode, humanize.body.snippetCode, '不同插件的专属片段应不同');
+    assert.notEqual(source.body.snippetStartLine, humanize.body.snippetStartLine);
+    assert.equal(source.body.fileCode, humanize.body.fileCode, '共享模块可相同，默认片段需不同');
+    const publisher = await call('/api/plugins/wechat-publisher/source');
+    assert.equal(publisher.status, 200);
+    assert.match(publisher.body.sourceFile, /plugin-registry\.js/);
+    assert.match(publisher.body.moduleFile, /wechat-publisher\.js/);
+    assert.match(publisher.body.snippetCode, /wechat-publisher/);
+    assert.match(publisher.body.fileCode, /class WechatPublisher/);
 
     const rejected = await call('/api/plugins/custom/validate', json({ code: 'async function transform(){ return process; }' }));
     assert.equal(rejected.status, 400);
@@ -848,6 +868,9 @@ try {
       assert.equal(listed.body.some(item => item.manifest.id === id && item.manifest.custom === true), true);
       const customSource = await call(`/api/plugins/${id}/source`);
       assert.equal(customSource.body.readOnly, false);
+      assert.equal(customSource.body.sharedModule, false);
+      assert.equal(customSource.body.snippetStartLine, 1);
+      assert.match(customSource.body.snippetCode, /transform/);
       assert.match(customSource.body.entryCode, /transform/);
       const transformed = await call('/api/article-tools/transform', json({
         pluginId: id, options: { styleId: 'clean' },

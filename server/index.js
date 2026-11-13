@@ -509,9 +509,12 @@ app.get('/api/plugins/:id/source', (request, response) => {
   const id = String(request.params.id || '');
   const record = listCustomPlugins(store).find(item => item.id === id);
   if (record) {
+    const lines = String(record.code || '').split('\n');
     return response.json({
       id: record.id, name: record.name, version: record.version || '1.0.0',
-      sourceFile: '本机自定义插件 · SQLite settings', entryCode: record.code, fileCode: record.code,
+      sourceFile: '本机自定义插件 · SQLite settings', snippetFile: '本机自定义插件 · SQLite settings', moduleFile: '本机自定义插件 · SQLite settings',
+      snippetCode: record.code, snippetStartLine: 1, snippetEndLine: lines.length,
+      entryCode: record.code, fileCode: record.code, relatedFiles: [], sharedModule: false,
       language: 'javascript', readOnly: false,
       manifest: customPluginManifest(record),
     });

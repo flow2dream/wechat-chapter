@@ -4,19 +4,21 @@
 
 ## 内置插件源码查看
 
-每个插件行都有「查看代码」。弹窗显示：
+每个插件行都有「查看代码」。弹窗默认打开「插件实现」：
 
-- 入口函数：`execute`（或自定义插件的 `transform`）的实际函数源码；
-- 完整实现文件：对应的 `server/*.js` 源文件，带行号；
-- 源文件路径和只读状态；
-- 「复制代码」按钮；
+- 按 `manifest.id` 从定义文件截取当前插件的专属代码块，显示源文件真实起止行号；
+- 「入口函数」显示运行时 `execute` / `transform` 函数源码；
+- 「共享模块」显示完整的实现模块，并明确标注多个插件可以共用同一个模块；
+- 展示源文件路径、关联模块、只读状态和「复制代码」按钮；
 - JavaScript 语法高亮：关键字、字符串、注释、数字、函数名、内置对象、运算符各有独立颜色。
 
-高亮由轻量 tokenizer [src/plugin-syntax.js](../src/plugin-syntax.js) 生成，源码文本按 React 文本节点渲染，源码内容不会作为 HTML 执行。
+此前「完整实现文件」按插件类型映射共享模块，文章插件全部展示 [server/article-plugins/index.js](../server/article-plugins/index.js)，选题插件全部展示 [server/topic-plugins/index.js](../server/topic-plugins/index.js)，因此看起来每个插件一样。现在默认视图按插件 ID 定位定义片段，共享模块仍保留为辅助视图，用来查看依赖和辅助函数。发布器插件的注册片段在 [server/plugin-registry.js](../server/plugin-registry.js)，`WechatPublisher` 类在 [server/wechat-publisher.js](../server/wechat-publisher.js)。
 
-内置实现按类型映射到 [server/article-plugins/index.js](../server/article-plugins/index.js)、[server/topic-plugins/index.js](../server/topic-plugins/index.js)、[server/wechat-publisher.js](../server/wechat-publisher.js) 或 [server/plugin-registry.js](../server/plugin-registry.js)。接口为 `GET /api/plugins/:id/source`。
+高亮由轻量 tokenizer [src/plugin-syntax.js](../src/plugin-syntax.js) 生成，源码文本按 React 文本节点渲染，源码内容不会作为 HTML 执行。接口为 `GET /api/plugins/:id/source`，返回 `snippetCode`、`snippetStartLine`、`snippetEndLine`、`entryCode`、`fileCode`、`sourceFile`、`moduleFile` 与 `relatedFiles`。
 
-![内置插件源码查看](images/plugin-source.png)
+![插件专属实现片段](images/plugin-source.png)
+
+![共享实现模块视图](images/plugin-shared-module.png)
 
 ## 自定义文章增强插件
 
@@ -67,6 +69,7 @@ async function transform(input, context) {
 ## 验证
 
 - `node --test server/custom-plugins.test.js`：沙箱、输出校验、持久化、注册表与源码读取；
+- `node --test server/plugin-sources.test.js`：按插件 ID 截取专属片段、真实行号、共享模块定位和大型插件边界；
 - `node --test electron/plugin-syntax.test.js`：关键字、字符串、注释、跨行块注释、模板字符串、原文还原与行数上限；
-- `node scripts/e2e-api.mjs`：源码查看、试运行、创建、文章转换、启停、更新、删除的 API 闭环；
-- `npm run test:ui:plugins`：Electron 界面检查，覆盖源码弹窗语法颜色、编辑器实时高亮、试运行结果、保存、删除和 390px 布局。
+- `node scripts/e2e-api.mjs`：不同插件源码片段差异、发布器定义/实现分离、试运行、创建、文章转换、启停、更新、删除的 API 闭环；
+- `npm run test:ui:plugins`：Electron 界面检查，覆盖默认插件专属片段、不同插件片段差异、真实行号、共享模块语法颜色、编辑器实时高亮、试运行结果、保存、删除和 390px 布局。

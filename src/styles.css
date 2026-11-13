@@ -1621,3 +1621,4 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .plugin-code-highlight .tok-operator { color:#f0c98a; }
 .plugin-code-highlight .tok-punctuation { color:#aeb9b1; }
 .plugin-code-highlight .tok-plain { color:#d8e9dd; }
+.plugin-related-files { display:block; margin-top:2px; color:#8b978e; font-size:10px; overflow-wrap:anywhere; }

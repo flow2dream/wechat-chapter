@@ -995,9 +995,9 @@ const defaultPluginCode = String.raw`async function transform(input, context) {
   };
 }`;
 
-function CodeLines({ code }) {
+function CodeLines({ code, startLine = 1 }) {
   const lines = useMemo(() => highlightJavaScript(code, { maxLines: 1600 }), [code]);
-  return <div className="plugin-code-lines">{lines.map((tokens, index) => <div className="plugin-code-line" key={`line-${index}`}><span>{index + 1}</span><code>{tokens.map((token, tokenIndex) => <span className={tokenClassName(token.type)} key={`token-${index}-${tokenIndex}`}>{token.text || '\u00a0'}</span>)}</code></div>)}</div>;
+  return <div className="plugin-code-lines">{lines.map((tokens, index) => <div className="plugin-code-line" key={`line-${index}`}><span>{startLine + index}</span><code>{tokens.map((token, tokenIndex) => <span className={tokenClassName(token.type)} key={`token-${index}-${tokenIndex}`}>{token.text || '\u00a0'}</span>)}</code></div>)}</div>;
 }
 
 function HighlightedCode({ code, overlayRef }) {
@@ -1006,18 +1006,36 @@ function HighlightedCode({ code, overlayRef }) {
 }
 
 function PluginCodeDialog({ plugin, onClose }) {
-  const [source, setSource] = useState(null), [mode, setMode] = useState('entry'), [error, setError] = useState(''), [copied, setCopied] = useState(false);
+  const [source, setSource] = useState(null), [mode, setMode] = useState('snippet'), [error, setError] = useState(''), [copied, setCopied] = useState(false);
   useEffect(() => {
     let active = true;
     api(`/plugins/${encodeURIComponent(plugin.manifest.id)}/source`).then(result => { if (active) setSource(result); }).catch(value => { if (active) setError(value.message); });
     return () => { active = false; };
   }, [plugin.manifest.id]);
-  const code = mode === 'entry' ? source?.entryCode : source?.fileCode;
+  const views = {
+    snippet: {
+      code: source?.snippetCode, startLine: source?.snippetStartLine || 1,
+      file: source?.snippetFile || source?.sourceFile,
+      note: `按插件 ID 定位 · 第 ${source?.snippetStartLine || 1}–${source?.snippetEndLine || 1} 行`,
+    },
+    entry: {
+      code: source?.entryCode, startLine: 1,
+      file: source?.readOnly ? '运行时入口函数 · execute.toString()' : '自定义插件 · transform 函数',
+      note: '入口函数视图',
+    },
+    module: {
+      code: source?.fileCode, startLine: 1,
+      file: source?.moduleFile || source?.sourceFile,
+      note: source?.sharedModule ? '共享实现模块 · 可同时定义多个插件' : '完整代码',
+    },
+  };
+  const current = views[mode] || views.snippet;
+  const code = String(current.code || '');
   const copy = async () => {
-    try { await navigator.clipboard.writeText(String(code || '')); setCopied(true); setTimeout(() => setCopied(false), 1400); }
+    try { await navigator.clipboard.writeText(code); setCopied(true); setTimeout(() => setCopied(false), 1400); }
     catch (value) { setError(value.message); }
   };
-  return <div className="modal-scrim"><section className="studio-modal plugin-code-modal" role="dialog" aria-modal="true" aria-label={`${plugin.manifest.name} 代码实现`}><header className="editor-top"><div><span className="eyebrow">PLUGIN SOURCE</span><strong>{plugin.manifest.name} · 代码实现</strong></div><button className="icon-button" aria-label="关闭代码查看" onClick={onClose}><X size={17} /></button></header><div className="plugin-code-body"><div className="plugin-code-meta"><div><strong>{source?.sourceFile || '正在加载源码…'}</strong><span>{source?.readOnly ? '内置实现 · 只读' : '本机自定义插件'} · JavaScript 语法高亮</span></div><div className="plugin-code-tabs"><button className={mode === 'entry' ? 'on' : ''} onClick={() => setMode('entry')}>入口函数</button><button className={mode === 'file' ? 'on' : ''} onClick={() => setMode('file')}>完整实现文件</button><button type="button" onClick={copy} disabled={!source}>{copied ? <Check size={14} /> : <Code2 size={14} />}{copied ? '已复制' : '复制代码'}</button></div></div>{error && <p className="inline-error" role="alert">{error}</p>}{source ? <CodeLines code={code} /> : <p>正在读取插件代码…</p>}</div><footer className="editor-footer"><span>入口函数显示 execute / transform 的实际实现；完整文件包含依赖和辅助函数。</span><button className="button secondary-button" onClick={onClose}>关闭</button></footer></section></div>;
+  return <div className="modal-scrim"><section className="studio-modal plugin-code-modal" role="dialog" aria-modal="true" aria-label={`${plugin.manifest.name} 代码实现`}><header className="editor-top"><div><span className="eyebrow">PLUGIN SOURCE</span><strong>{plugin.manifest.name} · 代码实现</strong></div><button className="icon-button" aria-label="关闭代码查看" onClick={onClose}><X size={17} /></button></header><div className="plugin-code-body"><div className="plugin-code-meta"><div><strong>{source ? `${current.file} · ${current.note}` : '正在加载源码…'}</strong><span>{source?.readOnly ? '内置实现 · 只读' : '本机自定义插件'} · JavaScript 语法高亮</span>{source?.relatedFiles?.length > 0 && <span className="plugin-related-files">关联模块：{source.relatedFiles.join(' · ')}</span>}</div><div className="plugin-code-tabs"><button className={mode === 'snippet' ? 'on' : ''} onClick={() => setMode('snippet')}>插件实现</button><button className={mode === 'entry' ? 'on' : ''} onClick={() => setMode('entry')}>入口函数</button><button className={mode === 'module' ? 'on' : ''} onClick={() => setMode('module')}>{source?.sharedModule ? '共享模块' : '完整代码'}</button><button type="button" onClick={copy} disabled={!source}>{copied ? <Check size={14} /> : <Code2 size={14} />}{copied ? '已复制' : '复制代码'}</button></div></div>{error && <p className="inline-error" role="alert">{error}</p>}{source ? <CodeLines code={code} startLine={current.startLine} /> : <p>正在读取插件代码…</p>}</div><footer className="editor-footer"><span>默认显示按插件 ID 截取的专属实现与真实行号；共享模块用于查看同文件内的依赖和辅助函数。</span><button className="button secondary-button" onClick={onClose}>关闭</button></footer></section></div>;
 }
 
 function PluginEditorDialog({ plugin, onClose, onSaved, notify }) {
@@ -1061,7 +1079,7 @@ function PluginEditorDialog({ plugin, onClose, onSaved, notify }) {
 function PluginsPage({ plugins, onChange, onRefresh, notify }) {
   const types = { 'article-generator':['文章生成','article-generators'], 'article-enhancer':['文章增强','article-enhancers'], 'topic-generator': ['选题生成', 'topic-generators'], source: ['选题来源', 'source'], publisher: ['发布渠道', 'channels'], analyzer: ['内容分析', 'analyzers'] };
   const [codePlugin, setCodePlugin] = useState(null), [editorPlugin, setEditorPlugin] = useState(null);
-  return <><SectionTitle eyebrow="扩展能力 / EXTENSIONS" title="插件中心" subtitle="查看内置插件的具体实现，也可以编写本机文章增强插件。" /><div className="plugin-toolbar"><button className="button primary-button" onClick={() => setEditorPlugin({})}><Plus size={14} />新建自定义插件</button></div><div className="plugin-notice"><div className="notice-icon"><ShieldCheck size={17} /></div><div><strong>代码可读、可写、可验证</strong><span>每个内置插件都可查看入口函数和完整实现文件。自定义插件使用受限上下文，保存前会用示例文章试运行。</span></div></div>{Object.entries(types).map(([type, [title, anchor]]) => <section className="plugin-section" id={anchor} key={type}><div className="section-heading"><div><div className="eyebrow">{type.toUpperCase()} PLUGINS</div><h2>{title}</h2></div><span className="count-label">{plugins.filter(plugin => plugin.manifest.type === type).length} 个插件</span></div><div className="plugin-list">{plugins.filter(plugin => plugin.manifest.type === type).map(plugin => <PluginRow key={plugin.manifest.id} plugin={plugin} onChange={onChange} onViewCode={() => setCodePlugin(plugin)} onEdit={() => setEditorPlugin(plugin)} />)}</div></section>)}{codePlugin && <PluginCodeDialog plugin={codePlugin} onClose={() => setCodePlugin(null)} />}{editorPlugin && <PluginEditorDialog plugin={editorPlugin} onClose={() => setEditorPlugin(null)} onSaved={onRefresh} notify={notify} />}</>;
+  return <><SectionTitle eyebrow="扩展能力 / EXTENSIONS" title="插件中心" subtitle="查看内置插件的具体实现，也可以编写本机文章增强插件。" /><div className="plugin-toolbar"><button className="button primary-button" onClick={() => setEditorPlugin({})}><Plus size={14} />新建自定义插件</button></div><div className="plugin-notice"><div className="notice-icon"><ShieldCheck size={17} /></div><div><strong>代码可读、可写、可验证</strong><span>每个内置插件默认查看按 ID 定位的专属实现片段，也可切换入口函数和共享模块。自定义插件使用受限上下文，保存前会用示例文章试运行。</span></div></div>{Object.entries(types).map(([type, [title, anchor]]) => <section className="plugin-section" id={anchor} key={type}><div className="section-heading"><div><div className="eyebrow">{type.toUpperCase()} PLUGINS</div><h2>{title}</h2></div><span className="count-label">{plugins.filter(plugin => plugin.manifest.type === type).length} 个插件</span></div><div className="plugin-list">{plugins.filter(plugin => plugin.manifest.type === type).map(plugin => <PluginRow key={plugin.manifest.id} plugin={plugin} onChange={onChange} onViewCode={() => setCodePlugin(plugin)} onEdit={() => setEditorPlugin(plugin)} />)}</div></section>)}{codePlugin && <PluginCodeDialog plugin={codePlugin} onClose={() => setCodePlugin(null)} />}{editorPlugin && <PluginEditorDialog plugin={editorPlugin} onClose={() => setEditorPlugin(null)} onSaved={onRefresh} notify={notify} />}</>;
 }
 
 function PluginRow({ plugin, onChange, onViewCode, onEdit }) {

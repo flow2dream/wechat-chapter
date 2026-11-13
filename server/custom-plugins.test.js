@@ -63,13 +63,16 @@ test('自定义插件记录可持久化到设置并在注册表中执行', async
   assert.equal(direct.manifest.type, 'article-enhancer');
 });
 
-test('内置插件源码读取入口函数和完整实现文件', () => {
+test('内置插件源码读取专属片段、入口函数和共享实现文件', () => {
   const plugin = {
     manifest: { id: 'article-structured', name: '结构化图文生成', version: '1.0.0', type: 'article-generator' },
     execute: async (_action, input) => ({ ...input.article, title: '内置实现' }),
   };
   const source = builtInPluginSource(plugin);
   assert.equal(source.sourceFile, 'server/article-plugins/index.js');
+  assert.match(source.snippetCode, /article-structured/);
+  assert.equal(source.snippetStartLine > 1, true);
+  assert.equal(source.sharedModule, true);
   assert.match(source.entryCode, /内置实现/);
   assert.match(source.fileCode, /createArticlePlugins/);
   assert.equal(source.readOnly, true);
