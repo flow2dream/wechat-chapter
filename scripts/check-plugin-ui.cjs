@@ -61,7 +61,28 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.ok(await run("document.body.innerText.includes('插件中心')"), '插件中心页面应加载');
     assert.equal(await run("Boolean(document.querySelector('.plugin-toolbar button'))"), true, '需提供新建自定义插件入口');
     assert.ok(await run("document.querySelectorAll('[aria-label$=\"代码\"]').length >= 2"), '内置插件需可查看代码');
+    assert.equal(await run("(()=>{const item=document.querySelector('[title=\"插件开发\"]');if(!item)return false;item.scrollIntoView({block:'nearest'});return item.getBoundingClientRect().height>0;})()"), true, '侧栏管理区需提供插件开发入口');
     await shot('plugins-center-desktop.png');
+
+    await click('开发指南', '[aria-label="打开插件开发指南"]');
+    await pause(450);
+    assert.ok(await run("document.body.innerText.includes('插件开发指南')"), '插件开发指南页应打开');
+    assert.equal(await run("Boolean(document.querySelector('.plugin-guide'))"), true, '插件开发指南根容器需存在');
+    assert.ok(await run("document.querySelectorAll('[data-guide-section]').length >= 7"), '开发指南需覆盖完整章节');
+    assert.ok(await run("document.querySelectorAll('.plugin-guide-table').length > 0"), '开发指南需展示契约对照表');
+    assert.ok(await run("document.querySelectorAll('.plugin-guide .plugin-code-lines .tok-keyword').length > 0"), '开发指南代码示例需渲染关键字颜色');
+    assert.ok(await run("document.querySelectorAll('.plugin-guide .plugin-code-lines .tok-string').length > 0"), '开发指南代码示例需渲染字符串颜色');
+    assert.ok(await run("document.querySelectorAll('.plugin-guide .plugin-code-lines .tok-comment').length > 0"), '开发指南代码示例需渲染注释颜色');
+    assert.notEqual(await run("getComputedStyle(document.querySelector('.plugin-guide .tok-keyword')).color"), await run("getComputedStyle(document.querySelector('.plugin-guide .tok-plain')).color"), '开发指南关键字与普通文本颜色需不同');
+    await shot('plugins-development-guide.png');
+    await win.setContentSize(390, 844);
+    await pause(300);
+    assert.equal(await run('document.documentElement.scrollWidth<=innerWidth'), true, '插件开发指南在 390 宽度下不应横向溢出');
+    await win.setContentSize(1440, 1100);
+    await pause(250);
+    await run("window.location.hash='plugins'");
+    await pause(500);
+    assert.ok(await run("document.body.innerText.includes('插件中心')"), '开发指南应可返回插件中心');
 
     await click('新建自定义插件', '.plugin-toolbar button');
     assert.equal(await run("Boolean(document.querySelector('.plugin-editor-modal'))"), true, '自定义插件编辑器应打开');
@@ -144,7 +165,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     assert.equal(await run('document.documentElement.scrollWidth<=innerWidth'), true, '插件中心在 390 宽度下不应横向溢出');
     await shot('plugins-center-mobile.png');
     assert.deepEqual(errors, []);
-    console.log('PLUGIN UI PASS: plugin-specific source snippets with real line numbers, no shared-module view, syntax colors, capability checkboxes, validate checks summary, highlighted custom editor, sandbox test run, persistence, deletion, 390px layout. Screenshots: ' + out);
+    console.log('PLUGIN UI PASS: plugin-specific source snippets with real line numbers, no shared-module view, syntax colors, in-app development guide, capability checkboxes, validate checks summary, highlighted custom editor, sandbox test run, persistence, deletion, 390px layout. Screenshots: ' + out);
   } catch (error) {
     console.error(error);
     console.error(errors);

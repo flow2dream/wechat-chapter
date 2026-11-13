@@ -16,13 +16,15 @@ import {
 import './styles.css';
 import WechatAnalytics from './WechatAnalytics.jsx';
 import { highlightJavaScript, tokenClassName } from './plugin-syntax.js';
+import { CodeLines } from './plugin-code-lines.jsx';
+import PluginGuidePage from './plugin-guide.jsx';
 import { displayedMetric, sortWechatContent } from './wechat-metrics.js';
 
-const pageIds = ['home', 'topics', 'articles', 'tasks', 'wechat', 'wechat-admin', 'plugins', 'logs', 'settings'];
+const pageIds = ['home', 'topics', 'articles', 'tasks', 'wechat', 'wechat-admin', 'plugins', 'plugin-guide', 'logs', 'settings'];
 const initialPage = () => pageIds.includes(window.location.hash.slice(1)) ? window.location.hash.slice(1) : 'home';
 const navGroups = [
   { label: '工作区', items: [{ id: 'home', label: '工作台', icon: Gauge }, { id: 'topics', label: '选题中心', icon: TrendingUp }, { id: 'articles', label: '文章库', icon: FileText }, { id: 'tasks', label: 'Agent 任务', icon: Bot }, { id: 'logs', label: '运行日志', icon: ScrollText }, { id: 'wechat', label: '公众号内容', icon: BookOpenText }, { id: 'wechat-admin', label: '公众号后台', icon: Globe2 }] },
-  { label: '管理', items: [{ id: 'plugins', label: '插件中心', icon: Puzzle }] },
+  { label: '管理', items: [{ id: 'plugins', label: '插件中心', icon: Puzzle }, { id: 'plugin-guide', label: '插件开发', icon: Code2 }] },
 ];
 
 const stateLabel = {
@@ -343,7 +345,7 @@ function App() {
     return () => window.clearTimeout(timeout);
   }, [toast]);
 
-  const pageTitle = useMemo(() => ({ home: '工作台', topics: '选题中心', articles: '文章库', tasks: 'Agent 任务', wechat: '公众号内容', 'wechat-admin': '公众号后台', plugins: '插件中心', logs: '运行日志', settings: '公众号设置' }[page]), [page]);
+  const pageTitle = useMemo(() => ({ home: '工作台', topics: '选题中心', articles: '文章库', tasks: 'Agent 任务', wechat: '公众号内容', 'wechat-admin': '公众号后台', plugins: '插件中心', 'plugin-guide': '插件开发指南', logs: '运行日志', settings: '公众号设置' }[page]), [page]);
   const discoverTopics = async (topicPrompt = '', options = {}) => {
     setBusy(true);
     try {
@@ -480,7 +482,8 @@ function App() {
           onOpen={openWechatLogin} onClose={() => window.wechatDesktop?.close().then(refreshWechatStatus)} onSignOut={signOutWechat}
         />}
         {page === 'logs' && <LogsPage />}
-        {page === 'plugins' && <PluginsPage plugins={plugins} onChange={async (id, enabled) => { try { await api(`/plugins/${id}`, { method: 'PATCH', body: { enabled } }); await refresh(); setToast(enabled ? '插件已启用' : '插件已停用'); } catch (error) { setToast(error.message, 'error'); } }} onRefresh={refresh} notify={setToast} />}
+        {page === 'plugins' && <PluginsPage plugins={plugins} onChange={async (id, enabled) => { try { await api(`/plugins/${id}`, { method: 'PATCH', body: { enabled } }); await refresh(); setToast(enabled ? '插件已启用' : '插件已停用'); } catch (error) { setToast(error.message, 'error'); } }} onRefresh={refresh} notify={setToast} onNavigate={choosePage} />}
+        {page === 'plugin-guide' && <PluginGuidePage />}
         {page === 'settings' && <SettingsPage account={account} onSave={async values => { try { const saved = await api('/settings/account', { method: 'PUT', body: values }); await refresh(); setToast('账号设置已保存'); return saved; } catch (error) { setToast(error.message, 'error'); throw error; } }} desktopSupported={Boolean(window.wechatDesktop)} desktopConfig={desktopConfig} onSaveDesktopConfig={saveDesktopConfig} onImportDesktopConfig={importDesktopConfig} desktopConfigBusy={desktopConfigBusy} notify={setToast} />}
       </div>
     </main>
@@ -1004,11 +1007,6 @@ async function validate(input, context) {
   };
 }`;
 
-function CodeLines({ code, startLine = 1 }) {
-  const lines = useMemo(() => highlightJavaScript(code, { maxLines: 1600 }), [code]);
-  return <div className="plugin-code-lines">{lines.map((tokens, index) => <div className="plugin-code-line" key={`line-${index}`}><span>{startLine + index}</span><code>{tokens.map((token, tokenIndex) => <span className={tokenClassName(token.type)} key={`token-${index}-${tokenIndex}`}>{token.text || '\u00a0'}</span>)}</code></div>)}</div>;
-}
-
 function HighlightedCode({ code, overlayRef }) {
   const lines = useMemo(() => highlightJavaScript(code, { maxLines: 2000 }), [code]);
   return <pre className="plugin-code-highlight" ref={overlayRef} aria-hidden="true"><code>{lines.map((tokens, lineIndex) => <span className="plugin-code-highlight-line" key={`highlight-${lineIndex}`}>{tokens.map((token, tokenIndex) => <span className={tokenClassName(token.type)} key={`highlight-token-${lineIndex}-${tokenIndex}`}>{token.text || ''}</span>)}{'\n'}</span>)}</code></pre>;
@@ -1099,10 +1097,10 @@ function PluginEditorDialog({ plugin, onClose, onSaved, notify }) {
   return <div className="modal-scrim"><section className="studio-modal plugin-editor-modal" role="dialog" aria-modal="true" aria-label={editing ? '编辑自定义插件' : '新建自定义插件'}><header className="editor-top"><div><span className="eyebrow">CUSTOM PLUGIN</span><strong>{editing ? '编辑自定义插件' : '新建自定义插件'}</strong></div><button className="icon-button" aria-label="关闭插件编辑器" disabled={busy} onClick={onClose}><X size={17} /></button></header><div className="plugin-editor-body"><div className="plugin-editor-fields"><label className="form-field"><span>插件名称</span><input aria-label="插件名称" value={name} maxLength={40} disabled={busy} onChange={event => setName(event.target.value)} /></label><label className="form-field"><span>插件说明</span><input aria-label="插件说明" value={description} maxLength={160} disabled={busy} onChange={event => setDescription(event.target.value)} /></label></div><div className="plugin-capabilities"><div className="plugin-capabilities-title">插件能力（决定可进入的 Agent 槽位）</div>{PLUGIN_CAPABILITY_OPTIONS.map(option => <label className="plugin-capability" key={option.id}><input type="checkbox" aria-label={`插件能力 ${option.id}`} checked={capabilities.includes(option.id)} disabled={busy} onChange={() => toggleCapability(option.id)} /><span>{option.label}<code>{option.id}</code></span><small>{PLUGIN_CAPABILITY_HINTS[option.id]}</small></label>)}</div><p className="plugin-security-note"><ShieldCheck size={15} />自定义代码只在本机受限上下文运行：拿不到文件、网络与 Node.js 全局对象；声明 model.use 时才会注入受控 context.model。保存前必须通过示例文章试运行。</p><label className="plugin-code-editor"><span>插件代码 · 声明 article.transform 时必须定义 `transform(input, context)` 并返回完整文章对象 · 声明 content.validate 时需定义 `validate(input, context)` 并返回 checks · 实时语法高亮</span><div className="plugin-code-editor-shell"><HighlightedCode code={code} overlayRef={highlightRef} /><textarea aria-label="插件代码" spellCheck="false" wrap="off" autoCapitalize="off" autoCorrect="off" value={code} disabled={busy} onChange={event => setCode(event.target.value)} onScroll={event => { const overlay = highlightRef.current; if (overlay) { overlay.scrollTop = event.currentTarget.scrollTop; overlay.scrollLeft = event.currentTarget.scrollLeft; } }} /></div></label>{error && <p className="inline-error" role="alert">{error}</p>}{result && <section ref={resultRef} className="plugin-test-result"><strong><Check size={14} /> 试运行通过</strong>{result.article && <span>示例正文输出：{String(result.article?.content || '').slice(-140)}</span>}{Array.isArray(result.checks) && <span>质检结果：{checksSummary}</span>}{Array.isArray(result.checks) && <small>{result.checks.map(check => `${check.name}：${check.status}`).join(' · ')}</small>}{Array.isArray(result.logs) && result.logs.length > 0 && <small>{result.logs.join(' · ')}</small>}</section>}</div><footer className="editor-footer"><div className="plugin-editor-actions">{editing && <button className="button danger-button" disabled={busy} onClick={() => setConfirmDelete(true)}><Trash2 size={14} />删除插件</button>}<button className="button secondary-button" disabled={busy} onClick={validate}><Play size={14} />试运行</button><button className="button primary-button" disabled={busy || !name.trim() || !code.trim()} onClick={save}>{busy ? <LoaderCircle size={14} className="spin" /> : <Save size={14} />}{editing ? '保存修改' : '保存插件'}</button></div></footer></section>{confirmDelete && <ConfirmDialog title="删除这个自定义插件？" description="插件代码和启用状态会从本机删除，已生成文章中的修改记录会保留。" confirmLabel="删除插件" busy={busy} onCancel={() => setConfirmDelete(false)} onConfirm={remove} />}</div>;
 }
 
-function PluginsPage({ plugins, onChange, onRefresh, notify }) {
+function PluginsPage({ plugins, onChange, onRefresh, notify, onNavigate }) {
   const types = { 'article-generator':['文章生成','article-generators'], 'article-enhancer':['文章增强','article-enhancers'], 'topic-generator': ['选题生成', 'topic-generators'], source: ['选题来源', 'source'], publisher: ['发布渠道', 'channels'], analyzer: ['内容分析', 'analyzers'] };
   const [codePlugin, setCodePlugin] = useState(null), [editorPlugin, setEditorPlugin] = useState(null);
-  return <><SectionTitle eyebrow="扩展能力 / EXTENSIONS" title="插件中心" subtitle="查看内置插件的具体实现，也可以编写本机文章增强插件。" /><div className="plugin-toolbar"><button className="button primary-button" onClick={() => setEditorPlugin({})}><Plus size={14} />新建自定义插件</button></div><div className="plugin-notice"><div className="notice-icon"><ShieldCheck size={17} /></div><div><strong>代码可读、可写、可验证</strong><span>每个内置插件默认查看按 ID 定位的专属实现片段，也可切换入口函数。自定义插件使用受限上下文，保存前会用示例文章试运行。</span></div></div>{Object.entries(types).map(([type, [title, anchor]]) => <section className="plugin-section" id={anchor} key={type}><div className="section-heading"><div><div className="eyebrow">{type.toUpperCase()} PLUGINS</div><h2>{title}</h2></div><span className="count-label">{plugins.filter(plugin => plugin.manifest.type === type).length} 个插件</span></div><div className="plugin-list">{plugins.filter(plugin => plugin.manifest.type === type).map(plugin => <PluginRow key={plugin.manifest.id} plugin={plugin} onChange={onChange} onViewCode={() => setCodePlugin(plugin)} onEdit={() => setEditorPlugin(plugin)} />)}</div></section>)}{codePlugin && <PluginCodeDialog plugin={codePlugin} onClose={() => setCodePlugin(null)} />}{editorPlugin && <PluginEditorDialog plugin={editorPlugin} onClose={() => setEditorPlugin(null)} onSaved={onRefresh} notify={notify} />}</>;
+  return <><SectionTitle eyebrow="扩展能力 / EXTENSIONS" title="插件中心" subtitle="查看内置插件的具体实现，也可以编写本机文章增强插件。" /><div className="plugin-toolbar"><button className="button secondary-button" aria-label="打开插件开发指南" onClick={() => onNavigate?.('plugin-guide')}><Code2 size={14} />开发指南</button><button className="button primary-button" onClick={() => setEditorPlugin({})}><Plus size={14} />新建自定义插件</button></div><div className="plugin-notice"><div className="notice-icon"><ShieldCheck size={17} /></div><div><strong>代码可读、可写、可验证</strong><span>每个内置插件默认查看按 ID 定位的专属实现片段，也可切换入口函数。自定义插件使用受限上下文，保存前会用示例文章试运行。</span></div></div>{Object.entries(types).map(([type, [title, anchor]]) => <section className="plugin-section" id={anchor} key={type}><div className="section-heading"><div><div className="eyebrow">{type.toUpperCase()} PLUGINS</div><h2>{title}</h2></div><span className="count-label">{plugins.filter(plugin => plugin.manifest.type === type).length} 个插件</span></div><div className="plugin-list">{plugins.filter(plugin => plugin.manifest.type === type).map(plugin => <PluginRow key={plugin.manifest.id} plugin={plugin} onChange={onChange} onViewCode={() => setCodePlugin(plugin)} onEdit={() => setEditorPlugin(plugin)} />)}</div></section>)}{codePlugin && <PluginCodeDialog plugin={codePlugin} onClose={() => setCodePlugin(null)} />}{editorPlugin && <PluginEditorDialog plugin={editorPlugin} onClose={() => setEditorPlugin(null)} onSaved={onRefresh} notify={notify} />}</>;
 }
 
 function PluginRow({ plugin, onChange, onViewCode, onEdit }) {

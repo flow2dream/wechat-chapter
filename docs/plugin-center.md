@@ -2,7 +2,13 @@
 
 插件中心位于侧栏「管理 → 插件中心」。它提供三类能力：查看内置插件的真实代码实现、编写并试运行本机自定义插件，以及让插件按声明能力接入 Agent 工作流。
 
-所有插件调用都经过 `PluginRegistry.invoke()`：注册表按 `manifest.capabilities` 注入统一 `step` / `log` / 受控 `model`，按 action 校验声明权限，并写入 `plugin.invoked` / `plugin.invoke_failed` 审计；工作流只按能力槽位发现插件，不再绑定具体插件 ID。
+所有插件调用都经过 `PluginRegistry.invoke()` → `createPluginContext()`：注册表按 `manifest.capabilities` 构造统一插件上下文，始终提供 `step` / `log`，仅声明 `model.use` 时注入受限 model facade，并按 action 校验声明权限、写入 `plugin.invoked` / `plugin.invoke_failed` 审计；工作流只按能力槽位发现插件，不再绑定具体插件 ID。
+
+## 使用文档 / 开发文档导航
+
+本文件是插件中心的使用文档，覆盖内置插件源码查看、自定义插件编写与试运行、持久化和插件 API。插件开发文档入口是应用内页面：侧栏「管理 → 插件开发」（hash 路由 `#plugin-guide`），插件中心工具栏的「开发指南」按钮也可进入。该页面内容静态写在前端，展示 manifest 契约、capabilities / actions / permissions 对照、统一插件 context、内置与自定义插件示例、Agent 能力槽位、插件 API、测试命令与安全边界。[文章插件](article-plugins.md)与[选题插件](topic-generator-plugins.md)两份 Markdown 文档保留为对应专题的深度说明。
+
+![应用内插件开发指南](images/plugin-development-guide.png)
 
 ## 内置插件源码查看
 
@@ -15,7 +21,7 @@
 
 默认视图按插件 ID 定位定义片段，每个插件看到的都是自己的代码。发布器插件只展示 [server/plugin-registry.js](../server/plugin-registry.js) 中的注册片段；`WechatPublisher` 类属于共享实现，不在源码查看器中展示。
 
-高亮由轻量 tokenizer [src/plugin-syntax.js](../src/plugin-syntax.js) 生成，源码文本按 React 文本节点渲染，源码内容不会作为 HTML 执行。接口为 `GET /api/plugins/:id/source`，内置插件返回 `snippetCode`、`snippetStartLine`、`snippetEndLine`、`snippetFile`、`sourceFile` 与 `entryCode`；自定义插件另返回 `manifest.capabilities`。
+高亮由轻量 tokenizer [src/plugin-syntax.js](../src/plugin-syntax.js) 生成，源码文本按 React 文本节点渲染，源码内容不会作为 HTML 执行。接口为 `GET /api/plugins/:id/source`，内置插件返回 `snippetCode`、`snippetStartLine`、`snippetEndLine`、`snippetFile`、`sourceFile` 与 `entryCode`；自定义插件的 `snippetCode` 与 `entryCode` 都是完整用户代码，并附当前 `manifest`。
 
 ![插件专属实现片段](images/plugin-source.png)
 
@@ -84,7 +90,7 @@ async function validate(input, context) {
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
-| `GET` | `/api/plugins/:id/source` | 查看内置或自定义插件源码；自定义分支包含 `manifest.capabilities` |
+| `GET` | `/api/plugins/:id/source` | 查看内置或自定义插件源码；自定义分支返回完整 `manifest` |
 | `POST` | `/api/plugins/custom/validate` | 按能力用示例文章试运行代码 |
 | `POST` | `/api/plugins/custom` | 校验并保存新插件（含 `capabilities`） |
 | `PUT` | `/api/plugins/custom/:id` | 更新自定义插件（含 `capabilities`） |
@@ -98,5 +104,6 @@ async function validate(input, context) {
 - `node --test server/custom-plugins.test.js`：沙箱、输出校验、capabilities 持久化、注册表与源码读取；
 - `node --test server/plugin-sources.test.js`：按插件 ID 截取专属片段与真实行号；
 - `node --test electron/plugin-syntax.test.js`：关键字、字符串、注释、跨行块注释、模板字符串、原文还原与行数上限；
+- `node --test electron/plugin-guide.test.js`：应用内开发指南的章节、能力/action 表、代码示例与排错表；
 - `node scripts/e2e-api.mjs`：不同插件源码片段差异、源码字段收敛、自定义能力试运行、创建、文章转换、启停、更新、删除的 API 闭环；
-- `npm run test:ui:plugins`：Electron 界面检查，覆盖默认插件专属片段、不同插件片段差异、真实行号、无共享模块按钮、两个视图标签、能力勾选默认值与回显、validate 试运行 checks 摘要、编辑器实时高亮、试运行结果、保存、删除和 390px 布局。
+- `npm run test:ui:plugins`：Electron 界面检查，覆盖默认插件专属片段、不同插件片段差异、真实行号、无共享模块按钮、两个视图标签、应用内开发指南页与代码高亮、能力勾选默认值与回显、validate 试运行 checks 摘要、编辑器实时高亮、试运行结果、保存、删除和 390px 布局。

@@ -41,7 +41,7 @@ npm start
 npm run dev:desktop
 ```
 
-构建 macOS 本地应用目录运行 `npm run build:desktop`；生成 DMG/ZIP 安装包运行 `npm run dist:mac`，产物在 `release/v0.3.0/`。桌面版会启动本地 API，数据默认保存在 Electron 的用户数据目录。开发环境可从项目根目录 `.env` 读取凭据；打包版首次打开后可在“公众号设置”里直接填写，或用原生文件选择器导入本机 `.env`。模型和公众号密钥通过 Electron `safeStorage` 加密在系统用户数据目录中，renderer 不会读取回密钥内容。应用图标源为 `scripts/create-mac-icon.swift`，macOS 可运行 `swift scripts/create-mac-icon.swift` 重新生成 `assets/app.icns`。
+构建 macOS 本地应用目录运行 `npm run build:desktop`；生成 DMG/ZIP 安装包运行 `npm run dist:mac`，产物在 `release/v0.3.1/`。桌面版会启动本地 API，数据默认保存在 Electron 的用户数据目录。开发环境可从项目根目录 `.env` 读取凭据；打包版首次打开后可在“公众号设置”里直接填写，或用原生文件选择器导入本机 `.env`。模型和公众号密钥通过 Electron `safeStorage` 加密在系统用户数据目录中，renderer 不会读取回密钥内容。应用图标源为 `scripts/create-mac-icon.swift`，macOS 可运行 `swift scripts/create-mac-icon.swift` 重新生成 `assets/app.icns`。
 
 公众号内容页支持选取 CSV、XLSX、XLS 导出文件导入。首个工作表/CSV 至少需要“文章标题”列；可选列包括作者、发布时间、文章链接、摘要，以及名称含阅读/分享/收藏/点赞/在看/送达的统计列。文件仅在本机解析，原始文件不上传或保存；文章和指标按账号、来源和采集时间记录。
 
@@ -111,9 +111,9 @@ npm run test:ui:article  # Electron GUI 检查：图文创作工作室
 npm run test:ui:plugins  # Electron GUI 检查：插件源码与自定义编辑器
 ```
 
-`GET /api/health` 返回服务版本，界面左下角显示同一版本号；换了安装包但仍在跑旧进程时可以直接看出来。设置页的「获取可用模型」调用模型服务的 `GET /models` 列出可用模型，点选即回填模型名称（`POST /api/model/models`，支持使用已保存密钥）。侧栏「运行日志」页读取 `GET /api/logs`：记录接口请求、模型调用与任务状态，可按级别和关键词过滤、展开详情、清空；日志不包含密钥与请求正文。`npm test` 目前 378 条用例全绿。`scripts/e2e-api.mjs` 用 34 项断言走通主链路：健康检查 → RSS 抓取生成选题 → 文章增改 → 分页 → 列表摘要 → 写入校验 → 导出/备份 → 创建任务（未配置模型必须明确失败）→ 审批非法状态 400/409 → 删除 → RSS 设置读写 → 调度器状态 → 草稿/封面未配置拒绝 → reconcile → 批量选题（收藏/忽略/恢复/删除、部分失败、参数校验、汇总审计、批量生成）→ 插件源码查看与自定义插件试运行、注册、启停、删除。脚本不联网：模型与 RSS 用本机假服务，公众号凭据留空走「未配置」分支，发布链路明确失败而不伪造成功。
+`GET /api/health` 返回服务版本，界面左下角显示同一版本号；换了安装包但仍在跑旧进程时可以直接看出来。设置页的「获取可用模型」调用模型服务的 `GET /models` 列出可用模型，点选即回填模型名称（`POST /api/model/models`，支持使用已保存密钥）。侧栏「运行日志」页读取 `GET /api/logs`：记录接口请求、模型调用与任务状态，可按级别和关键词过滤、展开详情、清空；日志不包含密钥与请求正文。`npm test` 目前 382 条用例全绿。`scripts/e2e-api.mjs` 用 34 项断言走通主链路：健康检查 → RSS 抓取生成选题 → 文章增改 → 分页 → 列表摘要 → 写入校验 → 导出/备份 → 创建任务（未配置模型必须明确失败）→ 审批非法状态 400/409 → 删除 → RSS 设置读写 → 调度器状态 → 草稿/封面未配置拒绝 → reconcile → 批量选题（收藏/忽略/恢复/删除、部分失败、参数校验、汇总审计、批量生成）→ 插件源码查看与自定义插件试运行、注册、启停、删除。脚本不联网：模型与 RSS 用本机假服务，公众号凭据留空走「未配置」分支，发布链路明确失败而不伪造成功。
 
-`npm run test:ui` 使用隔离的 Electron 页面和演示数据验证公众号统计界面：9 次快照、单次快照、空数据、指标切换、键盘查看快照、分页、失败重试，以及 390 / 1024 / 1440 宽度的布局；同时覆盖文章库分页与删除、编辑器封面与草稿区、unknown 横幅与重新查询、排期横幅与取消、设置页导出/备份/RSS/发布参数开关，以及选题中心多选、全选当前筛选、浮动操作栏、批量收藏/删除/生成与三档宽度无横向溢出。测试不会读取正式数据库；截图输出到临时目录，也可通过 `UI_SCREENSHOT_DIR` 指定保存目录。`npm run test:ui:plugins` 使用真实本机 API 与隔离 SQLite，验证默认插件专属源码片段、真实行号、两个插件片段不同、源码弹窗无共享模块视图、语法高亮、自定义插件编辑器能力勾选、validate 试运行 checks 摘要、试运行结果、保存、二次确认删除与 390px 布局。GUI 检查在缺少显示会话或 Chromium 沙箱受限的环境（含 CI runner）中会打印原因并以 skip 语义退出 0，绝不伪报通过。
+`npm run test:ui` 使用隔离的 Electron 页面和演示数据验证公众号统计界面：9 次快照、单次快照、空数据、指标切换、键盘查看快照、分页、失败重试，以及 390 / 1024 / 1440 宽度的布局；同时覆盖文章库分页与删除、编辑器封面与草稿区、unknown 横幅与重新查询、排期横幅与取消、设置页导出/备份/RSS/发布参数开关，以及选题中心多选、全选当前筛选、浮动操作栏、批量收藏/删除/生成与三档宽度无横向溢出。测试不会读取正式数据库；截图输出到临时目录，也可通过 `UI_SCREENSHOT_DIR` 指定保存目录。`npm run test:ui:plugins` 使用真实本机 API 与隔离 SQLite，验证默认插件专属源码片段、真实行号、两个插件片段不同、源码弹窗无共享模块视图、语法高亮、应用内插件开发指南页、自定义插件编辑器能力勾选、validate 试运行 checks 摘要、试运行结果、保存、二次确认删除与 390px 布局。GUI 检查在缺少显示会话或 Chromium 沙箱受限的环境（含 CI runner）中会打印原因并以 skip 语义退出 0，绝不伪报通过。
 
 CI 配置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：macOS runner + Node 22，依次跑 `npm ci` → `npm test` → `npm run build` → `node scripts/e2e-api.mjs`，GUI 检查单独一个作业，包含统计/导航、图文创作与插件中心三项检查，环境不满足时自动跳过。
 
@@ -174,8 +174,8 @@ CI 配置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：macOS runn
 
 ### 图文创作工作室
 
-文章生成前可选择六套排版样式、自动选用的生成器与配图/润色/标题增强插件。编辑器支持素材上传、统一公众号预览、中文润色前后对比与恢复。可选图片服务在桌面设置中配置；无图片服务也可以上传配图。图片服务除 `b64_json` 外也接受返回 `url`（本机下载并校验 PNG/JPEG 与 8MB 上限），尺寸与张数用 `IMAGE_SIZE` / `IMAGE_COUNT` 控制。插件开发与执行规则见 [文章插件说明](docs/article-plugins.md)；插件中心的源码查看器只展示插件专属片段与入口函数，默认按插件 ID 定位定义片段并显示源文件真实行号，带 JavaScript 语法高亮；也能在软件中编写自定义文章增强插件，可勾选 `article.transform` / `content.validate` / `model.use` 能力，声明 `content.validate` 的插件进入 Agent 质检槽位，编辑器实时着色，规则见 [插件中心说明](docs/plugin-center.md)。界面验证：`node scripts/check-article-ui.cjs` 与 `node scripts/check-plugin-ui.cjs`。
+文章生成前可选择六套排版样式、自动选用的生成器与配图/润色/标题增强插件。编辑器支持素材上传、统一公众号预览、中文润色前后对比与恢复。可选图片服务在桌面设置中配置；无图片服务也可以上传配图。图片服务除 `b64_json` 外也接受返回 `url`（本机下载并校验 PNG/JPEG 与 8MB 上限），尺寸与张数用 `IMAGE_SIZE` / `IMAGE_COUNT` 控制。插件开发与执行规则见 [文章插件说明](docs/article-plugins.md)；插件中心的源码查看器只展示插件专属片段与入口函数，默认按插件 ID 定位定义片段并显示源文件真实行号，带 JavaScript 语法高亮；侧栏「管理 → 插件开发」与插件中心「开发指南」按钮打开应用内开发文档，展示 manifest 契约、能力/权限表、内置与自定义插件示例、Agent 槽位、API 和调试方式；也能在软件中编写自定义文章增强插件，可勾选 `article.transform` / `content.validate` / `model.use` 能力，声明 `content.validate` 的插件进入 Agent 质检槽位，编辑器实时着色，规则见 [插件中心说明](docs/plugin-center.md)。界面验证：`node scripts/check-article-ui.cjs` 与 `node scripts/check-plugin-ui.cjs`。
 
 ## 发布工程
 
-打包、签名、公证与自动更新的现状与待办见 [发布清单](docs/release-checklist.md)。要点：当前只做 macOS；`npm run build:desktop` 产出 `release/v0.3.0/mac-arm64/稿序.app`，`npm run dist:mac` 才产出 DMG/ZIP；未配置 Developer ID 签名与公证（electron-builder 会自动套用本机钥匙串里的 Apple Development 证书，但那不可分发）；未实现自动更新。
+打包、签名、公证与自动更新的现状与待办见 [发布清单](docs/release-checklist.md)。要点：当前只做 macOS；`npm run build:desktop` 产出 `release/v0.3.1/mac-arm64/稿序.app`，`npm run dist:mac` 才产出 DMG/ZIP；未配置 Developer ID 签名与公证（electron-builder 会自动套用本机钥匙串里的 Apple Development 证书，但那不可分发）；未实现自动更新。

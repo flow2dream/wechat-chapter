@@ -61,7 +61,11 @@
 
 ## 开发新插件
 
-这是项目内的开发者扩展接口，目前没有插件安装市场或第三方代码隔离沙箱。可信插件放入 `server/article-plugins/`，在 `createArticlePlugins()` 中注册；不需要改任务编排代码。插件与服务端同进程运行，permissions 仅作声明。
+这是项目内的开发者扩展接口，目前没有插件安装市场或第三方代码隔离沙箱。可信插件放入 `server/article-plugins/`，在 `createArticlePlugins()` 中注册；不需要改任务编排代码。内置插件与服务端同进程运行，属于随应用打包的可信代码。
+
+`permissions` 是 manifest 中的声明数组，自 0.3.0 起由 `PluginRegistry.invoke()` 按 action 默认表校验：action `generate` 需要 `model.generate`，action `transform` 需要 `article.transform`；声明 `model.use` 能力还额外要求 `model.generate`。缺少所需权限时调用抛出「插件 X 未声明执行 action Y 所需权限 Z」。这套校验与自定义插件沙箱同属应用内约束，运行边界是应用进程本身。
+
+`manifest.capabilities` 可选，未声明时按插件 type 推断：`article-generator` 推断为 `['article.generate', 'model.use']`，`article-enhancer` 推断为 `['article.transform', 'model.use']`。`PluginRegistry.findByCapability()` 返回启用且声明该能力的插件，按 `manifest.order` 稳定排序，Agent 工作流按能力槽位发现插件。
 
 ```js
 {
@@ -69,6 +73,7 @@
     id: 'my-generator', name: '我的生成器', version: '1.0.0',
     apiVersion: '1', type: 'article-generator',
     description: '替换整篇文章生成流程', actions: ['generate'],
+    capabilities: ['article.generate', 'model.use'],
     permissions: ['model.generate'], events: [], configSchema: {},
   },
   async execute(action, { topic, profile, options }, context) {
@@ -80,9 +85,15 @@
 }
 ```
 
-增强插件使用 `type: 'article-enhancer'`、`actions: ['transform']`，接收 `{article, options}`，返回 `{...article, content: newContent}`。可调用 `context.model` 和 `context.step(label, asyncAction)`。需保留文章已有元数据。`options` 包含 `styleId`、`generatorId`、`enhancerIds`、`mediaIds`，生成任务还传入 `prompt`。正文最大 100,000 字符；标题、摘要、正文均必须是非空字符串。图片引用使用素材库返回的 `/api/media/{id}/file`。
+所有插件调用统一经过 `PluginRegistry.invoke()` 构造上下文：`context.step` 与 `context.log` 始终可用；只有声明 `model.use` 能力时才注入受限 `context.model`，包含 `generateArticle`、`planArticle`、`refineArticle`、`articleJson` 四个方法，内置配图链使用 `articleJson`，其余模型能力不暴露。
+
+增强插件使用 `type: 'article-enhancer'`、`actions: ['transform']`、`capabilities: ['article.transform', 'model.use']`，接收 `{article, options}`，返回 `{...article, content: newContent}`。可调用 `context.model` 和 `context.step(label, asyncAction)`。需保留文章已有元数据。`options` 包含 `styleId`、`generatorId`、`enhancerIds`、`mediaIds`，生成任务还传入 `prompt`。正文最大 100,000 字符；标题、摘要、正文均必须是非空字符串。图片引用使用素材库返回的 `/api/media/{id}/file`。
 
 创作工作室自动选用最合适的生成器，不再提供生成器下拉框；新增强插件自动出现在选择区及编辑器（素材配图由专用素材控件处理）。插件中心可查看内置实现源码，也可以新增 `article-enhancer` 类型的本机自定义插件；自定义代码在受限上下文中执行，保存前必须用示例文章试运行，详见 [插件中心说明](plugin-center.md)。禁用插件会阻止后续调用。版本号与文章输出一起保存；重跑使用相同选项，但执行当前已注册的插件版本。
+
+### 应用内开发指南
+
+应用内的开发文档入口是侧栏「管理 → 插件开发」（hash 路由 `#plugin-guide`），插件中心工具栏的「开发指南」按钮也可进入。页面内容静态写在前端，展示 manifest 契约、capabilities / actions / permissions 对照、统一插件 context、内置与自定义插件示例、Agent 能力槽位、插件 API、测试命令与安全边界。本 Markdown 文档保留为文章生成与增强插件的专题深度说明，页面内容独立维护。
 
 ## 验证
 

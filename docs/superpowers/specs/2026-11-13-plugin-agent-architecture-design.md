@@ -119,12 +119,16 @@
 
 更新：plugin-sources.test.js、e2e-api.mjs、check-plugin-ui.cjs、README、docs/plugin-center.md。GUI 检查覆盖两标签、无共享模块按钮、能力勾选、validate 试运行结果、390px 布局。
 
-验收结果（0.3.0 全绿）：
+### 0.3.1 应用内开发指南页
 
-- `npm run build`：通过；`npm test`：378 / 378；`node scripts/e2e-api.mjs`：34 / 34
-- `npm run test:ui`、`npm run test:ui:article`、`npm run test:ui:plugins`：全部通过
-- 打包 asar 校验 `plugin-context.js` 与新 UI 字符串；解包服务 `/api/health` 返回 `0.3.0`；能力槽位接口冒烟
-- `codesign --verify --deep --strict`；ZIP；提交
+侧栏「管理 → 插件开发」与插件中心「开发指南」按钮打开同一静态页面，展示 manifest 契约、能力/权限对照、统一 context、内置与自定义插件示例、Agent 槽位、API、测试与安全边界。专题 Markdown 文档保留为深度说明，并同步修正 permissions「仅声明」等旧表述。
+
+验收结果（0.3.1 全绿）：
+
+- `npm run build`：通过；`npm test`：382 / 382；`node scripts/e2e-api.mjs`：34 / 34
+- 三项 GUI 检查全部通过；插件中心 GUI 检查新增开发指南页、代码高亮、章节、表格、侧栏入口与 390px 布局断言
+- 打包 asar、解包服务 `/api/health`、ad-hoc 签名与 ZIP 随发布流程校验
+
 
 ## 风险与对策
 
