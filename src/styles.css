@@ -1644,9 +1644,9 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .plugin-guide-layout { display:grid; grid-template-columns:210px minmax(0,1fr); gap:22px; margin-top:22px; min-width:0; }
 .plugin-guide-nav { position:sticky; top:0; align-self:start; display:flex; flex-direction:column; gap:3px; padding:14px; border:1px solid #e0ebe3; border-radius:12px; background:#fff; max-height:calc(100dvh - 120px); overflow:auto; }
 .plugin-guide-nav strong { margin:0 0 8px; color:#344b3d; font-size:12px; }
-.plugin-guide-nav a { display:flex; align-items:center; gap:8px; padding:7px 8px; border-radius:7px; color:#64796b; font-size:12px; text-decoration:none; }
-.plugin-guide-nav a:hover { color:#28765e; background:#f0f7f2; }
-.plugin-guide-nav a span { color:#9aaba0; font:10px/1 'SFMono-Regular',Consolas,monospace; }
+.plugin-guide-nav-link { display:flex; align-items:center; gap:8px; width:100%; padding:7px 8px; border:0; border-radius:7px; background:transparent; color:#64796b; font:inherit; font-size:12px; text-align:left; text-decoration:none; cursor:pointer; }
+.plugin-guide-nav-link:hover,.plugin-guide-nav-link:focus-visible { color:#28765e; background:#f0f7f2; outline:none; }
+.plugin-guide-nav-link span { color:#9aaba0; font:10px/1 'SFMono-Regular',Consolas,monospace; }
 .plugin-guide-main { min-width:0; }
 .plugin-guide-section { scroll-margin-top:14px; min-width:0; margin-bottom:18px; padding:22px; border:1px solid #e1ebe4; border-radius:12px; background:#fff; }
 .plugin-guide-section-head { display:grid; grid-template-columns:auto minmax(0,1fr); gap:12px; align-items:start; padding-bottom:16px; border-bottom:1px solid #edf2ee; }
@@ -1696,6 +1696,6 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
   .plugin-guide-section { padding:16px 14px; }
   .plugin-guide-section-head { gap:9px; }
   .plugin-guide-section-head h2 { font-size:17px; }
-  .plugin-guide-nav a { padding:6px; font-size:11px; }
+  .plugin-guide-nav-link { width:auto; padding:6px; font-size:11px; }
   .plugin-guide-table { min-width:560px; }
 }

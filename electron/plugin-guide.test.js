@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   PLUGIN_GUIDE_CODE, PLUGIN_GUIDE_NAV, PLUGIN_GUIDE_SECTIONS, PLUGIN_GUIDE_TABLES,
 } from '../src/plugin-guide-data.js';
@@ -40,6 +41,14 @@ test('代码示例覆盖双入口、受控模型与试运行 API', () => {
   assert.match(code, /checks/);
   assert.match(code, /\/\/ /);
   assert.ok(PLUGIN_GUIDE_TABLES.api.rows.some(row => row.includes('/api/plugins/custom/validate')));
+});
+
+test('开发目录使用页内滚动，避免改写全局 hash 路由', () => {
+  const source = readFileSync(new URL('../src/plugin-guide.jsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /href=\{`#guide-/);
+  assert.match(source, /scrollIntoView/);
+  assert.match(source, /data-guide-nav/);
+  assert.doesNotMatch(source, /window\.location\.hash/);
 });
 
 test('排错表覆盖权限、超时与 checks 校验', () => {

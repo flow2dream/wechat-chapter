@@ -31,6 +31,10 @@ function Block({ block }) {
   return null;
 }
 
+function scrollToSection(id) {
+  document.getElementById(`guide-${id}`)?.scrollIntoView({ behavior: 'auto', block: 'start' });
+}
+
 export default function PluginGuidePage() {
   return <div className="plugin-guide" aria-label="插件开发指南">
     <header className="plugin-guide-hero">
@@ -42,7 +46,7 @@ export default function PluginGuidePage() {
     <div className="plugin-guide-layout">
       <nav className="plugin-guide-nav" aria-label="开发指南目录">
         <strong>目录</strong>
-        {PLUGIN_GUIDE_NAV.map((item, index) => <a key={item.id} href={`#guide-${item.id}`}><span>{String(index + 1).padStart(2, '0')}</span>{item.label}</a>)}
+        {PLUGIN_GUIDE_NAV.map((item, index) => <button type="button" className="plugin-guide-nav-link" data-guide-nav={item.id} aria-label={`跳转到${item.label}`} key={item.id} onClick={() => scrollToSection(item.id)}><span>{String(index + 1).padStart(2, '0')}</span>{item.label}</button>)}
       </nav>
       <main className="plugin-guide-main">
         {PLUGIN_GUIDE_SECTIONS.map(section => {

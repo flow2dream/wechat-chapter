@@ -10,6 +10,8 @@
 
 ![应用内插件开发指南](images/plugin-development-guide.png)
 
+目录项使用前端按钮和 `scrollIntoView()` 做页内滚动，保持应用路由 `#plugin-guide`，避免页内锚点改写全局 hash 后跳回首页。
+
 ## 内置插件源码查看
 
 每个插件行都有「查看代码」。源码查看器只有两个视图，弹窗默认打开「插件实现」：
@@ -106,4 +108,4 @@ async function validate(input, context) {
 - `node --test electron/plugin-syntax.test.js`：关键字、字符串、注释、跨行块注释、模板字符串、原文还原与行数上限；
 - `node --test electron/plugin-guide.test.js`：应用内开发指南的章节、能力/action 表、代码示例与排错表；
 - `node scripts/e2e-api.mjs`：不同插件源码片段差异、源码字段收敛、自定义能力试运行、创建、文章转换、启停、更新、删除的 API 闭环；
-- `npm run test:ui:plugins`：Electron 界面检查，覆盖默认插件专属片段、不同插件片段差异、真实行号、无共享模块按钮、两个视图标签、应用内开发指南页与代码高亮、能力勾选默认值与回显、validate 试运行 checks 摘要、编辑器实时高亮、试运行结果、保存、删除和 390px 布局。
+- `npm run test:ui:plugins`：Electron 界面检查，覆盖默认插件专属片段、不同插件片段差异、真实行号、无共享模块按钮、两个视图标签、应用内开发指南页与代码高亮、目录点击保持路由并滚动到目标章节、能力勾选默认值与回显、validate 试运行 checks 摘要、编辑器实时高亮、试运行结果、保存、删除和 390px 布局。
