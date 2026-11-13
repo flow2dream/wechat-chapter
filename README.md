@@ -1,6 +1,6 @@
 # 稿序 · 微信公众号 Agent 内容工作台
 
-基于模块化单体、持久化 SQLite 工作流和插件注册表构建的首版 MVP。当前包含选题、文章、Agent 任务审批、插件管理、公众号设置和审计记录界面。
+基于模块化单体、持久化 SQLite 工作流和插件注册表构建的本地单用户 MVP。当前版本为 1.0.0 首发，包含选题、文章、Agent 任务审批、插件管理、公众号设置和审计记录界面。
 
 ## 日常使用
 
@@ -41,7 +41,7 @@ npm start
 npm run dev:desktop
 ```
 
-构建 macOS 本地应用目录运行 `npm run build:desktop`；生成 DMG/ZIP 安装包运行 `npm run dist:mac`，产物在 `release/v0.3.2/`。桌面版会启动本地 API，数据默认保存在 Electron 的用户数据目录。开发环境可从项目根目录 `.env` 读取凭据；打包版首次打开后可在“公众号设置”里直接填写，或用原生文件选择器导入本机 `.env`。模型和公众号密钥通过 Electron `safeStorage` 加密在系统用户数据目录中，renderer 不会读取回密钥内容。应用图标源为 `scripts/create-mac-icon.swift`，macOS 可运行 `swift scripts/create-mac-icon.swift` 重新生成 `assets/app.icns`。
+构建 macOS 本地应用目录运行 `npm run build:desktop`，产物为 `release/v1.0.0/mac-arm64/稿序.app`；1.0.0 首发的 ZIP 按 [发布清单](docs/release-checklist.md) 的显式 `--prepackaged` 命令产出，路径为 `release/v1.0.0-dist/稿序-1.0.0-arm64-mac.zip`。桌面版会启动本地 API，数据默认保存在 Electron 的用户数据目录。开发环境可从项目根目录 `.env` 读取凭据；打包版首次打开后可在“公众号设置”里直接填写，或用原生文件选择器导入本机 `.env`。模型和公众号密钥通过 Electron `safeStorage` 加密在系统用户数据目录中，renderer 不会读取回密钥内容。应用图标源为 `scripts/create-mac-icon.swift`，macOS 可运行 `swift scripts/create-mac-icon.swift` 重新生成 `assets/app.icns`。
 
 公众号内容页支持选取 CSV、XLSX、XLS 导出文件导入。首个工作表/CSV 至少需要“文章标题”列；可选列包括作者、发布时间、文章链接、摘要，以及名称含阅读/分享/收藏/点赞/在看/送达的统计列。文件仅在本机解析，原始文件不上传或保存；文章和指标按账号、来源和采集时间记录。
 
@@ -80,7 +80,7 @@ npm run dev:desktop
 - 图片服务兼容：除 `b64_json` 外也接受图片服务返回的 `url`（本机下载并校验类型与 8MB 上限），尺寸与张数可用 `IMAGE_SIZE`、`IMAGE_COUNT` 配置。
 - 重启恢复：应用启动时把上次运行中未完成的工作流标记为中断（含步骤与审计），避免界面显示永远在跑的僵尸任务。
 
-此版本是本地单用户 MVP，本轮不做：多租户与登录权限、第三方插件沙箱（外部插件安装与进程隔离）、插件市场、Windows / Linux 打包与发布、macOS Developer ID 签名与公证（打包时会自动套用本机钥匙串里的开发证书，但不可分发）、自动更新。AI 选题建议不是实时资讯采集；没有 Redis/Temporal 之类的分布式 worker，调度器运行在 API 进程内。公众号凭据缺失时，文章会保存到文章库并明确停在草稿就绪状态，不会伪造发布结果。
+此版本（1.0.0 首发）是本地单用户 MVP，本轮不做：多租户与登录权限、第三方插件沙箱（外部插件安装与进程隔离）、插件市场、Windows / Linux 打包与发布、macOS Developer ID 签名与公证（打包时会自动套用本机钥匙串里的开发证书，但不可分发）、自动更新。AI 选题建议不是实时资讯采集；没有 Redis/Temporal 之类的分布式 worker，调度器运行在 API 进程内。公众号凭据缺失时，文章会保存到文章库并明确停在草稿就绪状态，不会伪造发布结果。
 
 ## 插件边界
 
@@ -178,4 +178,4 @@ CI 配置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：macOS runn
 
 ## 发布工程
 
-打包、签名、公证与自动更新的现状与待办见 [发布清单](docs/release-checklist.md)。要点：当前只做 macOS；`npm run build:desktop` 产出 `release/v0.3.2/mac-arm64/稿序.app`，`npm run dist:mac` 才产出 DMG/ZIP；未配置 Developer ID 签名与公证（electron-builder 会自动套用本机钥匙串里的 Apple Development 证书，但那不可分发）；未实现自动更新。
+打包、签名、公证与自动更新的现状与待办见 [发布清单](docs/release-checklist.md)。要点：当前只做 macOS；`npm run build:desktop` 产出 `release/v1.0.0/mac-arm64/稿序.app`，1.0.0 首发的 ZIP 用发布清单里的显式 `--prepackaged` 命令输出到 `release/v1.0.0-dist/`；DMG 需在非受限终端生成；未配置 Developer ID 签名与公证（electron-builder 会自动套用本机钥匙串里的 Apple Development 证书，但那不可分发）；未实现自动更新。

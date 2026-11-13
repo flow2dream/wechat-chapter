@@ -1,7 +1,7 @@
-# 插件能力化与 Agent 槽位发现设计（0.3.0）
+# 插件能力化与 Agent 槽位发现设计
 
 日期：2026-11-13
-状态：已批准并实施（0.3.2）
+状态：已批准并实施（1.0.0 首发）
 
 ## 背景与问题
 
@@ -119,26 +119,23 @@
 
 更新：plugin-sources.test.js、e2e-api.mjs、check-plugin-ui.cjs、README、docs/plugin-center.md。GUI 检查覆盖两标签、无共享模块按钮、能力勾选、validate 试运行结果、390px 布局。
 
-### 0.3.1 应用内开发指南页
+### 应用内开发指南页
 
-侧栏「管理 → 插件开发」与插件中心「开发指南」按钮打开同一静态页面，展示 manifest 契约、能力/权限对照、统一 context、内置与自定义插件示例、Agent 槽位、API、测试与安全边界。专题 Markdown 文档保留为深度说明，并同步修正 permissions「仅声明」等旧表述。
+侧栏「管理 → 插件开发」与插件中心「开发指南」按钮打开同一静态页面，展示 manifest 契约、能力/权限对照、统一 context、内置与自定义插件示例、Agent 槽位、API、测试与安全边界。专题 Markdown 文档保留为深度说明，并同步修正 permissions「仅声明」等旧表述。页面内容静态写在前端，不调用后端 API、不注入 HTML。
 
-验收结果（0.3.1 全绿）：
+### 目录页内滚动
 
-- `npm run build`：通过；`npm test`：382 / 382；`node scripts/e2e-api.mjs`：34 / 34
-- 三项 GUI 检查全部通过；插件中心 GUI 检查新增开发指南页、代码高亮、章节、表格、侧栏入口与 390px 布局断言
-- 打包 asar、解包服务 `/api/health`、ad-hoc 签名与 ZIP 随发布流程校验
+目录项使用按钮式导航，点击后调用 `scrollIntoView()` 滚动到目标章节，保持应用路由 `#plugin-guide`，避免页内锚点改写全局 hash 后跳回首页。单测检查源码不使用会改写全局 hash 的锚点，GUI 断言验证点击目录项后仍停留在插件开发指南页、URL 保持 `#plugin-guide` 且目标章节进入视口。
 
-### 0.3.2 目录页内滚动修复
+### 1.0.0 首发验收结果
 
-目录项从 `#guide-*` 页内锚点改为按钮式导航，点击后调用 `scrollIntoView()` 滚动到目标章节，保持应用路由 `#plugin-guide`。新增单测检查源码不再使用会改写全局 hash 的锚点，新增 GUI 断言验证点击「测试与排错」后仍停留在插件开发指南页、URL 保持 `#plugin-guide` 且目标章节进入视口。
+1.0.0 首发已按以下流程验收与发布：
 
-验收结果（0.3.2 全绿）：
-
-- `npm run build`：通过；`npm test`：383 / 383；`node scripts/e2e-api.mjs`：34 / 34
-- 三项 GUI 检查全部通过；插件中心 GUI 检查覆盖目录点击回归
-- 打包 asar、解包服务 `/api/health`、ad-hoc 签名与 ZIP 随发布流程校验
-
+- `npm run build` 通过；`npm test` 383 / 383 通过；`node scripts/e2e-api.mjs` 34 / 34 通过。
+- 三项 Electron GUI 检查通过：统计/导航、图文创作工作室、插件中心；插件中心 GUI 检查覆盖开发指南页、代码高亮、章节表格、目录点击保持路由与 390px 布局。
+- 已打包 `release/v1.0.0/mac-arm64/稿序.app`；`@electron/asar` 解包 app.asar 后 `package.json` 版本为 1.0.0，解包服务 `GET /api/health` 返回 `version: "1.0.0"`。
+- ad-hoc 签名通过 `codesign --verify --deep --strict`；`release/v1.0.0-dist/稿序-1.0.0-arm64-mac.zip` 已产出并通过 `unzip -t`；打包应用短时驻留检查通过。
+- 提交 Git：commit 信息写明 1.0.0 与产物路径，确认不含 `release/`、`dist/`、`.cache/`、`.env`。
 
 ## 风险与对策
 

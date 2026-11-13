@@ -48,13 +48,13 @@ curl -X PUT http://localhost:3001/api/settings/rss \
 
 ### 与写插件的差异
 
-- `permissions` 声明 `network:rss-feeds`；插件与服务端同进程运行，属于随应用打包的可信代码。自 0.3.0 起 `PluginRegistry.invoke()` 还会按 action 默认表校验声明权限：`generate` 需要 `model.generate`，缺少所需权限时调用抛出错误。`network:rss-feeds` 等细分权限保留在声明中，用于区分插件访问的宿主资源。
+- `permissions` 声明 `network:rss-feeds`；插件与服务端同进程运行，属于随应用打包的可信代码。`PluginRegistry.invoke()` 按 action 默认表校验声明权限：`generate` 需要 `model.generate`，缺少所需权限时调用抛出错误。`network:rss-feeds` 等细分权限保留在声明中，用于区分插件访问的宿主资源。
 - 订阅源 URL 由用户提供，属于可信输入；插件不做域名白名单，也不拦截内网地址（本地单用户 MVP 的已知边界）。
 - 历史记录同样保存插件 ID/名称/版本；`rss.feeds` 变更不会改写过去任务的输入快照。
 
 ## 开发接入
 
-新增服务器模块并在 `createBuiltInPlugins()` 中 `registry.register(plugin)`，重新构建应用即可出现在插件中心和选题选择器。无需修改选题 API 或前端判断分支。当前不支持上传或安装任意第三方脚本；插件为可信服务器代码，与服务端同进程运行。自 0.3.0 起 `PluginRegistry.invoke()` 按 action 默认表校验声明权限，缺少所需权限时抛出错误。
+新增服务器模块并在 `createBuiltInPlugins()` 中 `registry.register(plugin)`，重新构建应用即可出现在插件中心和选题选择器。无需修改选题 API 或前端判断分支。当前不支持上传或安装任意第三方脚本；插件为可信服务器代码，与服务端同进程运行。`PluginRegistry.invoke()` 按 action 默认表校验声明权限，缺少所需权限时抛出错误。
 
 ```js
 export const plugin = {
@@ -84,7 +84,7 @@ export const plugin = {
 
 ## Context 与输出
 
-自 0.3.0 起，所有插件调用统一经过 `PluginRegistry.invoke()` → `createPluginContext()` 构造上下文。宿主通过 `server/topic-research.js` 传入的 `readSnapshots`、`setEvidence`、`generateTopics` 等字段原样保留在 context 中；`step` 与 `log` 由统一上下文始终提供，`step` 优先使用宿主传入的实现，`log` 在宿主未提供时写入应用运行日志。上下文注入受限 `context.model` 的条件是 manifest 声明 `model.use` 能力；topic-generator 类型默认只推断 `topic.generate`，生成器继续使用 `context.generateTopics` 走选题网关。
+所有插件调用统一经过 `PluginRegistry.invoke()` → `createPluginContext()` 构造上下文。宿主通过 `server/topic-research.js` 传入的 `readSnapshots`、`setEvidence`、`generateTopics` 等字段原样保留在 context 中；`step` 与 `log` 由统一上下文始终提供，`step` 优先使用宿主传入的实现，`log` 在宿主未提供时写入应用运行日志。上下文注入受限 `context.model` 的条件是 manifest 声明 `model.use` 能力；topic-generator 类型默认只推断 `topic.generate`，生成器继续使用 `context.generateTopics` 走选题网关。
 
 - `step(id, work)`：记录实际开始、完成、失败时间；不能跳步、重复步骤。最多 10 个步骤，`host-validate` 为宿主保留 ID。
 - `readSnapshots()`：读取本机文章快照，不包含公众号登录凭据。
@@ -100,7 +100,7 @@ export const plugin = {
 
 整批候选都因引用无法匹配被拒时，宿主会自动重新生成（最多 3 次，累计超过 150 秒即停），并在 `run.generationRetry` 里记录当前重试轮次。每次模型调用写入 `run.modelAttempts`（`attempt`、`ok`、`durationMs`、`error`、`modelOutput`），失败界面逐次显示；提前中止的流式响应也保留已收到的正文。选题生成使用 `response_format=json_schema` 严格约束顶层 `topics` 与每个候选的必备字段，统一一条系统提示（字段、引用、重试纠错合并），首次温度 0.3、重试 0.15；网关返回前检查热点与阅读样本引用，缺失或 ID 不存在时直接带原因重试。三次都没通过时错误信息给出候选数量、重试次数，被拒条目在 `rejected[].cited` 中保留模型实际写的引用，便于判断是模型漂移还是输入问题。只要有候选通过校验就正常入库，其余记为 `rejected`。requiresHotspots/Articles 为 true 时必须引用对应证据；存在文章样本时必须引用文章。未知引用会被拒绝，不能用模型虚构来源。宿主统一补全状态、时间、UUID 和插件归属，不接受插件覆盖这些字段。
 
-任务与选题均保存插件 ID、名称、版本。历史记录展示当时插件信息，停用或升级不会改写旧记录。进度、输入、推荐摘要及筛除原因由统一界面展示；这不是模型内部思维过程。旧版没有插件字段的记录仍可查看。
+任务与选题均保存插件 ID、名称、版本。历史记录展示当时插件信息，停用或升级不会改写旧记录。进度、输入、推荐摘要及筛除原因由统一界面展示；这不是模型内部思维过程。早期没有插件字段的记录仍可查看。
 
 ## 应用内开发指南
 

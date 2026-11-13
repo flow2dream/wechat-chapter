@@ -23,7 +23,7 @@
 
 下载沿用 `importMediaFromUrl` 的 HTTPS/逐跳内网校验/8MB/PNG-JPEG magic 校验；页面抓取也限制 HTTPS、跳转、1.5MB 和超时。图片插入到 `illustrationPlan` 指定的章节，没有合格图片时保留文字并记录跳过原因。已用图片键存入 `wechat.usedIllustrations`，跨文章去重。所有来源都写入本机素材库并出现在图片说明中，网络素材标注「发布前请核实授权」。用户已选本机素材时由 `article-media` 插图，`article-illustration` 不重复加图；`articleOptions.illustration:false` 可关闭自动配图。
 
-每次检索都会记录搜索页 URL、候选来源页、图片 URL、相关性分数、模型选择理由和拒绝原因。文章编辑器「配图来源与检索网页」、任务步骤「检索高相关配图」和「运行日志 → media → 配图检索」展示同一份报告；旧版本文章没有这段历史数据，只能看到素材来源。设置 `ILLUSTRATION_OPEN_LIBRARY_ONLY=1` 后，仅允许 `preferredDomains` 中开放图库的官方 CDN。
+每次检索都会记录搜索页 URL、候选来源页、图片 URL、相关性分数、模型选择理由和拒绝原因。文章编辑器「配图来源与检索网页」、任务步骤「检索高相关配图」和「运行日志 → media → 配图检索」展示同一份报告；更早之前生成的文章没有这段历史数据，只能看到素材来源。设置 `ILLUSTRATION_OPEN_LIBRARY_ONLY=1` 后，仅允许 `preferredDomains` 中开放图库的官方 CDN。
 
 公众号草稿创建前会调用微信 `media/uploadimg` 上传正文图片；如果微信拒绝图片或凭据缺失，保留本地文章并显示失败原因。微信正文只显示微信域名的图片，因此：
 
@@ -63,7 +63,7 @@
 
 这是项目内的开发者扩展接口，目前没有插件安装市场或第三方代码隔离沙箱。可信插件放入 `server/article-plugins/`，在 `createArticlePlugins()` 中注册；不需要改任务编排代码。内置插件与服务端同进程运行，属于随应用打包的可信代码。
 
-`permissions` 是 manifest 中的声明数组，自 0.3.0 起由 `PluginRegistry.invoke()` 按 action 默认表校验：action `generate` 需要 `model.generate`，action `transform` 需要 `article.transform`；声明 `model.use` 能力还额外要求 `model.generate`。缺少所需权限时调用抛出「插件 X 未声明执行 action Y 所需权限 Z」。这套校验与自定义插件沙箱同属应用内约束，运行边界是应用进程本身。
+`permissions` 是 manifest 中的声明数组，`PluginRegistry.invoke()` 按 action 默认表校验：action `generate` 需要 `model.generate`，action `transform` 需要 `article.transform`；声明 `model.use` 能力还额外要求 `model.generate`。缺少所需权限时调用抛出「插件 X 未声明执行 action Y 所需权限 Z」。这套校验与自定义插件沙箱同属应用内约束，运行边界是应用进程本身。
 
 `manifest.capabilities` 可选，未声明时按插件 type 推断：`article-generator` 推断为 `['article.generate', 'model.use']`，`article-enhancer` 推断为 `['article.transform', 'model.use']`。`PluginRegistry.findByCapability()` 返回启用且声明该能力的插件，按 `manifest.order` 稳定排序，Agent 工作流按能力槽位发现插件。
 
