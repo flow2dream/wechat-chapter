@@ -63,6 +63,68 @@ test('access_token is cached until it nears expiry', async () => {
   assert.equal(tokenCalls, 2, 'expires_in 过短时不得复用');
 });
 
+test('concurrent refreshes share one token request (single-flight)', async () => {
+  let tokenCalls = 0;
+  const { publisher } = publisherWith(url => {
+    if (url.pathname.endsWith('/token')) {
+      tokenCalls += 1;
+      // 让第二个并发调用有机会也发起刷新：如果实现没有单飞，tokenCalls 会是 2。
+      return new Promise(resolve => setTimeout(() => resolve(ok({ access_token: `t-${tokenCalls}`, expires_in: 7200 })), 20));
+    }
+    return ok({ errcode: 0 });
+  });
+  const [first, second] = await Promise.all([
+    publisher.execute('deleteDraft', { mediaId: 'd1' }),
+    publisher.execute('deleteDraft', { mediaId: 'd2' }),
+  ]);
+  assert.equal(tokenCalls, 1, '并发过期时只允许一次 token 刷新');
+  assert.deepEqual(first, { ok: true, mediaId: 'd1', mode: 'live' });
+  assert.deepEqual(second, { ok: true, mediaId: 'd2', mode: 'live' });
+});
+
+test('a token-state error (40001) refreshes the token and retries once', async () => {
+  let tokenCalls = 0;
+  let draftCalls = 0;
+  const tokens = ['stale-token', 'fresh-token'];
+  const { publisher, requests } = publisherWith(url => {
+    if (url.pathname.endsWith('/token')) { tokenCalls += 1; return ok({ access_token: tokens[tokenCalls - 1] ?? 't', expires_in: 7200 }); }
+    draftCalls += 1;
+    // 第一次（旧 token）被微信判为失效；刷新后重试必须成功。
+    if (draftCalls === 1) return ok({ errcode: 40001, errmsg: 'invalid credential / access_token expired' });
+    return ok({ media_id: `draft-${draftCalls}` });
+  });
+  const result = await publisher.execute('createDraft', { article });
+  assert.equal(result.draftId, 'draft-2', '40001 后必须用新 token 重试成功');
+  assert.equal(tokenCalls, 2, '旧 token 失效后重新刷新一次');
+  assert.equal(draftCalls, 2);
+  const draftRequests = requests.filter(item => item.url.includes('draft/add')).map(item => String(new URL(item.url).searchParams.get('access_token')));
+  assert.deepEqual(draftRequests, ['stale-token', 'fresh-token'], '重试必须携带刷新后的 token');
+});
+
+test('a 40001 retry that still fails surfaces the error and does not loop', async () => {
+  let tokenCalls = 0;
+  let draftCalls = 0;
+  const { publisher } = publisherWith(url => {
+    if (url.pathname.endsWith('/token')) { tokenCalls += 1; return ok({ access_token: `t-${tokenCalls}`, expires_in: 7200 }); }
+    draftCalls += 1;
+    return ok({ errcode: 40001, errmsg: 'invalid credential / access_token expired' });
+  });
+  await assert.rejects(publisher.execute('createDraft', { article }), /invalid credential/);
+  assert.equal(draftCalls, 2, '只重试一次，不无限循环');
+  assert.equal(tokenCalls, 2);
+});
+
+test('non-token errors are not retried', async () => {
+  let draftCalls = 0;
+  const { publisher } = publisherWith(url => {
+    if (url.pathname.endsWith('/token')) return ok({ access_token: 't', expires_in: 7200 });
+    draftCalls += 1;
+    return ok({ errcode: 40007, errmsg: 'invalid media_id' });
+  });
+  await assert.rejects(publisher.execute('createDraft', { article }), /invalid media_id/);
+  assert.equal(draftCalls, 1, '非 token 类错误直接抛出');
+});
+
 test('createDraft rejects missing covers and propagates WeChat errors', async () => {
   const noCover = new WechatPublisher({ appId: 'id', appSecret: 'secret', thumbMediaId: '', fetchImpl: async () => ok({ access_token: 't' }) });
   await assert.rejects(noCover.execute('createDraft', { article }), /缺少草稿封面素材 ID/);
@@ -410,4 +472,161 @@ test('正文图片复用已上传的微信 URL，首次上传会写入缓存', a
     rmSync(dir, { recursive: true, force: true });
     if (previous === undefined) delete process.env.DATA_DIR; else process.env.DATA_DIR = previous;
   }
+});
+
+test('an unresolved submission schedules automatic reconciliation with a backoff', async () => {
+  // 提交成功但首次状态查询仍是中间态：进入 unknown，并安排 3 分钟后自动核对。
+  const store = memoryStore({
+    workflows: [baseWorkflow({ id: 'flow-mid', status: 'awaiting_approval', publication: { draftId: 'd1', status: 'awaiting_approval', draftIdempotencyKey: 'a', publishIdempotencyKey: 'b' } })],
+    articles: [{ id: 'article-1', status: '待审核', title: 't' }],
+  });
+  const agent = createAgentService({
+    registry: { invoke: async (_id, action) => {
+      if (action === 'submitPublish') return { publicationId: 'pub-1', status: 'accepted' };
+      return { status: 'publishing' };
+    } },
+    store, modelGateway: {},
+  });
+  const result = await agent.approveTask('flow-mid', 'approve');
+  assert.equal(result.status, 'unknown');
+  assert.equal(result.publication.publicationId, 'pub-1');
+  assert.equal(result.publication.reconcileAttempts, 0);
+  assert.ok(result.publication.nextReconcileAt, '未定结果必须安排自动核对时间');
+  assert.ok(result.steps.some(step => step.name === '核对发布状态' && /已安排自动核对/.test(step.detail)));
+
+  // 自动核对仍然查不到定论：推进退避，计次 +1，时间推后。
+  const second = await agent.reconcileTask('flow-mid', { actor: 'scheduler' });
+  assert.equal(second.httpStatus, 200);
+  const after = store.getWorkflow('flow-mid');
+  assert.equal(after.status, 'unknown');
+  assert.equal(after.publication.reconcileAttempts, 1);
+  assert.ok(Date.parse(after.publication.nextReconcileAt) > Date.parse(result.publication.nextReconcileAt), '退避时间必须比上一轮更晚');
+  assert.ok(store.audits.some(event => event.action === 'publication.reconciled' && event.actor === 'scheduler'), '自动核对的审计要能和人工核对区分');
+});
+
+test('a submission that throws after acceptance still schedules reconciliation by publish id', async () => {
+  // 提交抛错但 publicationId 已写入：只查不重发，同样安排自动核对。
+  const store = memoryStore({
+    workflows: [baseWorkflow({ id: 'flow-throw-sched', status: 'awaiting_approval', publication: { draftId: 'd1', status: 'awaiting_approval', draftIdempotencyKey: 'a', publishIdempotencyKey: 'b', publicationId: 'pub-x' } })],
+    articles: [{ id: 'article-1', status: '待审核', title: 't' }],
+  });
+  const agent = createAgentService({
+    registry: { invoke: async (_id, action) => { if (action === 'submitPublish') throw new Error('网关超时'); return { status: 'succeeded' }; } },
+    store, modelGateway: {},
+  });
+  const result = await agent.approveTask('flow-throw-sched', 'approve');
+  assert.equal(result.status, 'unknown');
+  assert.ok(result.publication.nextReconcileAt, '已有 publicationId 的未知结果也要安排自动核对');
+  assert.equal(result.publication.reconcileAttempts, 0);
+});
+
+test('repeated unknown results stop automatic reconciliation after the retry cap', async () => {
+  const store = memoryStore({
+    workflows: [baseWorkflow({ id: 'flow-cap', status: 'unknown', publication: { draftId: 'd1', status: 'unknown', publicationId: 'pub-cap', reconcileAttempts: 5 } })],
+    articles: [{ id: 'article-1', status: '待审核', title: 't' }],
+  });
+  const agent = createAgentService({
+    registry: { invoke: async () => ({ status: 'publishing' }) },
+    store, modelGateway: {},
+  });
+  const result = await agent.reconcileTask('flow-cap');
+  assert.equal(result.httpStatus, 200);
+  const after = store.getWorkflow('flow-cap');
+  assert.equal(after.publication.autoReconcileStopped, true);
+  assert.equal(after.publication.nextReconcileAt, undefined, '停用后不得再排队自动核对');
+  assert.ok(after.steps.some(step => step.name === '自动核对已停止' && /不再自动查询/.test(step.detail)), '停用必须留下明确说明');
+});
+
+test('a settled reconcile result clears the automatic schedule', async () => {
+  const store = memoryStore({
+    workflows: [baseWorkflow({ id: 'flow-ok', status: 'unknown', publication: { draftId: 'd1', status: 'unknown', publicationId: 'pub-ok', nextReconcileAt: '2026-11-07T10:00:00.000Z', reconcileAttempts: 2 } })],
+    articles: [{ id: 'article-1', status: '待审核', title: 't' }],
+  });
+  const agent = createAgentService({
+    registry: { invoke: async () => ({ status: 'succeeded' }) },
+    store, modelGateway: {},
+  });
+  const result = await agent.reconcileTask('flow-ok');
+  assert.equal(result.httpStatus, 200);
+  const after = store.getWorkflow('flow-ok');
+  assert.equal(after.status, 'succeeded');
+  assert.equal(after.publication.nextReconcileAt, undefined, '结果落定后自动核对安排必须清除');
+  assert.equal(after.publication.reconcileAttempts, undefined);
+  assert.equal(store.getArticle('article-1').status, '已发布');
+});
+
+test('subscription accounts are blocked from submitPublish with 48001 guidance', async () => {
+  const { publisher, requests } = publisherWith(() => ok({}), { store: { getSetting: () => ({ type: '订阅号' }) } });
+  await assert.rejects(
+    publisher.execute('submitPublish', { draftId: 'draft-1' }),
+    error => {
+      assert.equal(error.errcode, 48001);
+      assert.match(error.action, /仅生成草稿/);
+      return true;
+    },
+  );
+  assert.equal(requests.length, 0, '订阅号在提交前就被拦住，不应发起网络请求');
+});
+
+test('draft-only accounts finish at draft_ready without calling the publish API', async () => {
+  const store = memoryStore({
+    workflows: [baseWorkflow({ id: 'flow-draft-only', status: 'awaiting_approval', publication: { draftId: 'd1', status: 'awaiting_approval', draftIdempotencyKey: 'a', publishIdempotencyKey: 'b' } })],
+    articles: [{ id: 'article-1', status: '待审核', title: 't' }],
+    setting: { type: '服务号', publishMode: 'draft_only' },
+  });
+  let submits = 0;
+  const agent = createAgentService({
+    registry: { invoke: async (_id, action) => { if (action === 'submitPublish') submits += 1; return { status: 'succeeded' }; } },
+    store, modelGateway: {},
+  });
+  const result = await agent.approveTask('flow-draft-only', 'approve');
+  assert.equal(result.status, 'draft_ready');
+  assert.equal(result.publication.status, 'draft_only');
+  assert.equal(submits, 0, '仅草稿模式不能提交发布');
+  assert.ok(result.steps.some(step => step.name === '仅草稿模式' && /草稿箱/.test(step.detail)), '必须告诉用户去后台手动发布');
+  assert.ok(store.audits.some(event => event.action === 'publication.draft_only'));
+  assert.equal(result.publication.nextReconcileAt, undefined, '仅草稿模式不会产生待核对状态');
+});
+
+test('subscription accounts are draft-only even when the stored mode says auto', async () => {
+  const store = memoryStore({
+    workflows: [baseWorkflow({ id: 'flow-sub', status: 'awaiting_approval', publication: { draftId: 'd1', status: 'awaiting_approval', draftIdempotencyKey: 'a', publishIdempotencyKey: 'b' } })],
+    articles: [{ id: 'article-1', status: '待审核', title: 't' }],
+    setting: { type: '订阅号', publishMode: 'auto' },
+  });
+  let submits = 0;
+  const agent = createAgentService({
+    registry: { invoke: async () => { submits += 1; return { status: 'succeeded' }; } },
+    store, modelGateway: {},
+  });
+  const result = await agent.approveTask('flow-sub', 'approve');
+  assert.equal(result.status, 'draft_ready');
+  assert.equal(submits, 0);
+});
+
+test('a WeChat error code marks the publication failed instead of unknown', async () => {
+  const store = memoryStore({
+    workflows: [baseWorkflow({ id: 'flow-rejected', status: 'awaiting_approval', publication: { draftId: 'd1', status: 'awaiting_approval', draftIdempotencyKey: 'a', publishIdempotencyKey: 'b' } })],
+    articles: [{ id: 'article-1', status: '待审核', title: 't' }],
+  });
+  const agent = createAgentService({
+    registry: { invoke: async (_id, action) => {
+      if (action === 'submitPublish') {
+        // 微信明确拒绝：带 errcode 的错误不应该被当成「结果未知」排队自动核对。
+        const error = new Error('[48001] 公众号未获得该接口权限');
+        error.errcode = 48001;
+        error.action = '订阅号不能调用发布接口，请在设置页改为仅生成草稿';
+        throw error;
+      }
+      return { status: 'succeeded' };
+    } },
+    store, modelGateway: {},
+  });
+  const result = await agent.approveTask('flow-rejected', 'approve');
+  assert.equal(result.status, 'failed');
+  assert.equal(result.publication.status, 'failed');
+  assert.equal(result.publication.lastError.errcode, 48001);
+  assert.match(result.steps.at(-1).detail, /订阅号不能调用发布接口/);
+  assert.equal(result.publication.nextReconcileAt, undefined, '明确拒绝不需要自动核对');
+  assert.ok(store.audits.some(event => event.action === 'publication.approve'));
 });

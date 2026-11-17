@@ -2,12 +2,12 @@
 
 本文件记录「稿序」桌面版的打包、签名、公证与自动更新现状与待办。范围限定为 macOS 本地单用户 MVP：**不做** Windows / Linux 打包、**不做**多租户、插件沙箱与插件市场。
 
-版本：`1.0.0`（`package.json` 的 `version` 与 `build.directories.output` 两处同步）。
+版本：`1.1.0`（`package.json` 的 `version` 与 `build.directories.output` 两处同步）。
 
 当前发布产物：
 
-- 应用目录：`release/v1.0.0/mac-arm64/稿序.app`
-- 安装包：`release/v1.0.0-dist/稿序-1.0.0-arm64-mac.zip`
+- 应用目录：`release/v1.1.0/mac-arm64/稿序.app`
+- 安装包：`release/v1.1.0/稿序-1.1.0-arm64-mac.dmg` / `.zip`
 
 ## 1. 打包
 
@@ -23,22 +23,22 @@
 | `build.mac.icon` | `assets/app.icns`（源脚本 `scripts/create-mac-icon.swift`） |
 | `build.mac.target` | `dmg`、`zip` |
 | `build.mac.category` | `public.app-category.productivity` |
-| 输出目录 | `release/v1.0.0/`；1.0.0 首发的 ZIP 使用显式 `--config.directories.output=release/v1.0.0-dist` |
+| 输出目录 | `release/v1.1.0/` |
 
 `asarUnpack` 与 `files` 都保留 `server/**`：服务端代码与 `node:sqlite` 原生模块必须在 asar 之外才能被 Node 子进程加载。测试文件通过 `!**/*.test.js` 排除，避免把用例打进安装包。
 
 ### 命令
 
 ```bash
-npm run build:desktop   # vite build + electron-builder --mac dir → release/v1.0.0/mac-arm64/稿序.app
-npm run dist:mac        # vite build + electron-builder --mac dmg zip → release/v1.0.0/*.dmg / *.zip（本仓库 ZIP 实际用下方显式命令输出到 release/v1.0.0-dist/）
+npm run build:desktop   # vite build + electron-builder --mac dir → release/v1.1.0/mac-arm64/稿序.app
+npm run dist:mac        # vite build + electron-builder --mac dmg zip → release/v1.1.0/*.dmg / *.zip
 ```
 
-`--mac dir` 只产出可运行的 `.app` 目录，不打 DMG/ZIP，用于本地快速验证；`dist:mac` 才产出安装包与增量更新用的 blockmap。在本机受限沙箱内生成 ZIP 的可靠路径是 `--prepackaged <已产出的 .app> --mac zip`（不调用 hdiutil），输出目录用 `--config.directories.output=release/v1.0.0-dist` 指定。
+`--mac dir` 只产出可运行的 `.app` 目录，不打 DMG/ZIP，用于本地快速验证；`dist:mac` 才产出安装包与增量更新用的 blockmap。在本机受限沙箱内生成 ZIP 的可靠路径是 `--prepackaged <已产出的 .app> --mac zip`（不调用 hdiutil），输出目录用 `--config.directories.output=release/v1.1.0` 指定。
 
 ### 打包前检查
 
-1. `npm test` 全绿（当前 383 条）。
+1. `npm test` 全绿（当前 418 条）。
 2. `npm run build` 通过，`dist/` 为最新产物——`electron-builder` 直接拷 `dist/`，不会再跑一次 vite。
 3. `node scripts/e2e-api.mjs` 全通过（34 项断言；真实 server 进程 + 临时 DATA_DIR，不联网）。
 4. `package.json` 的 `version` 与 `build.directories.output` 版本号一致，`package-lock.json` 根 `version` 同步。
@@ -64,8 +64,8 @@ npm run dist:mac        # vite build + electron-builder --mac dmg zip → releas
 **现状：未配置 Developer ID 签名。** 可靠路径是 `CSC_IDENTITY_AUTO_DISCOVERY=false` 打包后补 ad-hoc 签名：
 
 ```bash
-codesign --force --deep --sign - release/v1.0.0/mac-arm64/稿序.app
-codesign --verify --deep --strict release/v1.0.0/mac-arm64/稿序.app
+codesign --force --deep --sign - release/v1.1.0/mac-arm64/稿序.app
+codesign --verify --deep --strict release/v1.1.0/mac-arm64/稿序.app
 ```
 
 ad-hoc 签名产物 `TeamIdentifier=not set`，`Identifier=cn.api.relaycore.wechat-publisher`，只能本机运行，**不可分发**。
@@ -132,10 +132,10 @@ macOS runner 没有可靠的显示会话，Chromium 可能因进程沙箱或 GPU
 
 ## 6. 环境限制与已知坑
 
-本节记录在本机受限沙箱内实测到的限制与结论，适用于 1.0.0 首发的发布流程。
+本节记录在本机受限沙箱内实测到的限制与结论，适用于 1.x 的发布流程。
 
-- **DMG 无法在本机受限沙箱生成**：`hdiutil create` 一律返回「操作不被允许」，最小用例 `hdiutil create -size 5m -fs HFS+ -volname probe probe.dmg` 即复现，与 electron-builder、证书、网络都无关。要在本机产出 DMG，需在**有完整磁盘权限的终端**（非受限沙箱）里执行 `npm run dist:mac` 的 `--mac dmg` 部分。
-- **ZIP 可以生成**：ZIP 目标不调用 hdiutil。用 `--prepackaged <已产出的 .app> --mac zip` 可避开重新打包，产物落在 `release/v1.0.0-dist/`。
+- **DMG 无法在本机受限沙箱生成**：`hdiutil create` 一律返回「操作不被允许」，最小用例 `hdiutil create -size 5m -fs HFS+ -volname probe probe.dmg` 即复现，与 electron-builder、证书、网络都无关。要在本机产出 DMG，需在**有完整磁盘权限的终端**（非受限沙箱）里执行 `npm run dist:mac` 的 `--mac dmg` 部分。1.1.0 打包时已在完整权限会话中直接用 `hdiutil` 生成 DMG，`hdiutil verify` 通过（见 8.1）。
+- **ZIP 可以生成**：ZIP 目标不调用 hdiutil。用 `--prepackaged <已产出的 .app> --mac zip` 可避开重新打包，产物落在 `release/v1.1.0/`。
 - **`ELECTRON_BUILDER_CACHE` 部分生效**：`downloadBuilderToolset()`（7zip、dmgbuild）会读它且要求绝对路径（`path.parse(env).root` 非空才采用），指向工作区可写目录即可成功下载解压；但它对 Electron 二进制下载那条路径不生效。
 - **Electron 二进制下载**：默认走 `@electron/get` 下载缓存，受限环境可能遇到 600 秒超时或 `~/Library/Caches/electron` 写入 EPERM；用 `--config.electronDist=node_modules/electron/dist` 直接使用本机已安装的 Electron 可绕开下载。`--config.electronDist` 是命令行临时覆盖；若要固化需写进 `build.electronDist` 或用 `ELECTRON_OVERRIDE_DIST_PATH`。
 
@@ -157,7 +157,7 @@ macOS runner 没有可靠的显示会话，Chromium 可能因进程沙箱或 GPU
 - [ ] Windows / Linux 打包（本版本明确不做）
 - [ ] 多租户与登录权限、第三方插件沙箱、插件市场（本版本明确不做）
 - [ ] 打包机预置 Electron 与 app-builder 缓存，避免依赖网络（工程化改进）
-- [ ] 在非沙箱终端产出 DMG（`hdiutil` 在受限会话被禁，ZIP 已可用）
+- [x] 在非沙箱终端产出 DMG（1.1.0 已用 `hdiutil` 生成并 `verify` 通过，见 8.1）
 - [ ] 取得 Developer ID 后重签名并公证（当前 ad-hoc 签名产物不可分发）
 - [ ] 补 `package.json` 的 `description` / `author` 与 `build.mac.copyright`
 
@@ -174,6 +174,23 @@ macOS runner 没有可靠的显示会话，Chromium 可能因进程沙箱或 GPU
 7. 提交 Git：commit 信息写明 1.0.0 与产物路径，确认不含 `release/`、`dist/`、`.cache/`、`.env`。
 
 DMG 受限于本机沙箱无法生成，作为待办保留（见第 6、7 节）。
+
+## 8.1 1.1.0 验收结果
+
+1.1.0 在 1.0.0 基础上完成以下验收：
+
+1. `npm version 1.1.0 --no-git-tag-version`，`package.json` 的 `build.directories.output` 改为 `release/v1.1.0`；`npm run build` 通过。
+2. `npm test` 418 / 418 通过；`npm run test:e2e` 34 / 34 通过；`npm run test:ui`、`npm run test:ui:article`、`npm run test:ui:plugins` 全部 PASS。GUI 检查新增 4 条断言：仅草稿任务横幅、设置页发布模式选择存在、订阅号固定 `draft_only`、该选择被禁用。
+3. electron-builder 下载 Electron 超时，改用本机 Electron：`npx electron-builder --mac dir --config.electronDist=node_modules/electron/dist --config.directories.output=release/v1.1.0`，产出 `release/v1.1.0/mac-arm64/稿序.app`，签名身份 `Apple Development: liuflow2dream@163.com (MVM7BV7U92)`，跳过公证；`codesign --verify --deep --strict` 通过。
+4. ZIP 由 `npx electron-builder --prepackaged release/v1.1.0/mac-arm64/稿序.app --mac dmg zip --config.directories.output=release/v1.1.0` 生成，`unzip -t` 返回 `No errors detected`。
+5. DMG 目标因 dmg-builder 工具下载超时失败，改用系统 `hdiutil` 从已签名的 `稿序.app` 加 `/Applications` 符号链接生成拖拽式镜像：`hdiutil create -volname "稿序 1.1.0" -srcfolder <staging> -ov -format UDZO`，`hdiutil verify` 返回 `checksum VALID`，产物 166 MB。
+6. `Info.plist` 的 `CFBundleShortVersionString` / `CFBundleVersion` 均为 `1.1.0`，`CFBundleIdentifier` 为 `cn.api.relaycore.wechat-publisher`；app.asar 内 `package.json` version 1.1.0、main `electron/main.mjs`；app.asar.unpacked/server 含 `wechat-errors.js`、`publish-mode.js`、`mcp-*.js`，未打入 `*.test.js`。
+7. 打包应用直接启动后持续驻留超过 1 小时，无崩溃输出；随后由任务管理器终止。`timeout 12` 无法按预期返回，因为 Electron 主进程忽略 SIGTERM，需用 `SIGKILL` 或图形界面退出。
+
+产物 SHA-256：
+
+- `稿序-1.1.0-arm64-mac.dmg`：`da4d02a24e77027a1ae1be1f01bd2f0f4631f8c87e246ae73c0c794604924f70`
+- `稿序-1.1.0-arm64-mac.zip`：`07f2f59ee7faedf1c349d746d969268a8d245cbbaf05ce927bb1183aa2aa5c16`
 
 ## 9. 启动降级经验
 

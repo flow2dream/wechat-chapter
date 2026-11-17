@@ -72,6 +72,7 @@ const taskFixtures = [
   {id:'task-unknown',kind:'content_request',prompt:'发布结果未知的任务',status:'unknown',steps:[{id:'s1',name:'提交正式发布',status:'waiting',at:'2026-11-07T02:00:00Z',detail:'提交结果不确定'}],approvals:[],createdAt:'2026-11-07T02:00:00Z',updatedAt:'2026-11-07T02:00:00Z',result:{articleId:'article-0'},publication:{draftId:'draft-unknown',status:'unknown'},inputSnapshot:{},scheduledAt:null},
   {id:'task-scheduled',kind:'content_request',prompt:'已排期的任务',status:'scheduled',steps:[{id:'s2',name:'已排期',status:'waiting',at:'2026-11-07T02:00:00Z',detail:'已排期'}],approvals:[],createdAt:'2026-11-07T02:00:00Z',updatedAt:'2026-11-07T02:00:00Z',result:{articleId:'article-0'},publication:{draftId:'draft-scheduled',status:'scheduled',scheduledAt:'2099-01-01T02:30:00.000Z'},scheduledAt:'2099-01-01T02:30:00.000Z',inputSnapshot:{}},
   {id:'task-approval',kind:'content_request',prompt:'等待审批的任务',status:'awaiting_approval',steps:[{id:'s3',name:'创建公众号草稿',status:'completed',at:'2026-11-07T02:00:00Z',detail:'已创建'}],approvals:[],createdAt:'2026-11-07T02:00:00Z',updatedAt:'2026-11-07T02:00:00Z',result:{articleId:'article-0'},publication:{draftId:'draft-approval',status:'awaiting_approval'},inputSnapshot:{}},
+  {id:'task-draft-only',kind:'content_request',prompt:'仅草稿模式的任务',status:'draft_ready',steps:[{id:'s4',name:'仅草稿模式',status:'completed',at:'2026-11-07T02:00:00Z',detail:'仅草稿模式'}],approvals:[],createdAt:'2026-11-07T02:00:00Z',updatedAt:'2026-11-07T02:00:00Z',result:{articleId:'article-0'},publication:{draftId:'draft-only',status:'draft_only'},inputSnapshot:{}},
 ];
 const coverFixtures = [
   {mediaId:'cover-media-1',name:'封面一.png',url:'',createdAt:'2026-11-07T02:00:00Z'},
@@ -463,6 +464,8 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
   assert.ok(await run("Boolean(document.querySelector('input[type=datetime-local][aria-label=\"定时发布时间\"]'))"),'审批栏需有定时时间输入');
   assert.ok(await run("Boolean(document.querySelector('.approval-actions [aria-label=\"立即发布\"]'))"),'审批栏需有立即发布按钮');
   assert.equal(await run("document.querySelector('.approval-actions [aria-label=\"定时发布\"]').disabled"),true,'未选时间时定时发布应禁用');
+  await run("[...document.querySelectorAll('.task-inbox-item')].find(b=>b.textContent.includes('仅草稿模式')).click()");await pause(300);
+  assert.ok(await run("document.querySelector('.success-banner')?.textContent.includes('草稿箱手动发布')"),'仅草稿模式需提示到后台手动发布');
   assert.ok(await run("Boolean(document.querySelector('.scheduler-strip'))"),'任务页需显示调度器状态条');
 
   // ④ 设置页：数据 / RSS / 发布参数
@@ -471,6 +474,9 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
   assert.ok(await run("Boolean(document.querySelector('a[aria-label=\"备份 SQLite 数据库\"][href=\"/api/backup\"]'))"),'设置页需有备份入口');
   assert.ok(await run("document.querySelector('[aria-label=\"RSS 订阅源地址\"]').value.includes('example.com/feed.xml')"),'RSS 输入框应回填已保存订阅源');
   assert.equal(await run("document.querySelectorAll('[role=\"switch\"], button[role=\"switch\"], .toggle').length>=2"),true,'发布参数需有 2 个开关');
+  assert.ok(await run("Boolean(document.querySelector('select[aria-label=\"发布模式\"]'))"),'设置页需有发布模式选择');
+  assert.equal(await run("document.querySelector('select[aria-label=\"发布模式\"]').value"),'draft_only','订阅号应固定为仅生成草稿');
+  assert.equal(await run("document.querySelector('select[aria-label=\"发布模式\"]').disabled"),true,'订阅号时发布模式不可改');
 
   // ⑤ 三档宽度：新增区块都必须可见且不溢出
   for (const [width,height] of [[390,844],[1024,680],[1440,1100]]) {

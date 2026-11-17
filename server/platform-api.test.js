@@ -371,3 +371,66 @@ test('saved RSS feeds reach the plugin: an empty feed list fails research with t
     assert.match(retry.error, /抓取失败/);
   });
 });
+
+test('the scheduler automatically reconciles an uncertain publication end-to-end', async () => {
+  // 发布已提交（有 publicationId）但结果未知：退避时间已过，调度器必须只查不重发，把结果落定。
+  const seedUnknown = `
+    store.saveArticle({id:'article-unknown',title:'未定文章',author:'稿序编辑部',digest:'摘要',content:'正文',status:'待审核'});
+    store.saveWorkflow({id:'flow-unknown',kind:'content_request',prompt:'未定任务',status:'unknown',steps:[],approvals:[],createdAt:'2026-11-01T00:00:00.000Z',result:{articleId:'article-unknown'},publication:{draftId:'draft-unknown',status:'unknown',publicationId:'pub-unknown',reconcileAttempts:0,nextReconcileAt:'2020-01-01T00:00:00.000Z',draftIdempotencyKey:'d1',publishIdempotencyKey:'p1'},inputSnapshot:{}});
+  `;
+  await withServer({ seedScript: seedUnknown, env: { SCHEDULER_INTERVAL_MS: '100' } }, async ({ call }) => {
+    let flow = null;
+    for (let index = 0; index < 60; index += 1) {
+      flow = (await call('/api/tasks/flow-unknown')).body;
+      // 公众号未配置时 queryPublishStatus 会失败：状态保持 unknown，但必须推进退避并留下核对记录。
+      const attempts = flow?.publication?.reconcileAttempts ?? 0;
+      if (attempts >= 1) break;
+      await new Promise(delay => setTimeout(delay, 100));
+    }
+    assert.ok((flow?.publication?.reconcileAttempts ?? 0) >= 1, '调度器必须自动核对结果未知的任务');
+    const audits = (await call('/api/audit')).body;
+    const reconciles = audits.filter(item => item.action === 'publication.reconciled');
+    assert.ok(reconciles.length >= 1, '自动核对必须写审计');
+    assert.ok(reconciles.some(item => item.actor === 'scheduler'), '审计 actor 必须是 scheduler');
+    // 只查不重发：不允许出现第二次提交。
+    const publishes = audits.filter(item => item.action === 'publication.approve');
+    assert.equal(publishes.length, 0, '自动核对不得触发新的提交发布');
+    assert.equal((await call('/api/health')).status, 200);
+  });
+});
+
+test('subscription accounts are normalized to draft-only and cannot be scheduled', async () => {
+  const seedWorkflow = `
+    store.saveArticle({id:'article-sub',title:'订阅号文章',author:'稿序编辑部',digest:'摘要',content:'## 实践 / 正文',status:'待审核'});
+    store.saveWorkflow({id:'flow-sub',kind:'content_request',prompt:'订阅号任务',status:'awaiting_approval',steps:[],approvals:[],createdAt:'2026-11-01T00:00:00.000Z',result:{articleId:'article-sub'},publication:{draftId:'draft-sub',status:'awaiting_approval',draftIdempotencyKey:'d1',publishIdempotencyKey:null},inputSnapshot:{}});
+  `;
+  await withServer({ seedScript: seedWorkflow, env: { SCHEDULER_DISABLED: '1' } }, async ({ call }) => {
+    // 显式要求 auto，但账号类型是订阅号：保存结果必须归一为 draft_only。
+    const saved = await call('/api/settings/account', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: '订阅号测试', type: '订阅号', publishMode: 'auto' }),
+    });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.body.publishMode, 'draft_only');
+    assert.equal((await call('/api/settings/account')).body.publishMode, 'draft_only');
+
+    const future = new Date(Date.now() + 6 * 3600_000).toISOString();
+    const scheduled = await call('/api/tasks/flow-sub/approval', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision: 'approve', scheduledAt: future }),
+    });
+    assert.equal(scheduled.status, 409);
+    assert.match(scheduled.body.error, /仅草稿模式/);
+
+    // 直接确认：不调用微信接口，任务停在草稿已生成。
+    const approved = await call('/api/tasks/flow-sub/approval', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ decision: 'approve' }),
+    });
+    assert.equal(approved.status, 200);
+    assert.equal(approved.body.status, 'draft_ready');
+    assert.equal(approved.body.publication.status, 'draft_only');
+    assert.ok(approved.body.steps.some(step => step.name === '仅草稿模式'));
+    const audit = (await call('/api/audit')).body;
+    assert.ok(audit.some(item => item.action === 'publication.draft_only' && item.targetId === 'flow-sub'));
+    assert.ok(!audit.some(item => item.action === 'publication.approve' && item.targetId === 'flow-sub'), '仅草稿模式不应产生发布审计');
+  });
+});

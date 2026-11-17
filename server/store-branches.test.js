@@ -141,6 +141,34 @@ test('scheduledWorkflows returns only due scheduled workflows ordered by schedul
   assert.equal(result.invalidHasFuture, false, '非法 cutoff 回落到当下，未来排期不应被提前执行');
 });
 
+test('reconcilableWorkflows returns only due uncertain publications with an id', () => {
+  const { output } = inDatabase(`
+    store.saveWorkflow({id:'w-due',status:'unknown',publication:{publicationId:'p1',nextReconcileAt:'2020-12-01T06:00:00.000Z'}});
+    store.saveWorkflow({id:'w-later',status:'unknown',publication:{publicationId:'p2',nextReconcileAt:'2020-12-02T00:00:00.000Z'}});
+    // 没写 nextReconcileAt 的旧记录：视为立即可查
+    store.saveWorkflow({id:'w-legacy',status:'unknown',publication:{publicationId:'p3'}});
+    // 以下都不应进结果：没发布记录、状态已落定、状态不允许核对
+    store.saveWorkflow({id:'w-nopub',status:'unknown',publication:{nextReconcileAt:'2020-01-01T00:00:00.000Z'}});
+    store.saveWorkflow({id:'w-done',status:'succeeded',publication:{publicationId:'p4',nextReconcileAt:'2020-01-01T00:00:00.000Z'}});
+    store.saveWorkflow({id:'w-awaiting',status:'awaiting_approval',publication:{publicationId:'p5',nextReconcileAt:'2020-01-01T00:00:00.000Z'}});
+    // 超过尝试上限已停用自动核对（nextReconcileAt 已被清掉）
+    store.saveWorkflow({id:'w-stopped',status:'unknown',publication:{publicationId:'p6',autoReconcileStopped:true,reconcileAttempts:6}});
+    console.log(JSON.stringify({
+      now: store.reconcilableWorkflows('2020-12-01T12:00:00.000Z').map(item=>item.id),
+      early: store.reconcilableWorkflows('2020-12-01T00:00:00.000Z').map(item=>item.id),
+    }));
+    store.saveWorkflow({id:'w-pub',status:'publishing',publication:{publicationId:'p7',nextReconcileAt:'2020-12-01T06:00:00.000Z'}});
+    console.log(JSON.stringify(store.reconcilableWorkflows('2020-12-01T12:00:00.000Z').map(item=>item.id)));
+  `);
+  const lines = output.trim().split('\n');
+  const result = JSON.parse(lines.at(-2));
+  const publishing = JSON.parse(lines.at(-1));
+  assert.ok(result.now.includes('w-due') && result.now.includes('w-legacy'), '到期与未写退避时间的都进入核对队列');
+  assert.ok(!result.now.includes('w-later') && !result.now.includes('w-nopub') && !result.now.includes('w-done') && !result.now.includes('w-awaiting') && !result.now.includes('w-stopped'), '未到期、无发布记录、已落定与已停用的都不进队列');
+  assert.deepEqual(result.early, ['w-legacy'], '退避时间未到时只查未写退避时间的旧记录');
+  assert.ok(publishing.includes('w-pub'), 'publishing 状态同样可以被安排核对');
+});
+
 test('getWorkflow returns null for unknown ids and saveWorkflow defaults createdAt', () => {
   const { output } = inDatabase(`
     const missing=store.getWorkflow('nope');

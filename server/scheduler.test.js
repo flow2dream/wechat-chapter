@@ -141,3 +141,56 @@ test('overlapping ticks cannot double-publish the same workflow', async () => {
   assert.ok(first.skipped || second.skipped);
   assert.equal(calls, 1);
 });
+// 自动核对用的工作流：结果未定、带发布记录与退避时间。
+const uncertainFlow = (id, nextReconcileAt, status = 'unknown') => ({
+  id, kind: 'content_request', prompt: `未定任务 ${id}`, status, steps: [], approvals: [],
+  createdAt: '2026-11-07T00:00:00.000Z', result: { articleId: `article-${id}` },
+  publication: { draftId: `draft-${id}`, publicationId: `pub-${id}`, status, ...(nextReconcileAt ? { nextReconcileAt } : {}) },
+});
+
+test('scheduler reconciles due uncertain workflows and skips those still backing off', async () => {
+  const store = memoryStore([
+    uncertainFlow('due-1', '2026-11-07T09:30:00.000Z'),
+    uncertainFlow('backing-off', '2026-11-07T10:30:00.000Z'),
+    uncertainFlow('legacy', null), // 旧记录没写退避时间：立即可查
+    { ...uncertainFlow('settled', '2026-11-07T09:00:00.000Z'), status: 'succeeded' },
+    (() => { const noId = uncertainFlow('draft-only', null, 'publishing'); delete noId.publication.publicationId; return noId; })(), // 没有 publicationId：不能自动核对
+  ]);
+  delete store.scheduledWorkflows; // 走 workflows() 回退分支，同时验证 fallback 路径
+  const reconciled = [];
+  const scheduler = createScheduler({
+    store, publishDue: async () => {}, reconcileDue: async workflow => { reconciled.push(workflow.id); },
+    disabled: true, now: () => new Date('2026-11-07T10:00:00.000Z'),
+  });
+  const result = await scheduler.tick({ recovered: false });
+  assert.deepEqual(reconciled.sort(), ['due-1', 'legacy'], '只核对退避已到或未写退避时间的未定任务');
+  assert.equal(result.reconciled, 2);
+  assert.equal(result.failed, 0);
+});
+
+test('scheduler reconcile failures are audited without crashing the tick', async () => {
+  const store = memoryStore([uncertainFlow('broken', '2026-11-07T09:00:00.000Z')]);
+  const scheduler = createScheduler({
+    store, publishDue: async () => {}, reconcileDue: async () => { throw new Error('查询接口不可用'); },
+    disabled: true, now: () => new Date('2026-11-07T10:00:00.000Z'),
+  });
+  const result = await scheduler.tick({ recovered: false });
+  assert.equal(result.reconciled, 0);
+  assert.equal(result.failed, 1);
+  assert.ok(store.audits.some(event => event.action === 'scheduler.reconcile_failed' && /查询接口不可用/.test(event.detail)));
+});
+
+test('overlapping ticks cannot double-reconcile the same workflow', async () => {
+  const store = memoryStore([uncertainFlow('once-more', '2026-11-07T09:00:00.000Z')]);
+  let calls = 0;
+  const scheduler = createScheduler({
+    store,
+    publishDue: async () => {},
+    reconcileDue: async () => { calls += 1; await new Promise(resolve => setTimeout(resolve, 20)); },
+    disabled: true,
+    now: () => new Date('2026-11-07T10:00:00.000Z'),
+  });
+  const [first, second] = await Promise.all([scheduler.tick(), scheduler.tick()]);
+  assert.ok(first.skipped || second.skipped);
+  assert.equal(calls, 1);
+});

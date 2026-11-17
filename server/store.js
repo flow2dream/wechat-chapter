@@ -195,6 +195,17 @@ export const store = {
         AND json_extract(data, '$.publication.scheduledAt') <= ?
       ORDER BY json_extract(data, '$.publication.scheduledAt') ASC`).all(cutoff).map(row => JSON.parse(row.data));
   },
+  // 自动核对：发布中/核对中/未知结果、带 publicationId、退避时间已到且未停用的工作流。
+  // 没写 nextReconcileAt 的旧记录视作立即可查；超过上限停用后写 autoReconcileStopped，不再进队列。
+  reconcilableWorkflows(nowIso = new Date().toISOString()) {
+    const cutoff = Number.isFinite(Date.parse(nowIso)) ? new Date(Date.parse(nowIso)).toISOString() : new Date().toISOString();
+    return db.prepare(`SELECT data FROM workflows
+      WHERE json_extract(data, '$.status') IN ('publishing', 'reconciling', 'unknown')
+        AND json_extract(data, '$.publication.publicationId') IS NOT NULL
+        AND COALESCE(json_extract(data, '$.publication.autoReconcileStopped'), 0) = 0
+        AND COALESCE(json_extract(data, '$.publication.nextReconcileAt'), '1970-01-01T00:00:00.000Z') <= ?
+      ORDER BY COALESCE(json_extract(data, '$.publication.nextReconcileAt'), json_extract(data, '$.updated_at')) ASC`).all(cutoff).map(row => JSON.parse(row.data));
+  },
   getWorkflow(id) {
     const row = db.prepare('SELECT data FROM workflows WHERE id = ?').get(id);
     return row ? JSON.parse(row.data) : null;

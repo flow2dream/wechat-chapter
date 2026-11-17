@@ -1,5 +1,6 @@
 import {renderArticle} from './article-renderer.js';
 import {readMedia} from './article-media.js';
+import { createWechatError } from './wechat-errors.js';
 import { marked } from 'marked';
 import sanitizeHtml from 'sanitize-html';
 
@@ -33,6 +34,8 @@ export class WechatPublisher {
     this.store = store;
     this.token = null;
     this.tokenExpiresAt = 0;
+    // token 刷新单飞：并发请求共享同一个进行中的刷新 Promise，避免互相顶掉对方的 token。
+    this.tokenInFlight = null;
   }
 
   get configured() {
@@ -47,43 +50,100 @@ export class WechatPublisher {
     if (!this.configured) throw new Error('公众号接口未配置；请设置 WECHAT_APP_ID 和 WECHAT_APP_SECRET');
   }
 
+  // 微信侧 token 状态类错误：刷新 token 后重试一次即可恢复。
+  static #tokenErrorCodes = new Set([40001, 40014, 41001, 42001]);
+  #isTokenError(payload) {
+    return Boolean(payload && WechatPublisher.#tokenErrorCodes.has(Number(payload.errcode)));
+  }
+
+  #clearToken() {
+    this.token = null;
+    this.tokenExpiresAt = 0;
+  }
+
+  // 统一的 token 感知请求：第一次尝试返回 token 状态类错误（40001/40014/41001/42001）时
+  // 清空缓存、刷新一次 token 再重试一遍同一请求，仍失败才把错误抛给调用方。
+  // 并发场景里多个调用各自刷新 token 会互相顶掉对方，导致后续请求 40001；单飞 + 重试消除这一故障。
+  async #tokenRequest(send) {
+    const first = await send(await this.#accessToken());
+    if (this.#isTokenError(first.payload)) {
+      this.#clearToken();
+      const second = await send(await this.#accessToken());
+      return second;
+    }
+    return first;
+  }
+
   async #accessToken() {
     this.#requireCredentials();
-    if (this.token && this.tokenExpiresAt > Date.now() + 60_000) return this.token;
-    const url = new URL('https://api.weixin.qq.com/cgi-bin/token');
-    url.searchParams.set('grant_type', 'client_credential');
-    url.searchParams.set('appid', this.appId);
-    url.searchParams.set('secret', this.appSecret);
-    const response = await this.fetch(url, { signal: AbortSignal.timeout(30_000) });
-    const payload = await response.json();
-    if (!response.ok || payload.errcode || !payload.access_token) throw new Error(payload.errmsg || `获取公众号 access_token 失败（HTTP ${response.status}）`);
-    this.token = payload.access_token;
-    this.tokenExpiresAt = Date.now() + Number(payload.expires_in ?? 7200) * 1000;
-    return this.token;
+    // 提前 5 分钟视为过期：微信旧 token 保留 5 分钟宽限，跨进程或时钟偏差下比 60 秒更稳。
+    if (this.token && this.tokenExpiresAt > Date.now() + 300_000) return this.token;
+    if (this.tokenInFlight) return this.tokenInFlight;
+    this.tokenInFlight = (async () => {
+      const url = new URL('https://api.weixin.qq.com/cgi-bin/token');
+      url.searchParams.set('grant_type', 'client_credential');
+      url.searchParams.set('appid', this.appId);
+      url.searchParams.set('secret', this.appSecret);
+      const response = await this.fetch(url, { signal: AbortSignal.timeout(30_000) });
+      const payload = await response.json();
+      if (!response.ok || payload.errcode || !payload.access_token) throw createWechatError(payload, { status: response.status, fallback: '获取公众号 access_token 失败' });
+      this.token = payload.access_token;
+      this.tokenExpiresAt = Date.now() + Number(payload.expires_in ?? 7200) * 1000;
+      return this.token;
+    })();
+    try {
+      return await this.tokenInFlight;
+    } catch (error) {
+      // 刷新失败（含并发方一起失败）后清空 token，让下一次调用重新尝试而不是带着坏 token 走完有效期。
+      this.#clearToken();
+      throw error;
+    } finally {
+      this.tokenInFlight = null;
+    }
   }
 
   async #post(endpoint, body) {
+    const { response, payload } = await this.#tokenRequest(token => {
+      const url = new URL(`https://api.weixin.qq.com/cgi-bin/${endpoint}`);
+      url.searchParams.set('access_token', token);
+      return this.#sendJson(url, body);
+    });
+    if (!response.ok || payload.errcode) throw createWechatError(payload, { status: response.status, fallback: '微信公众号接口失败' });
+    return payload;
+  }
+
+  async #get(endpoint, params = {}) {
+    const { response, payload } = await this.#tokenRequest(token => {
+      const url = new URL(`https://api.weixin.qq.com/cgi-bin/${endpoint}`);
+      url.searchParams.set('access_token', token);
+      for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
+      return this.#send(url);
+    });
+    if (!response.ok || payload.errcode) throw createWechatError(payload, { status: response.status, fallback: '微信公众号接口失败' });
+    return payload;
+  }
+
+  // 表单上传（uploadimg / add_material）也走 token 重试，路径与 JSON 接口一致。
+  async #postForm(endpoint, token, formData, timeoutMs) {
     const url = new URL(`https://api.weixin.qq.com/cgi-bin/${endpoint}`);
-    url.searchParams.set('access_token', await this.#accessToken());
+    url.searchParams.set('access_token', token);
+    const response = await this.fetch(url, { method: 'POST', body: formData, signal: AbortSignal.timeout(timeoutMs) });
+    return { response, payload: await response.json() };
+  }
+
+  async #sendJson(url, body) {
     const response = await this.fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(30_000),
       body: JSON.stringify(body),
     });
-    const payload = await response.json();
-    if (!response.ok || payload.errcode) throw new Error(payload.errmsg || `微信公众号接口失败（HTTP ${response.status}）`);
-    return payload;
+    return { response, payload: await response.json() };
   }
 
-  async #get(endpoint, params = {}) {
-    const url = new URL(`https://api.weixin.qq.com/cgi-bin/${endpoint}`);
-    url.searchParams.set('access_token', await this.#accessToken());
-    for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
+  async #send(url) {
     const response = await this.fetch(url, { signal: AbortSignal.timeout(30_000) });
-    const payload = await response.json();
-    if (!response.ok || payload.errcode) throw new Error(payload.errmsg || `微信公众号接口失败（HTTP ${response.status}）`);
-    return payload;
+    return { response, payload: await response.json() };
   }
 
   // Comment permissions are account-level and optional: a missing setting keeps WeChat's default (closed).
@@ -124,13 +184,13 @@ export class WechatPublisher {
         const cached=imageCache?.[cacheKey];
         const wechatUrl=/^https:\/\/(?:[a-z0-9-]+\.)*qpic\.cn\//i.test(cached||'') ? cached : null;
         if(wechatUrl){imageMap.set(match[0],wechatUrl);continue;}
-        const url=new URL('https://api.weixin.qq.com/cgi-bin/media/uploadimg');
-        url.searchParams.set('access_token',await this.#accessToken());
-        const body=new FormData();body.append('media',new Blob([image.buffer],{type:image.mime}),image.id+(image.mime==='image/png'?'.png':'.jpg'));
-        const response=await this.fetch(url,{method:'POST',body,signal:AbortSignal.timeout(30000)});
-        const result=await response.json();
-        if(!response.ok||result.errcode||!/^https?:\/\/(?:[a-z0-9-]+\.)*qpic\.cn\//i.test(result.url||''))throw new Error(result.errmsg||'正文图片上传失败，原文已保留');
-        const uploaded=result.url.replace(/^http:/,'https:');
+        const uploaded = await this.#tokenRequest(token => {
+          const body=new FormData();body.append('media',new Blob([image.buffer],{type:image.mime}),image.id+(image.mime==='image/png'?'.png':'.jpg'));
+          return this.#postForm('media/uploadimg', token, body, 30000);
+        }).then(({response,payload})=>{
+          if(!response.ok||payload.errcode||!/^https?:\/\/(?:[a-z0-9-]+\.)*qpic\.cn\//i.test(payload.url||''))throw createWechatError(payload, { status: response.status, fallback: '正文图片上传失败，原文已保留' });
+          return payload.url.replace(/^http:/,'https:');
+        });
         imageMap.set(match[0],uploaded);
         if(this.store?.saveSetting && imageCache && typeof imageCache==='object'){imageCache[cacheKey]=uploaded;cacheDirty.value=true;}
       }
@@ -153,6 +213,11 @@ export class WechatPublisher {
     }
     if (action === 'submitPublish') {
       this.#requireCredentials();
+      // 订阅号没有发布接口权限（微信返回 48001）：在提交前拦截，给出可执行的处置而不是让用户对着错误码猜。
+      const accountType = this.store?.getSetting?.('account', {})?.type;
+      if (accountType === '订阅号') {
+        throw createWechatError({ errcode: 48001, errmsg: '订阅号不支持 API 发布' });
+      }
       const result = await this.#post('freepublish/submit', { media_id: input.draftId });
       if (!result.publish_id) throw new Error('微信公众号未返回 publish_id');
       return { publicationId: result.publish_id, status: 'accepted', mode: 'live' };
@@ -196,14 +261,15 @@ export class WechatPublisher {
       const isPng = buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
       const isJpeg = buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255;
       if (!isPng && !isJpeg) throw new Error('封面仅支持 PNG/JPEG 图片');
-      const url = new URL('https://api.weixin.qq.com/cgi-bin/material/add_material');
-      url.searchParams.set('access_token', await this.#accessToken());
-      url.searchParams.set('type', 'image');
-      const body = new FormData();
-      body.append('media', new Blob([buffer], { type: isPng ? 'image/png' : 'image/jpeg' }), `cover.${isPng ? 'png' : 'jpg'}`);
-      const response = await this.fetch(url, { method: 'POST', body, signal: AbortSignal.timeout(60_000) });
-      const result = await response.json();
-      if (!response.ok || result.errcode || !result.media_id) throw new Error(result.errmsg || '封面素材上传失败');
+      const { response, payload: result } = await this.#tokenRequest(token => {
+        const url = new URL('https://api.weixin.qq.com/cgi-bin/material/add_material');
+        url.searchParams.set('access_token', token);
+        url.searchParams.set('type', 'image');
+        const body = new FormData();
+        body.append('media', new Blob([buffer], { type: isPng ? 'image/png' : 'image/jpeg' }), `cover.${isPng ? 'png' : 'jpg'}`);
+        return this.fetch(url, { method: 'POST', body, signal: AbortSignal.timeout(60_000) }).then(async sent => ({ response: sent, payload: await sent.json() }));
+      });
+      if (!response.ok || result.errcode || !result.media_id) throw createWechatError(result, { status: response.status, fallback: '封面素材上传失败' });
       return { mediaId: result.media_id, url: String(result.url ?? '').replace(/^http:/, 'https:'), mode: 'live' };
     }
     throw new Error(`Unsupported publisher action: ${action}`);

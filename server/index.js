@@ -16,6 +16,7 @@ import { dirname, join, resolve } from 'node:path';
 import { store } from './store.js';
 import { createBuiltInPlugins } from './plugin-registry.js';
 import { createAgentService, recoverInterruptedWorkflows } from './agent.js';
+import { resolvePublishMode } from './publish-mode.js';
 import { ModelGateway } from './model-gateway.js';
 import { WechatPublisher } from './wechat-publisher.js';
 import { validateWechatSyncPayload } from './wechat-sync.js';
@@ -65,7 +66,10 @@ function schedulingPublisher() {
     }
   };
 }
-const scheduler = createScheduler({ store, publishDue: schedulingPublisher(), intervalMs: Number(process.env.SCHEDULER_INTERVAL_MS ?? 30_000) });
+// 自动核对：只按 publicationId 回查微信状态（agent.reconcileTask 只查不重发），
+// 与人工点「重新查询发布状态」走同一条代码路径；actor 记为 scheduler 便于审计区分。
+const schedulingReconciler = workflow => agent.reconcileTask(workflow.id, { actor: 'scheduler' });
+const scheduler = createScheduler({ store, publishDue: schedulingPublisher(), reconcileDue: schedulingReconciler, intervalMs: Number(process.env.SCHEDULER_INTERVAL_MS ?? 30_000) });
 const here = dirname(fileURLToPath(import.meta.url));
 // 服务版本：界面与接口都暴露它，避免「装了新版但跑的是旧进程」这种误判。
 const serviceVersion = (() => {
@@ -462,6 +466,10 @@ app.post('/api/tasks/:id/approval', async (request, response) => {
     const at = Date.parse(scheduledAt);
     if (!Number.isFinite(at)) return response.status(400).json({ error: '定时发布时间格式无效，请使用 ISO 时间' });
     if (at > Date.now()) {
+      // 仅草稿模式没有可调用的发布接口，排期到点也无法发布，直接拒绝而不是排进队列。
+      if (resolvePublishMode(store.getSetting('account', {})) === 'draft_only') {
+        return response.status(409).json({ error: '当前账号为仅草稿模式，不能设置定时发布；请确认草稿后到公众号后台手动发布。' });
+      }
       const workflow = store.getWorkflow(request.params.id);
       if (!workflow || workflow.status !== 'awaiting_approval') return response.status(409).json({ error: '任务当前不在待审批状态' });
       const iso = new Date(at).toISOString();
@@ -482,7 +490,8 @@ app.post('/api/tasks/:id/approval', async (request, response) => {
     const workflow = await agent.approveTask(request.params.id, decision);
     return response.json(workflow);
   } catch (error) {
-    return response.status(409).json({ error: error.message });
+    // 带上 errcode 与处置建议：前端直接展示 action，用户知道下一步该做什么。
+    return response.status(409).json({ error: error.message, errcode: error.errcode ?? null, action: error.action ?? '' });
   }
 });
 
@@ -584,15 +593,19 @@ app.patch('/api/plugins/:id', (request, response) => {
   }
 });
 
-app.get('/api/settings/account', (_request, response) => response.json({
-  ...store.getSetting('account', { name: '稿序实验室', type: '服务号' }),
-  mode: wechatPublisher.ready ? 'live' : 'developer',
-  connected: wechatPublisher.ready,
-  credentialConfigured: wechatPublisher.configured,
-  coverConfigured: Boolean(wechatPublisher.thumbMediaId),
-  publisherReady: wechatPublisher.ready,
-  modelConfigured: modelGateway.configured,
-}));
+app.get('/api/settings/account', (_request, response) => {
+  const account = store.getSetting('account', { name: '稿序实验室', type: '服务号' });
+  return response.json({
+    ...account,
+    publishMode: resolvePublishMode(account),
+    mode: wechatPublisher.ready ? 'live' : 'developer',
+    connected: wechatPublisher.ready,
+    credentialConfigured: wechatPublisher.configured,
+    coverConfigured: Boolean(wechatPublisher.thumbMediaId),
+    publisherReady: wechatPublisher.ready,
+    modelConfigured: modelGateway.configured,
+  });
+});
 app.put('/api/settings/account', (request, response) => {
   const current = store.getSetting('account', { name: '稿序实验室', type: '服务号' });
   const flag = (value, fallback) => (value === 0 || value === 1 || value === '0' || value === '1' ? Number(value) : fallback);
@@ -600,14 +613,17 @@ app.put('/api/settings/account', (request, response) => {
     ...current,
     name: String(request.body.name ?? current.name).slice(0, 80),
     type: ['服务号', '订阅号'].includes(request.body.type) ? request.body.type : current.type,
+    publishMode: ['auto', 'draft_only'].includes(request.body.publishMode) ? request.body.publishMode : (current.publishMode === 'draft_only' ? 'draft_only' : 'auto'),
     profile: String(request.body.profile ?? '').slice(0, 500),
     needOpenComment: flag(request.body.needOpenComment, current.needOpenComment ?? 0),
     onlyFansCanComment: flag(request.body.onlyFansCanComment, current.onlyFansCanComment ?? 0),
     releaseApprovalRequired: true,
   };
+  // 订阅号没有发布接口权限，存下来的模式也归一为仅草稿，避免设置页与实际行为不一致。
+  account.publishMode = resolvePublishMode(account);
   store.saveSetting('account', account);
-  store.addAudit({ id: randomUUID(), action: 'account.settings_updated', actor: 'workspace-owner', targetId: 'wechat-account', detail: account.name, createdAt: new Date().toISOString() });
-  return response.json({ ...account, mode: wechatPublisher.ready ? 'live' : 'developer', connected: wechatPublisher.ready, credentialConfigured: wechatPublisher.configured, coverConfigured: Boolean(wechatPublisher.thumbMediaId), publisherReady: wechatPublisher.ready, modelConfigured: modelGateway.configured });
+  store.addAudit({ id: randomUUID(), action: 'account.settings_updated', actor: 'workspace-owner', targetId: 'wechat-account', detail: `${account.name} · ${account.type} · ${account.publishMode}`, createdAt: new Date().toISOString() });
+  return response.json({ ...account, publishMode: resolvePublishMode(account), mode: wechatPublisher.ready ? 'live' : 'developer', connected: wechatPublisher.ready, credentialConfigured: wechatPublisher.configured, coverConfigured: Boolean(wechatPublisher.thumbMediaId), publisherReady: wechatPublisher.ready, modelConfigured: modelGateway.configured });
 });
 
 app.get('/api/audit', (_request, response) => response.json(store.audit().slice(0, 100)));

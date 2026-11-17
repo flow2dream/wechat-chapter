@@ -1,6 +1,6 @@
 # 稿序 · 微信公众号 Agent 内容工作台
 
-基于模块化单体、持久化 SQLite 工作流和插件注册表构建的本地单用户 MVP。当前版本为 1.0.0 首发，包含选题、文章、Agent 任务审批、插件管理、公众号设置和审计记录界面。
+基于模块化单体、持久化 SQLite 工作流和插件注册表构建的本地单用户 MVP。当前版本为 1.1.0，包含选题、文章、Agent 任务审批、插件管理、公众号设置和审计记录界面。
 
 ## 日常使用
 
@@ -41,7 +41,7 @@ npm start
 npm run dev:desktop
 ```
 
-构建 macOS 本地应用目录运行 `npm run build:desktop`，产物为 `release/v1.0.0/mac-arm64/稿序.app`；1.0.0 首发的 ZIP 按 [发布清单](docs/release-checklist.md) 的显式 `--prepackaged` 命令产出，路径为 `release/v1.0.0-dist/稿序-1.0.0-arm64-mac.zip`。桌面版会启动本地 API，数据默认保存在 Electron 的用户数据目录。开发环境可从项目根目录 `.env` 读取凭据；打包版首次打开后可在“公众号设置”里直接填写，或用原生文件选择器导入本机 `.env`。模型和公众号密钥通过 Electron `safeStorage` 加密在系统用户数据目录中，renderer 不会读取回密钥内容。应用图标源为 `scripts/create-mac-icon.swift`，macOS 可运行 `swift scripts/create-mac-icon.swift` 重新生成 `assets/app.icns`。
+构建 macOS 本地应用目录运行 `npm run build:desktop`，产物为 `release/v1.1.0/mac-arm64/稿序.app`；1.1.0 的安装包按 [发布清单](docs/release-checklist.md) 的命令产出到 `release/v1.1.0/`。桌面版会启动本地 API，数据默认保存在 Electron 的用户数据目录。开发环境可从项目根目录 `.env` 读取凭据；打包版首次打开后可在“公众号设置”里直接填写，或用原生文件选择器导入本机 `.env`。模型和公众号密钥通过 Electron `safeStorage` 加密在系统用户数据目录中，renderer 不会读取回密钥内容。应用图标源为 `scripts/create-mac-icon.swift`，macOS 可运行 `swift scripts/create-mac-icon.swift` 重新生成 `assets/app.icns`。
 
 公众号内容页支持选取 CSV、XLSX、XLS 导出文件导入。首个工作表/CSV 至少需要“文章标题”列；可选列包括作者、发布时间、文章链接、摘要，以及名称含阅读/分享/收藏/点赞/在看/送达的统计列。文件仅在本机解析，原始文件不上传或保存；文章和指标按账号、来源和采集时间记录。
 
@@ -80,7 +80,7 @@ npm run dev:desktop
 - 图片服务兼容：除 `b64_json` 外也接受图片服务返回的 `url`（本机下载并校验类型与 8MB 上限），尺寸与张数可用 `IMAGE_SIZE`、`IMAGE_COUNT` 配置。
 - 重启恢复：应用启动时把上次运行中未完成的工作流标记为中断（含步骤与审计），避免界面显示永远在跑的僵尸任务。
 
-此版本（1.0.0 首发）是本地单用户 MVP，本轮不做：多租户与登录权限、第三方插件沙箱（外部插件安装与进程隔离）、插件市场、Windows / Linux 打包与发布、macOS Developer ID 签名与公证（打包时会自动套用本机钥匙串里的开发证书，但不可分发）、自动更新。AI 选题建议不是实时资讯采集；没有 Redis/Temporal 之类的分布式 worker，调度器运行在 API 进程内。公众号凭据缺失时，文章会保存到文章库并明确停在草稿就绪状态，不会伪造发布结果。
+此版本（1.1.0）是本地单用户 MVP，本轮不做：多租户与登录权限、第三方插件沙箱（外部插件安装与进程隔离）、插件市场、Windows / Linux 打包与发布、macOS Developer ID 签名与公证（打包时会自动套用本机钥匙串里的开发证书，但不可分发）、自动更新。AI 选题建议不是实时资讯采集；没有 Redis/Temporal 之类的分布式 worker，调度器运行在 API 进程内。公众号凭据缺失时，文章会保存到文章库并明确停在草稿就绪状态，不会伪造发布结果。
 
 ## 插件边界
 
@@ -111,7 +111,7 @@ npm run test:ui:article  # Electron GUI 检查：图文创作工作室
 npm run test:ui:plugins  # Electron GUI 检查：插件源码与自定义编辑器
 ```
 
-`GET /api/health` 返回服务版本，界面左下角显示同一版本号；换了安装包但仍在跑旧进程时可以直接看出来。设置页的「获取可用模型」调用模型服务的 `GET /models` 列出可用模型，点选即回填模型名称（`POST /api/model/models`，支持使用已保存密钥）。侧栏「运行日志」页读取 `GET /api/logs`：记录接口请求、模型调用与任务状态，可按级别和关键词过滤、展开详情、清空；日志不包含密钥与请求正文。`npm test` 目前 383 条用例全绿。`scripts/e2e-api.mjs` 用 34 项断言走通主链路：健康检查 → RSS 抓取生成选题 → 文章增改 → 分页 → 列表摘要 → 写入校验 → 导出/备份 → 创建任务（未配置模型必须明确失败）→ 审批非法状态 400/409 → 删除 → RSS 设置读写 → 调度器状态 → 草稿/封面未配置拒绝 → reconcile → 批量选题（收藏/忽略/恢复/删除、部分失败、参数校验、汇总审计、批量生成）→ 插件源码查看与自定义插件试运行、注册、启停、删除。脚本不联网：模型与 RSS 用本机假服务，公众号凭据留空走「未配置」分支，发布链路明确失败而不伪造成功。
+`GET /api/health` 返回服务版本，界面左下角显示同一版本号；换了安装包但仍在跑旧进程时可以直接看出来。设置页的「获取可用模型」调用模型服务的 `GET /models` 列出可用模型，点选即回填模型名称（`POST /api/model/models`，支持使用已保存密钥）。侧栏「运行日志」页读取 `GET /api/logs`：记录接口请求、模型调用与任务状态，可按级别和关键词过滤、展开详情、清空；日志不包含密钥与请求正文。`npm test` 目前 418 条用例全绿。`scripts/e2e-api.mjs` 用 34 项断言走通主链路：健康检查 → RSS 抓取生成选题 → 文章增改 → 分页 → 列表摘要 → 写入校验 → 导出/备份 → 创建任务（未配置模型必须明确失败）→ 审批非法状态 400/409 → 删除 → RSS 设置读写 → 调度器状态 → 草稿/封面未配置拒绝 → reconcile → 批量选题（收藏/忽略/恢复/删除、部分失败、参数校验、汇总审计、批量生成）→ 插件源码查看与自定义插件试运行、注册、启停、删除。脚本不联网：模型与 RSS 用本机假服务，公众号凭据留空走「未配置」分支，发布链路明确失败而不伪造成功。
 
 `npm run test:ui` 使用隔离的 Electron 页面和演示数据验证公众号统计界面：9 次快照、单次快照、空数据、指标切换、键盘查看快照、分页、失败重试，以及 390 / 1024 / 1440 宽度的布局；同时覆盖文章库分页与删除、编辑器封面与草稿区、unknown 横幅与重新查询、排期横幅与取消、设置页导出/备份/RSS/发布参数开关，以及选题中心多选、全选当前筛选、浮动操作栏、批量收藏/删除/生成与三档宽度无横向溢出。测试不会读取正式数据库；截图输出到临时目录，也可通过 `UI_SCREENSHOT_DIR` 指定保存目录。`npm run test:ui:plugins` 使用真实本机 API 与隔离 SQLite，验证默认插件专属源码片段、真实行号、两个插件片段不同、源码弹窗无共享模块视图、语法高亮、应用内插件开发指南页与目录点击保持路由、自定义插件编辑器能力勾选、validate 试运行 checks 摘要、试运行结果、保存、二次确认删除与 390px 布局。GUI 检查在缺少显示会话或 Chromium 沙箱受限的环境（含 CI runner）中会打印原因并以 skip 语义退出 0，绝不伪报通过。
 
@@ -127,7 +127,28 @@ CI 配置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：macOS runn
 - 只有 `draftId` 没有 `publicationId` 时**不会自动重发**，返回 409 并提示「草稿仍在，可人工重新提交发布」。
 - 其它状态（不是上面三种）返回 400 并带出当前状态。
 
+**自动核对**：发布提交后结果未定的任务（提交成功但状态是中间态，或提交抛错但已拿到 `publish_id`）会由调度器自动回查，不需要人守着点「重新查询」。节奏是 3 → 6 → 12 → 24 → 48 分钟的递增退避（`publication.nextReconcileAt` / `reconcileAttempts` 记录在案）；连续 5 次仍无定论后写一条「自动核对已停止」步骤并停止排队，界面仍可随时手动核对。自动核对与手动点「重新查询」走同一条 `reconcileTask` 代码路径，只查不重发，审计里 actor 记为 `scheduler` 以便区分；结果落定时会清除自动核对安排。
+
+**access_token 单飞与重试**：并发调用同时遇到 token 过期时只发一次刷新请求（进行中的刷新被所有并发方共享），避免互相顶掉对方的 token；接口返回 40001/40014/41001/42001 这类 token 状态错误时，清缓存、刷新一次 token 后重试同一请求，仍失败才把微信原始错误抛给调用方。JSON 接口、正文图片上传（`media/uploadimg`）与封面素材上传（`material/add_material`）共用这套逻辑。token 缓存提前 300 秒判过期，比 60 秒余量更能覆盖跨进程和时钟偏差。
+
+### 发布模式与微信错误处置
+
+账号级 `publishMode` 有两种取值：
+
+- `auto`：审批或排期到点后调用 `freepublish/submit` 提交发布，走完整的核对与自动重试链路。
+- `draft_only`：草稿创建成功后任务直接落 `draft_ready`，`publication.status = draft_only`，不调用任何发布接口；设置页与任务页都会提示去公众号后台 → 草稿箱手动发布。订阅号没有发布接口权限（微信返回 48001），无论存的是什么模式，`PUT /api/settings/account` 都会归一为 `draft_only`，排期发布请求直接返回 409。
+
+`server/wechat-errors.js` 存了 30 多个常见错误码的中文含义与处置动作（40164 IP 白名单、40125 AppSecret 格式、45009 频率限制、48001 权限、88004 正文不合法、88016~88022 草稿字段超限等）。发布器抛出的错误统一带 `errcode` / `action` / `retryable` 字段：
+
+- 40164 从微信返回的 `errmsg` 里提取出口 IP，处置动作直接给出「把该 IP 加入设置与开发 → 基本配置 → IP 白名单」。
+- 微信返回明确错误码（请求未被受理）时任务标 `failed`，把错误码与处置建议写进 `publication.lastError` 和失败步骤，不排自动核对；没有错误码的传输层失败仍按「结果未知」处理，交给自动核对确认。
+- 审批接口返回 `{ error, errcode, action }`，界面把错误含义和下一步操作一起展示。
+
 创建草稿与提交发布都带幂等键（`draftIdempotencyKey` / `publishIdempotencyKey`），落库在 `operation_keys` 表，同键只认第一次的结果：重放同一个任务不会产生第二篇草稿或第二次提交。
+
+### MCP 接口（外部 Agent 调用）
+
+`npm run mcp` 启动 MCP stdio server（`server/mcp-stdio.js`），把 10 个能力暴露给任意支持 MCP 的客户端：选题列表、建任务、任务列表与详情、审批、发布结果核对、取消排期、文章分页与全文、账号配置。工具只是本机 REST API 的客户端，权限、幂等与审计仍由主服务负责；失败时返回 `isError: true` 并带上 `errcode` 与 `action`，Agent 可以照着处置建议修复（例如 40164 会直接给出要加入白名单的 IP）。配置示例、工具参数与调用流程见 [`docs/mcp.md`](docs/mcp.md)。
 
 ### 草稿、封面、删除与备份
 
@@ -178,4 +199,4 @@ CI 配置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：macOS runn
 
 ## 发布工程
 
-打包、签名、公证与自动更新的现状与待办见 [发布清单](docs/release-checklist.md)。要点：当前只做 macOS；`npm run build:desktop` 产出 `release/v1.0.0/mac-arm64/稿序.app`，1.0.0 首发的 ZIP 用发布清单里的显式 `--prepackaged` 命令输出到 `release/v1.0.0-dist/`；DMG 需在非受限终端生成；未配置 Developer ID 签名与公证（electron-builder 会自动套用本机钥匙串里的 Apple Development 证书，但那不可分发）；未实现自动更新。
+打包、签名、公证与自动更新的现状与待办见 [发布清单](docs/release-checklist.md)。要点：当前只做 macOS；`npm run build:desktop` 产出 `release/v1.1.0/mac-arm64/稿序.app`，`npm run dist:mac` 输出 dmg/zip 到 `release/v1.1.0/`；1.1.0 的 DMG 因 dmg-builder 工具下载超时，改用系统 `hdiutil` 生成并校验通过；未配置 Developer ID 签名与公证（electron-builder 会自动套用本机钥匙串里的 Apple Development 证书，但那不可分发）；未实现自动更新。
