@@ -5,9 +5,14 @@ import {transformArticle,validateArticleOptions} from './article-pipeline.js';
 import { createTopicResearch } from './topic-research.js';
 import { normalizeRssFeeds } from './topic-plugins/index.js';
 import { hotPlatforms, normalizeHotPlatformIds, defaultHotPlatformIds } from './hot-sources.js';
+import { hotspotTrends } from './hot-trends.js';
 import { generateBatchTopics } from './topic-batch.js';
 import { createScheduler } from './scheduler.js';
 import { backupDatabase, exportBundle, exportFilename } from './backup.js';
+import { buildWechatPasteHtml, buildMarkdownExport, adaptArticleForPlatform, platformTargets, checkWechatHtmlIntegrity } from './export-formats.js';
+import { detectAiTraces } from './ai-trace.js';
+import { transcriptToDraft } from './transcript-import.js';
+import { aiTraceChecks } from './ai-trace.js';
 import express from 'express';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -72,7 +77,11 @@ const schedulingReconciler = workflow => agent.reconcileTask(workflow.id, { acto
 const scheduler = createScheduler({ store, publishDue: schedulingPublisher(), reconcileDue: schedulingReconciler, intervalMs: Number(process.env.SCHEDULER_INTERVAL_MS ?? 30_000) });
 const here = dirname(fileURLToPath(import.meta.url));
 // 服务版本：界面与接口都暴露它，避免「装了新版但跑的是旧进程」这种误判。
+// 打包后服务从 app.asar.unpacked/server 启动，package.json 在 app.asar 内，
+// 相对路径读不到；主进程通过 APP_VERSION 注入 Electron 的 app.getVersion() 作为权威值。
 const serviceVersion = (() => {
+  const injected = String(process.env.APP_VERSION ?? '').trim();
+  if (injected) return injected;
   try { return JSON.parse(readFileSync(join(here, '..', 'package.json'), 'utf8')).version ?? 'unknown'; }
   catch { return 'unknown'; }
 })();
@@ -283,8 +292,7 @@ app.delete('/api/topics/:id', (request, response) => {
   return response.json({ ok: true });
 });
 
-app.get('/api/articles', (_request, response) => response.json(store.articles()));
-// 列表摘要：文章库和工作台轮询只需要元数据，正文按 ID 单独读取。
+app.get('/api/articles', (_request, response) => response.json(store.articles()));// 列表摘要：文章库和工作台轮询只需要元数据，正文按 ID 单独读取。
 app.get('/api/articles/summary', (_request, response) => response.json({
   items: store.articleSummaries(),
   statuses: store.articleStatuses(),
@@ -318,6 +326,83 @@ app.delete('/api/articles/:id', (request, response) => {
   store.deleteArticle(article.id);
   store.addAudit({ id: randomUUID(), action: 'article.deleted', actor: 'workspace-owner', targetId: article.id, detail: article.title, createdAt: new Date().toISOString() });
   return response.json({ ok: true });
+});
+
+// ===== 导出与多平台适配 =====
+
+// 热点趋势：对比最近两次选题研究抓取的热点快照。
+app.get('/api/hots/trends', (_request, response) => response.json(hotspotTrends(store)));
+
+// 可导出的多平台目标清单。
+app.get('/api/export/platforms', (_request, response) => response.json({ platforms: platformTargets }));
+
+// 粘贴公众号 HTML：渲染内联样式 HTML + 完整性校验结果；不做下载文件，前端复制到剪贴板。
+app.get('/api/articles/:id/export/wechat-html', (request, response) => {
+  const article = store.getArticle(request.params.id);
+  if (!article) return response.status(404).json({ error: '文章不存在' });
+  try {
+    const result = buildWechatPasteHtml(article);
+    store.addAudit({ id: randomUUID(), action: 'article.exported_html', actor: 'workspace-owner', targetId: article.id, detail: article.title, createdAt: new Date().toISOString() });
+    return response.json(result);
+  } catch (error) {
+    // 校验不通过（外链图片等）：200 + ok:false，前端展示校验问题而不是笼统报错。
+    const integrity = checkWechatHtmlIntegrity(article);
+    return response.json({ ok: false, html: null, integrity, warning: '', error: error.message });
+  }
+});
+
+// 导出 Markdown 文件下载。
+app.get('/api/articles/:id/export/markdown', (request, response) => {
+  const article = store.getArticle(request.params.id);
+  if (!article) return response.status(404).json({ error: '文章不存在' });
+  const markdown = buildMarkdownExport(article);
+  const safeTitle = (article.title || '未命名文章').replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 60);
+  response.set('Content-Type', 'text/markdown; charset=utf-8');
+  response.set('Content-Disposition', `attachment; filename="${encodeURIComponent(safeTitle)}.md"`);
+  store.addAudit({ id: randomUUID(), action: 'article.exported_markdown', actor: 'workspace-owner', targetId: article.id, detail: article.title, createdAt: new Date().toISOString() });
+  return response.send(markdown);
+});
+
+// 多平台文案适配：只生成可复制的平台文案，不自动发布。
+app.get('/api/articles/:id/export/platform', (request, response) => {
+  const article = store.getArticle(request.params.id);
+  if (!article) return response.status(404).json({ error: '文章不存在' });
+  const platform = String(request.query.platform ?? '').trim();
+  try {
+    const adapted = adaptArticleForPlatform(article, platform);
+    store.addAudit({ id: randomUUID(), action: 'article.exported_platform', actor: 'workspace-owner', targetId: article.id, detail: `${adapted.platformName} · ${article.title}`, createdAt: new Date().toISOString() });
+    return response.json(adapted);
+  } catch (error) {
+    return response.status(400).json({ error: error.message });
+  }
+});
+
+// 单篇 AI 痕迹检测：编辑器工具栏入口，返回评分与命中明细。
+app.post('/api/articles/:id/ai-trace', (request, response) => {
+  const stored = store.getArticle(request.params.id);
+  if (!stored) return response.status(404).json({ error: '文章不存在' });
+  // 允许对未保存的编辑内容即时检测：body 带完整文章字段时优先使用。
+  const article = request.body && (request.body.content ?? request.body.title) ? { ...stored, ...request.body } : stored;
+  const result = detectAiTraces(article);
+  return response.json({ ...result, checks: aiTraceChecks(article) });
+});
+
+// 字幕 / 讲稿导入：SRT、WebVTT 或纯文本口述稿 → 文章库草稿。
+app.post('/api/import/transcript', (request, response) => {
+  try {
+    const draft = transcriptToDraft({
+      source: request.body?.source,
+      title: String(request.body?.title ?? '').slice(0, 64),
+      author: '稿序编辑部',
+    });
+    const fields = normalizeArticleInput({ title: draft.title, digest: draft.digest, content: draft.content, author: draft.author }, { status: '草稿' });
+    const article = store.saveArticle({ id: randomUUID(), ...fields, topicId: null, sourceReferences: [], cover: '' });
+    store.addAudit({ id: randomUUID(), action: 'article.imported_transcript', actor: 'workspace-owner', targetId: article.id, detail: `${draft.kind === 'subtitle' ? '字幕' : '讲稿'}导入 · ${draft.paragraphCount} 段`, createdAt: new Date().toISOString() });
+    logger.info('media', '字幕/讲稿导入', `${draft.kind === 'subtitle' ? '字幕' : '讲稿'} · ${draft.paragraphCount} 段${draft.durationLabel ? ` · ${draft.durationLabel}` : ''}`);
+    return response.status(201).json({ article, import: { kind: draft.kind, paragraphCount: draft.paragraphCount, durationLabel: draft.durationLabel } });
+  } catch (error) {
+    return response.status(400).json({ error: error.message });
+  }
 });
 
 app.get('/api/wechat/content', (request, response) => {

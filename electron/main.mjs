@@ -400,6 +400,8 @@ async function startLocalApi({ choosePort = false } = {}) {
     HOST: '127.0.0.1',
     DATA_DIR: join(app.getPath('userData'), 'data'),
     WECHAT_DESKTOP_BRIDGE_TOKEN: bridgeToken,
+    // 打包后 package.json 在 app.asar 内，服务侧读不到；这里注入权威版本号。
+    APP_VERSION: app.getVersion(),
   };
   const appPath = app.getAppPath();
   const unpackedAppPath = app.isPackaged ? appPath.replace(/app\.asar$/, 'app.asar.unpacked') : appPath;

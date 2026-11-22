@@ -78,6 +78,34 @@ const mock=http.createServer((req,res)=>{let body='';req.on('data',c=>body+=c);r
    await shot(`article-editor-${width}.png`);
   }
   win.setContentSize(1440,1100);
+  // ── 1.2.0 新增：AI 痕迹检测面板 ─────────────────────────────────────────
+  await click('AI 痕迹','.editor-top-actions button');await pause(700);
+  assert.ok(await run("Boolean(document.querySelector('.ai-trace-modal'))"),'需打开 AI 痕迹面板');
+  assert.ok(await run("Boolean(document.querySelector('.ai-trace-score'))"),'面板打开后应自动检测出评分');
+  assert.ok(await run("document.querySelector('.ai-trace-body').textContent.includes('不代表朱雀等第三方检测器')"),'需声明检测边界');
+  assert.ok(await run("document.querySelectorAll('.ai-trace-stats span').length>=2"),'需展示字数/句数等统计');
+  await shot('article-ai-trace.png');
+  await run("document.querySelector('[aria-label=\"关闭 AI 痕迹检测\"]').click()");await pause(200);
+  assert.equal(await run("document.querySelectorAll('.ai-trace-modal').length"),0,'关闭后不留浮层');
+
+  // ── 1.2.0 新增：导出面板三个标签 ────────────────────────────────────────
+  await click('导出','.editor-top-actions button');await pause(800);
+  assert.ok(await run("Boolean(document.querySelector('.export-modal'))"),'需打开导出面板');
+  assert.equal(await run("document.querySelectorAll('.export-tab').length"),3,'导出需三个标签');
+  assert.ok(await run("document.querySelector('.export-body').textContent.includes('微信只显示微信图床')"),'需说明公众号图片规则');
+  assert.ok(await run("Boolean(document.querySelector('.export-code'))"),'粘贴公众号标签应展示 HTML');
+  assert.ok(await run("document.querySelector('.export-code').textContent.includes('<section')"),'HTML 需为内联样式片段');
+  await shot('article-export-wechat.png');
+  await run("[...document.querySelectorAll('.export-tab')].find(b=>b.textContent.includes('Markdown')).click()");await pause(400);
+  assert.ok(await run("Boolean(document.querySelector('a[href*=\"export/markdown\"]'))"),'Markdown 标签需提供下载入口');
+  await run("[...document.querySelectorAll('.export-tab')].find(b=>b.textContent.includes('多平台')).click()");await pause(900);
+  assert.equal(await run("document.querySelectorAll('.export-platform').length"),3,'多平台需三个平台按钮');
+  assert.ok(await run("document.querySelector('.export-adapted-body').value.length>0"),'需生成平台文案');
+  assert.ok(await run("document.querySelector('.export-note').textContent.includes('小红书')"),'需说明平台规则');
+  await shot('article-export-platform.png');
+  await run("document.querySelector('[aria-label=\"关闭导出面板\"]').click()");await pause(200);
+  assert.equal(await run("document.querySelectorAll('.export-modal').length"),0,'关闭后不留浮层');
+
   await click('预览','.editor-top-actions button');await pause(350);
   assert.equal(await run("document.querySelectorAll('.studio-render img').length"),1);
   assert.equal(await run("document.querySelector('.phone-time').textContent"),'9:41','需有手机状态栏');
@@ -97,6 +125,33 @@ const mock=http.createServer((req,res)=>{let body='';req.on('data',c=>body+=c);r
   win.setContentSize(390,844);await pause(250);
   assert.equal(await run('document.documentElement.scrollWidth<=innerWidth'),true,'手机预览在 390 宽度下不应横向溢出');
   await shot('article-preview-mobile.png');win.setContentSize(1440,1100);
+  // ── 1.2.0 新增：字幕/讲稿导入（文章库入口）────────────────────────────
+  win.setContentSize(1440,1100);await pause(200);
+  await run("window.location.hash='articles'");await pause(700);
+  await click('导入字幕/讲稿','.article-library-actions button');await pause(400);
+  assert.ok(await run("Boolean(document.querySelector('.transcript-modal'))"),'需打开字幕导入面板');
+  assert.ok(await run("document.querySelector('.transcript-body').textContent.includes('不做音视频转写')"),'需说明不做转写');
+  await click('填入示例','.transcript-actions button');await pause(300);
+  assert.ok(await run("document.querySelector('.transcript-input').value.includes('-->')"),'示例需含字幕时间轴');
+  await click('导入为文章草稿','.editor-footer button');await pause(1200);
+  assert.equal(await run("document.querySelectorAll('.transcript-modal').length"),0,'导入成功后关闭面板');
+  const imported=await run("fetch('/api/articles/page?limit=5').then(r=>r.json())");
+  assert.ok(imported.items.some(a=>a.title.includes('口述整理')),'导入的文章需进入文章库');
+  await shot('article-transcript-import.png');
+
+  // ── 1.2.0 新增：选题中心热点趋势面板 ──────────────────────────────────
+  await run("window.location.hash='topics'");await pause(700);
+  assert.ok(await run("Boolean(document.querySelector('.hot-trends'))"),'选题中心需有热点趋势面板');
+  await run("document.querySelector('.hot-trends-head').click()");await pause(600);
+  assert.ok(await run("Boolean(document.querySelector('.hot-trends-body'))"),'展开后显示趋势主体');
+  // 有可对比快照时才渲染四组与口径说明；没有快照时给出「再抓取一次」的说明。
+  const trendsText = await run("document.querySelector('.hot-trends-body').textContent");
+  assert.ok(
+    trendsText.includes('名次只在同一平台内比较') || trendsText.includes('再生成一次') || trendsText.includes('还没有热点快照'),
+    `趋势面板需给出可执行说明，实际：${trendsText.slice(0, 120)}`,
+  );
+  await shot('topics-hot-trends.png');
+
   assert.deepEqual(errors,[]);
   console.log('ARTICLE UI PASS: six styles, mobile layout, upload, selected plugin generation, persisted draft, image preview, polish comparison and restore. Screenshots: '+dir);
  }catch(e){console.error(e);console.error(errors);console.error(await run('document.body.innerText'));console.error(output);process.exitCode=1;}finally{win.destroy();child.kill();mock.close();app.exit(process.exitCode||0);}

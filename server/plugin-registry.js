@@ -2,6 +2,7 @@ import { createArticlePlugins } from './article-plugins/index.js';
 import { createTopicPlugins } from './topic-plugins/index.js';
 import { WechatPublisher } from './wechat-publisher.js';
 import { registerCustomPlugins } from './custom-plugins.js';
+import { aiTraceChecks } from './ai-trace.js';
 import { CAPABILITY_WHITELIST, assertActionPermission, auditPluginInvoke, createPluginContext, inferPermissions, normalizeCapabilities } from './plugin-context.js';
 
 // Only externally visible side effects are deduplicated: repeated approvals must not
@@ -133,6 +134,14 @@ export function createBuiltInPlugins({ publisher = new WechatPublisher(), hotSou
         { name: '正文结构', status: input.content?.includes('\n## ') ? 'passed' : 'warning', detail: input.content?.includes('\n## ') ? '包含分段标题' : '建议增加分段标题' },
       ],
     }),
+  });
+  registry.register({
+    manifest: {
+      id: 'ai-trace-check', name: 'AI 痕迹检测', version: '1.0.0', apiVersion: '1', type: 'analyzer',
+      description: '本地启发式检测模板化句式、连接词密度与句长节奏，列出可疑片段供人工改写；不联网、不调用模型，也不代表任何第三方检测器结论。',
+      permissions: ['content.read'], actions: ['validate'], events: [], configSchema: {},
+    },
+    execute: async (_action, input) => ({ checks: aiTraceChecks(input ?? {}) }),
   });
   for (const plugin of createTopicPlugins({hotSource, store})) registry.register(plugin);
   for (const plugin of createArticlePlugins({ store, logger, fetchImpl })) registry.register(plugin);

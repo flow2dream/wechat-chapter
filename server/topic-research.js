@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {createBuiltInPlugins} from './plugin-registry.js';
 import {researchRange} from './topic-research-data.js';
 import { nullLogger } from './app-logger.js';
+import {saveHotspotSnapshot} from './hot-trends.js';
 export {researchRange,parseHotBoard,fetchHotBoard,analyzeReading} from './topic-research-data.js';
 
 /** 归一化用于比对的标题/ID：去空白、去首尾 #、转小写。 */
@@ -132,7 +133,10 @@ export function createTopicResearch({store,modelGateway,hotSource,registry=creat
         step,
         readSnapshots:()=>store.wechatResearchSnapshots(),
         setEvidence:({hotspots,articles,articleCount,warnings})=>{
-          if(hotspots!==undefined){if(!Array.isArray(hotspots)||hotspots.length>100||hotspots.some(item=>!item||typeof item.id!=='string'||!item.id||typeof item.title!=='string'||!/^https?:\/\//.test(item.url))||new Set(hotspots.map(item=>item.id)).size!==hotspots.length)throw new Error('插件热点输出格式错误');run.hotspots=hotspots;}
+          if(hotspots!==undefined){if(!Array.isArray(hotspots)||hotspots.length>100||hotspots.some(item=>!item||typeof item.id!=='string'||!item.id||typeof item.title!=='string'||!/^https?:\/\//.test(item.url))||new Set(hotspots.map(item=>item.id)).size!==hotspots.length)throw new Error('插件热点输出格式错误');run.hotspots=hotspots;
+            // 热点快照：本次抓取的榜单留档，供热点趋势页与下一次抓取对比。
+            try{saveHotspotSnapshot({store,hotspots,researchId:run.id,pluginId:plugin.manifest.id});}catch{/* 快照失败不阻断选题 */}
+          }
           if(articles!==undefined){if(!Array.isArray(articles)||articles.length>100||articles.some(item=>!item||typeof item.id!=='string'||!item.id||typeof item.title!=='string'||!Number.isFinite(item.value)||item.value<0)||new Set(articles.map(item=>item.id)).size!==articles.length)throw new Error('插件文章证据格式错误');run.articles=articles;}
           if(articleCount!==undefined)run.articleCount=articleCount;
           if(warnings!==undefined)run.warnings=warnings;

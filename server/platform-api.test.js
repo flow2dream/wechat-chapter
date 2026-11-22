@@ -70,6 +70,16 @@ const seedBasics = `
   store.saveSetting('account',{name:'稿序实验室',type:'服务号',profile:'AI 实践'});
 `;
 
+test('APP_VERSION overrides package.json so a packaged service reports the real version', async () => {
+  // 打包后服务从 app.asar.unpacked/server 启动，package.json 在 app.asar 内读不到；
+  // 主进程注入 APP_VERSION，/api/health 必须如实返回它，而不是 unknown。
+  await withServer({ env: { APP_VERSION: '1.2.0' } }, async ({ call }) => {
+    const health = await call('/api/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.body.version, '1.2.0');
+  });
+});
+
 test('article and topic deletion return 404 for unknown ids and audit the removal', async () => {
   await withServer({ seedScript: seedBasics }, async ({ call }) => {
     const missingArticle = await call('/api/articles/does-not-exist', { method: 'DELETE' });

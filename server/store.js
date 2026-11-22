@@ -53,9 +53,16 @@ db.exec(`
     created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS app_logs_created_idx ON app_logs(created_at DESC);
+  CREATE TABLE IF NOT EXISTS hotspot_snapshots (
+    id TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS hotspot_snapshots_created_idx ON hotspot_snapshots(created_at DESC);
 `);
 
 const staticTopicMigration = 'migration:remove_static_topics';
+const snapshotLimit = 40;
 if (!db.prepare('SELECT 1 FROM settings WHERE key = ?').get(staticTopicMigration)) {
   for (const id of ['topic-01', 'topic-02', 'topic-03', 'topic-04', 'topic-05']) {
     db.prepare('DELETE FROM topics WHERE id = ?').run(id);
@@ -111,6 +118,17 @@ function mergeWechatContent(previous, incoming) {
 }
 
 export const store = {
+  // 热点快照：每次选题研究抓到热点后落一份，趋势页对比最近两份。
+  saveHotspotSnapshot(snapshot) {
+    db.prepare('INSERT INTO hotspot_snapshots (id, data, created_at) VALUES (?, ?, ?)').run(snapshot.id, JSON.stringify(snapshot), snapshot.capturedAt ?? new Date().toISOString());
+    // 快照滚动保留：只留最近 40 份，避免长期运行把库撑大。
+    db.prepare(`DELETE FROM hotspot_snapshots WHERE id NOT IN (SELECT id FROM hotspot_snapshots ORDER BY created_at DESC LIMIT ${snapshotLimit})`).run();
+    return snapshot;
+  },
+  hotspotSnapshots(limit = 10) {
+    const safe = Math.max(1, Math.min(40, Number.parseInt(limit, 10) || 10));
+    return db.prepare('SELECT data FROM hotspot_snapshots ORDER BY created_at DESC LIMIT ?').all(safe).map(row => JSON.parse(row.data));
+  },
   topics: () => rows('topics'),
   getTopic(id) {
     const row = db.prepare('SELECT data FROM topics WHERE id = ?').get(id);

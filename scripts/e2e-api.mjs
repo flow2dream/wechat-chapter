@@ -36,7 +36,8 @@ async function check(name, work) {
     await work();
     record(name, 'passed');
   } catch (error) {
-    record(name, 'failed', String(error?.message ?? error).split('\n')[0]);
+    // 断言失败信息可能多行：压成单行再截断，既能定位又不刷屏。
+    record(name, 'failed', String(error?.message ?? error).replace(/\s*\n\s*/g, ' | ').slice(0, 300));
   }
 }
 const pause = ms => new Promise(done => setTimeout(done, ms));
@@ -561,6 +562,140 @@ try {
     assert.equal(scheduler.body.running, false, 'SCHEDULER_DISABLED=1 时必须关闭');
     assert.equal(scheduler.body.lastTickAt, null);
     assert.equal(scheduler.body.nextDueAt, null);
+  });
+
+  // ── 11.5 导出 / AI 痕迹 / 热点趋势 / 字幕导入 ─────────────────────────────
+  await check('GET /api/export/platforms 返回三个平台目标且字段完整', async () => {
+    const platforms = await call('/api/export/platforms');
+    assert.equal(platforms.status, 200);
+    const ids = platforms.body.platforms.map(item => item.id);
+    assert.deepEqual(ids.sort(), ['toutiao', 'xiaohongshu', 'zhihu']);
+    for (const item of platforms.body.platforms) {
+      assert.equal(typeof item.name, 'string');
+      assert.ok(item.titleLimit > 0 && item.bodyLimit > 0);
+    }
+  });
+
+  await check('公众号粘贴 HTML：内联样式、无 style 标签、外链图片明确拒绝', async () => {
+    const ok = await call(`/api/articles/${createdArticleId}/export/wechat-html`);
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.ok, true);
+    assert.match(ok.body.html, /<section[^>]*style="/);
+    assert.doesNotMatch(ok.body.html, /<style[\s>]/);
+    assert.equal(ok.body.integrity.ok, true);
+
+    // 外链图片：200 + ok:false，不抛 500，前端据 problems 展示原因
+    const withExternal = await call(`/api/articles/${createdArticleId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: '## 图\n\n![x](https://cdn.example.com/a.png)' }) });
+    assert.equal(withExternal.status, 200);
+    const blocked = await call(`/api/articles/${createdArticleId}/export/wechat-html`);
+    assert.equal(blocked.status, 200);
+    assert.equal(blocked.body.ok, false);
+    assert.equal(blocked.body.html, null);
+    assert.ok(blocked.body.integrity.problems.some(item => item.level === 'error' && /外链图片/.test(item.message)));
+    // 恢复正文，后续用例依赖原内容
+    await call(`/api/articles/${createdArticleId}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: '## 更新\n\n更新后的正文。' }) });
+  });
+
+  await check('Markdown 导出带元数据头且文件名安全', async () => {
+    const exported = await call(`/api/articles/${createdArticleId}/export/markdown`);
+    assert.equal(exported.status, 200);
+    assert.match(exported.headers.get('content-type'), /text\/markdown/);
+    assert.match(exported.body, /^# 端到端文章（已更新）/);
+    assert.match(exported.body, /- 作者：验证员/);
+    assert.ok(exported.body.includes('## 更新'));
+    assert.equal(exported.status, 200);
+  });
+
+  await check('多平台文案适配：小红书压缩标题与正文，未知平台 400', async () => {
+    const xhs = await call(`/api/articles/${createdArticleId}/export/platform?platform=xiaohongshu`);
+    assert.equal(xhs.status, 200);
+    assert.equal(xhs.body.platform, 'xiaohongshu');
+    assert.ok(xhs.body.title.length <= 20);
+    assert.ok(xhs.body.length <= 1000);
+    assert.equal(typeof xhs.body.note, 'string');
+
+    const toutiao = await call(`/api/articles/${createdArticleId}/export/platform?platform=toutiao`);
+    assert.equal(toutiao.status, 200);
+    assert.ok(toutiao.body.title.length <= 30);
+
+    const bad = await call(`/api/articles/${createdArticleId}/export/platform?platform=weibo`);
+    assert.equal(bad.status, 400);
+    assert.match(bad.body.error, /不支持的平台/);
+  });
+
+  await check('POST /api/articles/:id/ai-trace 返回评分、命中与 checks', async () => {
+    const clean = await call(`/api/articles/${createdArticleId}/ai-trace`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(clean.status, 200);
+    assert.equal(clean.body.level, 'low');
+    assert.equal(clean.body.score, 0);
+    assert.ok(Array.isArray(clean.body.checks) && clean.body.checks.length >= 1);
+    assert.equal(clean.body.checks.every(item => ['passed', 'warning', 'failed'].includes(item.status)), true);
+
+    // 传入未保存的正文时按传入内容检测（编辑器即时检测路径）
+    const aiLike = await call(`/api/articles/${createdArticleId}/ai-trace`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: '在当今快速变化的时代，人工智能正在深刻改变我们的生活方式。\n\n首先，它提升了效率。其次，它改变了协作。最后，它重塑了人机关系。\n\n然而，值得注意的是，这种变革不是技术层面的，而是认知层面的革命。\n\n总而言之，未来，让我们拭目以待。' }) });
+    assert.equal(aiLike.status, 200);
+    assert.equal(aiLike.body.level, 'high');
+    assert.ok(aiLike.body.hits.length >= 2);
+    assert.ok(aiLike.body.hits.every(item => typeof item.excerpt === 'string'));
+
+    const missing = await call('/api/articles/not-exist/ai-trace', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(missing.status, 404);
+  });
+
+  await check('GET /api/hots/trends 结构契约：快照/对比/说明字段齐备', async () => {
+    // 前面的 RSS 选题研究已经写入快照，这里断言契约而不是「空库」。
+    const trends = await call('/api/hots/trends');
+    assert.equal(trends.status, 200);
+    assert.ok(Array.isArray(trends.body.snapshots));
+    assert.equal(typeof trends.body.note, 'string');
+    assert.ok('latest' in trends.body && 'previous' in trends.body && 'groups' in trends.body);
+    if (trends.body.snapshots.length) {
+      const snapshot = trends.body.snapshots[0];
+      assert.ok(Array.isArray(snapshot.hotspots) && snapshot.hotspots.length > 0);
+      assert.equal(typeof snapshot.capturedAt, 'string');
+      // RSS 条目没有名次：必须保持 null，不能被 Number(null) 变成第 0 名。
+      const rss = snapshot.hotspots.filter(item => item.platform === 'RSS');
+      assert.ok(rss.every(item => item.rank === null), 'RSS 条目的名次必须为 null');
+    }
+    // 快照不足两份时给出可执行的下一步说明
+    if (trends.body.snapshots.length < 2) {
+      assert.equal(trends.body.groups, null);
+      assert.match(trends.body.note, /再生成一次|还没有热点快照/);
+    }
+  });
+
+  await check('POST /api/import/transcript 字幕转草稿并按标点分段', async () => {
+    const srt = '1\n00:00:01,000 --> 00:00:04,200\n今天聊聊启动性能优化\n\n2\n00:00:05,000 --> 00:00:09,000\n我们的冷启动从三秒二降到一秒一\n\n3\n00:00:12,000 --> 00:00:16,000\n关键是把图标字体库改成按需加载';
+    const imported = await call('/api/import/transcript', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: srt }) });
+    assert.equal(imported.status, 201);
+    assert.equal(imported.body.import.kind, 'subtitle');
+    assert.equal(imported.body.article.status, '草稿');
+    assert.match(imported.body.article.title, /口述整理/);
+    assert.match(imported.body.article.content, /来源：字幕导入/);
+    // 合并的字幕之间补了标点，句子不粘连
+    assert.match(imported.body.article.content, /性能优化。我们的冷启动/);
+    const saved = await call(`/api/articles/${imported.body.article.id}`);
+    assert.equal(saved.status, 200);
+    assert.equal(saved.body.title, imported.body.article.title);
+    // 清理，避免影响后续文章计数断言
+    await call(`/api/articles/${imported.body.article.id}`, { method: 'DELETE' });
+
+    const empty = await call('/api/import/transcript', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: '  ' }) });
+    assert.equal(empty.status, 400);
+    assert.match(empty.body.error, /请粘贴/);
+
+    const badCues = await call('/api/import/transcript', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source: 'a --> b\nnot a cue' }) });
+    assert.equal(badCues.status, 400);
+    assert.match(badCues.body.error, /时间轴/);
+  });
+
+  await check('AI 痕迹检测插件已注册为内置 analyzer', async () => {
+    const plugins = await call('/api/plugins');
+    const trace = plugins.body.find(item => item.manifest.id === 'ai-trace-check');
+    assert.ok(trace, '需注册 ai-trace-check 插件');
+    assert.equal(trace.manifest.type, 'analyzer');
+    assert.equal(trace.manifest.capabilities.includes('content.validate'), true);
+    assert.equal(trace.enabled, true);
   });
 
   // ── 12. 删除文章 / 删除选题 ──────────────────────────────────────────────
