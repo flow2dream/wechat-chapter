@@ -7,28 +7,24 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import {
   Activity, ArrowDownRight, ArrowUpRight, ArrowUpRightFromSquare, Bell, BookOpenText, Bot,
-  Check, CheckCheck, ChevronDown, ChevronRight, CircleHelp, Clock3, Command, FileCheck2,
-  CalendarClock, Code2, DatabaseBackup, Download, FileText, FileUp, Filter, Gauge, Globe2, Headphones, Images, Layers3, Play, Save,
-  LoaderCircle, LogOut, Menu, MoreHorizontal, PanelLeftClose, PauseCircle, Plus, Puzzle, RefreshCw, Rss, Search,
+  Check, CheckCheck, ChevronDown, ChevronRight, CircleHelp, Clock3, Command,
+  CalendarClock, DatabaseBackup, Download, FileText, FileUp, Filter, Gauge, Globe2, Headphones, Images, Layers3, Play, Save,
+  LoaderCircle, LogOut, Menu, MoreHorizontal, PanelLeftClose, PauseCircle, Plus, RefreshCw, Rss, Search,
   ScrollText, ScanText, Send, Settings2, Share2, ShieldCheck, Sparkles, Tags,
   ThumbsDown, ThumbsUp, Trash2, TrendingUp, Upload, WandSparkles, X,
 } from 'lucide-react';
 import './styles.css';
 import WechatAnalytics from './WechatAnalytics.jsx';
-import { highlightJavaScript, tokenClassName } from './plugin-syntax.js';
-import { CodeLines } from './plugin-code-lines.jsx';
-import PluginGuidePage from './plugin-guide.jsx';
 import { ExportPanel } from './ExportPanel.jsx';
 import { AiTracePanel } from './AiTracePanel.jsx';
 import { HotTrends } from './HotTrends.jsx';
 import { TranscriptImport } from './TranscriptImport.jsx';
 import { displayedMetric, sortWechatContent } from './wechat-metrics.js';
 
-const pageIds = ['home', 'topics', 'articles', 'tasks', 'wechat', 'wechat-admin', 'plugins', 'plugin-guide', 'logs', 'settings'];
+const pageIds = ['home', 'topics', 'articles', 'tasks', 'wechat', 'wechat-admin', 'logs', 'settings'];
 const initialPage = () => pageIds.includes(window.location.hash.slice(1)) ? window.location.hash.slice(1) : 'home';
 const navGroups = [
   { label: '工作区', items: [{ id: 'home', label: '工作台', icon: Gauge }, { id: 'topics', label: '选题中心', icon: TrendingUp }, { id: 'articles', label: '文章库', icon: FileText }, { id: 'tasks', label: 'Agent 任务', icon: Bot }, { id: 'logs', label: '运行日志', icon: ScrollText }, { id: 'wechat', label: '公众号内容', icon: BookOpenText }, { id: 'wechat-admin', label: '公众号后台', icon: Globe2 }] },
-  { label: '管理', items: [{ id: 'plugins', label: '插件中心', icon: Puzzle }, { id: 'plugin-guide', label: '插件开发', icon: Code2 }] },
 ];
 
 const stateLabel = {
@@ -77,7 +73,6 @@ function App() {
   const [topics, setTopics] = useState([]);
   const [articles, setArticles] = useState([]);
   const [workflows, setWorkflows] = useState([]);
-  const [plugins, setPlugins] = useState([]);
   const [account, setAccount] = useState(null);
   const [selectedWorkflow, setSelectedWorkflow] = useState(null);
   const [selectedWorkflowId, setSelectedWorkflowId] = useState('');
@@ -104,10 +99,10 @@ function App() {
   const wechatViewportRef = useRef(null);
 
   const refresh = async () => {
-    const [home, topicData, articleData, taskData, pluginData, accountData] = await Promise.all([
-      api('/overview'), api('/topics'), api('/articles/summary'), api('/tasks/summary'), api('/plugins'), api('/settings/account'),
+    const [home, topicData, articleData, taskData, accountData] = await Promise.all([
+      api('/overview'), api('/topics'), api('/articles/summary'), api('/tasks/summary'), api('/settings/account'),
     ]);
-    setOverview(home); setTopics(topicData); setArticles(articleData?.items ?? []); setWorkflows(taskData?.items ?? []); setPlugins(pluginData); setAccount(accountData);
+    setOverview(home); setTopics(topicData); setArticles(articleData?.items ?? []); setWorkflows(taskData?.items ?? []); setAccount(accountData);
   };
 
   // 轮询只取列表摘要：正文和执行步骤按需单独读取。
@@ -354,7 +349,7 @@ function App() {
     return () => window.clearTimeout(timeout);
   }, [toast]);
 
-  const pageTitle = useMemo(() => ({ home: '工作台', topics: '选题中心', articles: '文章库', tasks: 'Agent 任务', wechat: '公众号内容', 'wechat-admin': '公众号后台', plugins: '插件中心', 'plugin-guide': '插件开发指南', logs: '运行日志', settings: '公众号设置' }[page]), [page]);
+  const pageTitle = useMemo(() => ({ home: '工作台', topics: '选题中心', articles: '文章库', tasks: 'Agent 任务', wechat: '公众号内容', 'wechat-admin': '公众号后台', logs: '运行日志', settings: '公众号设置' }[page]), [page]);
   const discoverTopics = async (topicPrompt = '', options = {}) => {
     setBusy(true);
     try {
@@ -492,8 +487,6 @@ function App() {
           onOpen={openWechatLogin} onClose={() => window.wechatDesktop?.close().then(refreshWechatStatus)} onSignOut={signOutWechat}
         />}
         {page === 'logs' && <LogsPage />}
-        {page === 'plugins' && <PluginsPage plugins={plugins} onChange={async (id, enabled) => { try { await api(`/plugins/${id}`, { method: 'PATCH', body: { enabled } }); await refresh(); setToast(enabled ? '插件已启用' : '插件已停用'); } catch (error) { setToast(error.message, 'error'); } }} onRefresh={refresh} notify={setToast} onNavigate={choosePage} />}
-        {page === 'plugin-guide' && <PluginGuidePage />}
         {page === 'settings' && <SettingsPage account={account} onSave={async values => { try { const saved = await api('/settings/account', { method: 'PUT', body: values }); await refresh(); setToast('账号设置已保存'); return saved; } catch (error) { setToast(error.message, 'error'); throw error; } }} desktopSupported={Boolean(window.wechatDesktop)} desktopConfig={desktopConfig} onSaveDesktopConfig={saveDesktopConfig} onImportDesktopConfig={importDesktopConfig} desktopConfigBusy={desktopConfigBusy} notify={setToast} />}
       </div>
     </main>
@@ -520,7 +513,7 @@ function Dashboard({ overview, workflows, articles, onEdit, onNavigate, onRun, o
     <section className="agent-compose"><div className="compose-head"><div className="compose-agent"><div className="agent-glyph"><Sparkles size={17} /></div><div><strong>今天，想写点什么？</strong><span>告诉 AI 你的主题、读者和希望的表达方式</span></div></div><span className={`model-label ${overview?.model?.configured ? 'ready' : 'not-ready'}`}><i />{overview?.model?.configured ? '模型已接入' : '请先配置模型'}</span></div><textarea id="agent-prompt" value={taskText} onChange={event => setTaskText(event.target.value)} placeholder="例如：面向职场新人，写一篇关于 AI 提升工作效率的文章，给出 3 个实际例子，语气轻松。" rows={3} /><div className="prompt-presets">{['分享实用方法', '解读行业变化', '讲一个品牌故事'].map(text => <button key={text} onClick={() => { setTaskText(`请为公众号${text}，面向的读者是：`); document.getElementById('agent-prompt')?.focus(); }}>{text}<Plus size={12} /></button>)}</div><div className="compose-footer"><button className="button secondary-button" onClick={() => onDiscover()} disabled={busy}><TrendingUp size={14} />发现选题</button><button className="button primary-button" disabled={busy || !taskText.trim()} onClick={() => onRun(taskText)}>{busy ? <LoaderCircle className="spin" size={16} /> : <Send size={15} />}开始执行</button></div></section>
     <section className="metric-row"><Metric label="待处理选题" value={stats.topics} delta="已排除收藏与忽略项" tone="green" icon={TrendingUp} onClick={() => onNavigate('topics')} /><Metric label="待处理文章" value={stats.articles} delta="草稿与审核中的文章" tone="blue" icon={FileText} onClick={() => onNavigate('articles')} /><Metric label="等待审核" value={stats.pendingApproval} delta={stats.pendingApproval ? '有内容需要你确认' : '当前无需处理'} tone="orange" icon={ShieldCheck} onClick={() => onNavigate('tasks')} /><Metric label="已完成发布" value={stats.published} delta="以文章库状态为准" tone="purple" icon={ArrowUpRight} onClick={() => onNavigate('articles', '已发布')} /></section>
     <div className="dashboard-grid"><section className="content-section topic-section"><div className="section-heading"><div><div className="eyebrow">灵感雷达</div><h2>值得写的选题</h2></div><button className="text-action" onClick={() => onNavigate('topics')}>全部选题<ChevronRight size={15} /></button></div><div className="topic-rows">{topTopics.slice(0, 4).map((topic, index) => <TopicRow key={topic.id} topic={topic} index={index} compact onRun={onRun} onNotify={() => {}} />)}{topTopics.length === 0 && <div className="empty-inline"><div className="empty-icon"><TrendingUp size={17} /></div><div><strong>选题库暂无可处理建议</strong><span>发现一批选题后，会显示在这里。</span></div></div>}</div></section>
-      <section className="content-section task-section"><div className="section-heading"><div><div className="eyebrow">自动化</div><h2>待办与最近任务</h2></div><button className="text-action" onClick={() => onNavigate('tasks')}>任务记录<ChevronRight size={15} /></button></div><div className="task-list">{activeTasks.length === 0 ? <div className="empty-inline"><div className="empty-icon"><Bot size={18} /></div><div><strong>暂无任务</strong><span>创建任务后，运行状态会显示在这里。</span></div></div> : activeTasks.map(task => <button className="task-row" key={task.id} onClick={() => onSelectWorkflow(task)}><div className={`task-state-icon state-${task.status}`}><StateIcon status={task.status} /></div><div className="task-row-copy"><strong>{task.prompt}</strong><span>{formatRelative(task.updatedAt)} · {task.stepCount ?? task.steps?.length ?? 0} 个步骤</span></div><StatePill status={task.status} /><ChevronRight size={14} className="task-chevron" /></button>)}</div><div className="task-footer"><span className="live-pulse" />任务状态已同步<button className="icon-button" onClick={() => onNavigate('plugins')} aria-label="插件状态"><Activity size={15} /></button></div></section></div>
+      <section className="content-section task-section"><div className="section-heading"><div><div className="eyebrow">自动化</div><h2>待办与最近任务</h2></div><button className="text-action" onClick={() => onNavigate('tasks')}>任务记录<ChevronRight size={15} /></button></div><div className="task-list">{activeTasks.length === 0 ? <div className="empty-inline"><div className="empty-icon"><Bot size={18} /></div><div><strong>暂无任务</strong><span>创建任务后，运行状态会显示在这里。</span></div></div> : activeTasks.map(task => <button className="task-row" key={task.id} onClick={() => onSelectWorkflow(task)}><div className={`task-state-icon state-${task.status}`}><StateIcon status={task.status} /></div><div className="task-row-copy"><strong>{task.prompt}</strong><span>{formatRelative(task.updatedAt)} · {task.stepCount ?? task.steps?.length ?? 0} 个步骤</span></div><StatePill status={task.status} /><ChevronRight size={14} className="task-chevron" /></button>)}</div><div className="task-footer"><span className="live-pulse" />任务状态已同步<button className="icon-button" onClick={() => onNavigate('settings')} aria-label="工作区设置"><Settings2 size={15} /></button></div></section></div>
   </>;
 }
 
@@ -656,7 +649,7 @@ function TopicsPage({ topics, filter, setFilter, onRun, onDiscover, busy, onRefr
   };
   return <div className="topics-page" onKeyDown={handlePageKeyDown}>
     <SectionTitle title="选题中心" subtitle="从真实热点与读者反馈出发，找到下一篇值得写的内容。" />
-    <TopicResearch onDiscover={onDiscover} onComplete={onRefresh} busy={busy} onManagePlugins={()=>onNavigate('plugins')} />
+    <TopicResearch onDiscover={onDiscover} onComplete={onRefresh} busy={busy} onManageFeatures={()=>onNavigate('settings')} />
     <HotTrends notify={notify} />
     <div className="topic-collection-intro"><span><span className="topic-intro-dot" />你的灵感库</span><span>{topics.filter(topic=>topic.status!=='忽略').length} 个选题<span className="intro-divider">/</span>{topics.filter(topic=>topic.status==='已收藏').length} 个已收藏</span></div>
     <section className="topic-browser" aria-label="选题筛选">
@@ -687,7 +680,7 @@ function TopicsPage({ topics, filter, setFilter, onRun, onDiscover, busy, onRefr
     </div>}
     </div>}
     {!searched.length && <div className="empty-state topic-empty"><div className="empty-icon"><Sparkles size={23} /></div><strong>{topics.length ? '暂时没有匹配的选题' : '下一篇好内容，从这里开始'}</strong><span>{topics.length ? '试试其他关键词或分类，也可以发现一批新选题。' : '点击发现新选题，结合账号定位寻找创作方向。'}</span><button className="button secondary-button" disabled={busy} onClick={()=>{if(topics.length){setLocalQuery('');setCategory('全部分类');setFilter('全部');}else onDiscover();}}>{topics.length?'重置筛选':'发现新选题'}</button></div>}
-    <div className="topic-source-footer"><span><Sparkles size={13} />AI 建议供创作参考，采用前请核实来源与时效。</span><button className="text-action" onClick={() => onNavigate('plugins')}>管理选题来源<ChevronRight size={14} /></button></div>
+    <div className="topic-source-footer"><span><Sparkles size={13} />AI 建议供创作参考，采用前请核实来源与时效。</span><button className="text-action" onClick={() => onNavigate('settings')}>管理选题来源<ChevronRight size={14} /></button></div>
     {pendingDelete && <ConfirmDialog title="删除这个选题？" description={`「${pendingDelete.title}」将从选题库中移除，该操作不可撤销。`} confirmLabel="删除选题" busy={deleting} onCancel={() => setPendingDelete(null)} onConfirm={confirmDelete} />}
     {batchDeleteOpen && <ConfirmDialog title={`删除选中的 ${selectedCount} 个选题？`} description={<span>将删除 {selectedCount} 个选题，该操作不可撤销。{selectedTopics.length > 0 && <span className="batch-confirm-titles">涉及：{selectedTopics.slice(0, 5).map(topic => `「${topic.title}」`).join('、')}{selectedTopics.length > 5 ? ` 等 ${selectedTopics.length} 个` : ''}</span>}</span>} confirmLabel="删除选题" busy={batchAction === 'delete'} onCancel={() => setBatchDeleteOpen(false)} onConfirm={confirmBatchDelete} />}
     {batchCompose && <ArticleCompose request={{ taskPrompt: `批量为 ${batchCompose.count} 个选题生成文章` }} title={`批量为 ${batchCompose.count} 个选题生成文章`} busy={batchAction === 'generate'} onClose={()=>{ if (batchAction !== 'generate') setBatchCompose(null); }} onConfirm={confirmBatchGenerate} />}
@@ -1001,127 +994,6 @@ function WorkflowDetail({ workflow, publishMode = 'auto', onDecide, onReplay, on
     <div className="history-actions"><button className="button secondary-button" onClick={() => onReplay(workflow.id)} disabled={busy}><Activity size={14} />复制参数并重新运行</button><span>新运行会保留与本次记录的关联，仍需单独审批发布。</span></div>
     {confirmDraft && <ConfirmDialog title="删除公众号草稿？" description={`草稿 ${draftId} 将从公众号后台移除，该操作不可撤销；本地文章与任务记录会保留。`} confirmLabel="删除草稿" busy={deletingDraft} onCancel={() => setConfirmDraft(false)} onConfirm={removeDraft} />}
   </div>;
-}
-
-const defaultPluginCode = String.raw`async function transform(input, context) {
-  const { article, options } = input;
-  context.log('样式：' + (options.styleId || 'clean'));
-  return {
-    ...article,
-    content: article.content + '\n\n> 这段内容由自定义插件添加。'
-  };
-}
-
-async function validate(input, context) {
-  const { article } = input;
-  return {
-    checks: [
-      { name: '示例检查', status: 'passed', detail: '正文结构正常。' + (article.title || '') }
-    ]
-  };
-}`;
-
-function HighlightedCode({ code, overlayRef }) {
-  const lines = useMemo(() => highlightJavaScript(code, { maxLines: 2000 }), [code]);
-  return <pre className="plugin-code-highlight" ref={overlayRef} aria-hidden="true"><code>{lines.map((tokens, lineIndex) => <span className="plugin-code-highlight-line" key={`highlight-${lineIndex}`}>{tokens.map((token, tokenIndex) => <span className={tokenClassName(token.type)} key={`highlight-token-${lineIndex}-${tokenIndex}`}>{token.text || ''}</span>)}{'\n'}</span>)}</code></pre>;
-}
-
-function PluginCodeDialog({ plugin, onClose }) {
-  const [source, setSource] = useState(null), [mode, setMode] = useState('snippet'), [error, setError] = useState(''), [copied, setCopied] = useState(false);
-  useEffect(() => {
-    let active = true;
-    api(`/plugins/${encodeURIComponent(plugin.manifest.id)}/source`).then(result => { if (active) setSource(result); }).catch(value => { if (active) setError(value.message); });
-    return () => { active = false; };
-  }, [plugin.manifest.id]);
-  const views = {
-    snippet: {
-      code: source?.snippetCode, startLine: source?.snippetStartLine || 1,
-      file: source?.snippetFile || source?.sourceFile,
-      note: `按插件 ID 定位 · 第 ${source?.snippetStartLine || 1}–${source?.snippetEndLine || 1} 行`,
-    },
-    entry: {
-      code: source?.entryCode, startLine: 1,
-      file: source?.readOnly ? '运行时入口函数 · execute.toString()' : '自定义插件 · transform 函数',
-      note: '入口函数视图',
-    },
-  };
-  const current = views[mode] || views.snippet;
-  const code = String(current.code || '');
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(code); setCopied(true); setTimeout(() => setCopied(false), 1400); }
-    catch (value) { setError(value.message); }
-  };
-  return <div className="modal-scrim"><section className="studio-modal plugin-code-modal" role="dialog" aria-modal="true" aria-label={`${plugin.manifest.name} 代码实现`}><header className="editor-top"><div><span className="eyebrow">PLUGIN SOURCE</span><strong>{plugin.manifest.name} · 代码实现</strong></div><button className="icon-button" aria-label="关闭代码查看" onClick={onClose}><X size={17} /></button></header><div className="plugin-code-body"><div className="plugin-code-meta"><div><strong>{source ? `${current.file} · ${current.note}` : '正在加载源码…'}</strong><span>{source?.readOnly ? '内置实现 · 只读' : '本机自定义插件'} · JavaScript 语法高亮</span></div><div className="plugin-code-tabs"><button className={mode === 'snippet' ? 'on' : ''} onClick={() => setMode('snippet')}>插件实现</button><button className={mode === 'entry' ? 'on' : ''} onClick={() => setMode('entry')}>入口函数</button><button type="button" onClick={copy} disabled={!source}>{copied ? <Check size={14} /> : <Code2 size={14} />}{copied ? '已复制' : '复制代码'}</button></div></div>{error && <p className="inline-error" role="alert">{error}</p>}{source ? <CodeLines code={code} startLine={current.startLine} /> : <p>正在读取插件代码…</p>}</div><footer className="editor-footer"><span>默认显示按插件 ID 截取的专属实现与真实行号；入口函数显示运行时入口源码。</span><button className="button secondary-button" onClick={onClose}>关闭</button></footer></section></div>;
-}
-
-const PLUGIN_CAPABILITY_OPTIONS = [
-  { id: 'article.transform', label: '文章增强 transform' },
-  { id: 'content.validate', label: 'Agent 质检 validate' },
-  { id: 'model.use', label: '受控模型能力 ctx.model' },
-];
-
-const PLUGIN_CAPABILITY_HINTS = {
-  'article.transform': '定义 transform(input, context) 并返回完整文章。',
-  'content.validate': '定义 validate(input, context) 并返回 { checks: [{ name, status, detail }] }，可进入 Agent 质检槽位。',
-  'model.use': '声明后 context.model 提供受控的 generateArticle / planArticle / refineArticle。',
-};
-
-function PluginEditorDialog({ plugin, onClose, onSaved, notify }) {
-  const resultRef = useRef(null), highlightRef = useRef(null);
-  const editing = Boolean(plugin?.manifest?.custom);
-  const [name, setName] = useState(plugin?.manifest?.name || '我的文章增强插件'), [description, setDescription] = useState(plugin?.manifest?.description || '在正文中加入自定义内容'), [code, setCode] = useState(defaultPluginCode);
-  const [capabilities, setCapabilities] = useState(['article.transform']);
-  const [busy, setBusy] = useState(false), [error, setError] = useState(''), [result, setResult] = useState(null), [confirmDelete, setConfirmDelete] = useState(false);
-  const toggleCapability = id => setCapabilities(list => (list.includes(id) ? list.filter(item => item !== id) : [...list, id]));
-  useEffect(() => {
-    if (!editing) return;
-    let active = true;
-    api(`/plugins/${encodeURIComponent(plugin.manifest.id)}/source`).then(source => {
-      if (!active) return;
-      setName(plugin.manifest.name); setDescription(plugin.manifest.description || ''); setCode(source.entryCode || defaultPluginCode);
-      const declared = Array.isArray(source?.manifest?.capabilities) ? source.manifest.capabilities.filter(id => PLUGIN_CAPABILITY_OPTIONS.some(option => option.id === id)) : [];
-      setCapabilities(declared.length > 0 ? declared : ['article.transform']);
-    }).catch(value => active && setError(value.message));
-    return () => { active = false; };
-  }, [editing, plugin?.manifest?.id]);
-  useEffect(() => { if (result) resultRef.current?.scrollIntoView({ block: 'nearest' }); }, [result]);
-  const checksSummary = Array.isArray(result?.checks)
-    ? `${result.checks.length} 项检查：${result.checks.filter(check => check?.status === 'passed').length} 通过 / ${result.checks.filter(check => check?.status !== 'passed').length} 建议`
-    : '';
-  const validate = async () => {
-    setBusy(true); setError(''); setResult(null);
-    try { setResult(await api('/plugins/custom/validate', { method: 'POST', body: { code, capabilities } })); }
-    catch (value) { setError(value.message); }
-    finally { setBusy(false); }
-  };
-  const save = async () => {
-    setBusy(true); setError('');
-    try {
-      const body = { name, description, code, capabilities };
-      await api(editing ? `/plugins/custom/${encodeURIComponent(plugin.manifest.id)}` : '/plugins/custom', { method: editing ? 'PUT' : 'POST', body });
-      await onSaved?.(); notify?.(editing ? '自定义插件已更新' : '自定义插件已保存'); onClose();
-    } catch (value) { setError(value.message); }
-    finally { setBusy(false); }
-  };
-  const remove = async () => {
-    setBusy(true); setError('');
-    try { await api(`/plugins/custom/${encodeURIComponent(plugin.manifest.id)}`, { method: 'DELETE' }); await onSaved?.(); notify?.('自定义插件已删除'); onClose(); }
-    catch (value) { setError(value.message); setBusy(false); }
-  };
-  return <div className="modal-scrim"><section className="studio-modal plugin-editor-modal" role="dialog" aria-modal="true" aria-label={editing ? '编辑自定义插件' : '新建自定义插件'}><header className="editor-top"><div><span className="eyebrow">CUSTOM PLUGIN</span><strong>{editing ? '编辑自定义插件' : '新建自定义插件'}</strong></div><button className="icon-button" aria-label="关闭插件编辑器" disabled={busy} onClick={onClose}><X size={17} /></button></header><div className="plugin-editor-body"><div className="plugin-editor-fields"><label className="form-field"><span>插件名称</span><input aria-label="插件名称" value={name} maxLength={40} disabled={busy} onChange={event => setName(event.target.value)} /></label><label className="form-field"><span>插件说明</span><input aria-label="插件说明" value={description} maxLength={160} disabled={busy} onChange={event => setDescription(event.target.value)} /></label></div><div className="plugin-capabilities"><div className="plugin-capabilities-title">插件能力（决定可进入的 Agent 槽位）</div>{PLUGIN_CAPABILITY_OPTIONS.map(option => <label className="plugin-capability" key={option.id}><input type="checkbox" aria-label={`插件能力 ${option.id}`} checked={capabilities.includes(option.id)} disabled={busy} onChange={() => toggleCapability(option.id)} /><span>{option.label}<code>{option.id}</code></span><small>{PLUGIN_CAPABILITY_HINTS[option.id]}</small></label>)}</div><p className="plugin-security-note"><ShieldCheck size={15} />自定义代码只在本机受限上下文运行：拿不到文件、网络与 Node.js 全局对象；声明 model.use 时才会注入受控 context.model。保存前必须通过示例文章试运行。</p><label className="plugin-code-editor"><span>插件代码 · 声明 article.transform 时必须定义 `transform(input, context)` 并返回完整文章对象 · 声明 content.validate 时需定义 `validate(input, context)` 并返回 checks · 实时语法高亮</span><div className="plugin-code-editor-shell"><HighlightedCode code={code} overlayRef={highlightRef} /><textarea aria-label="插件代码" spellCheck="false" wrap="off" autoCapitalize="off" autoCorrect="off" value={code} disabled={busy} onChange={event => setCode(event.target.value)} onScroll={event => { const overlay = highlightRef.current; if (overlay) { overlay.scrollTop = event.currentTarget.scrollTop; overlay.scrollLeft = event.currentTarget.scrollLeft; } }} /></div></label>{error && <p className="inline-error" role="alert">{error}</p>}{result && <section ref={resultRef} className="plugin-test-result"><strong><Check size={14} /> 试运行通过</strong>{result.article && <span>示例正文输出：{String(result.article?.content || '').slice(-140)}</span>}{Array.isArray(result.checks) && <span>质检结果：{checksSummary}</span>}{Array.isArray(result.checks) && <small>{result.checks.map(check => `${check.name}：${check.status}`).join(' · ')}</small>}{Array.isArray(result.logs) && result.logs.length > 0 && <small>{result.logs.join(' · ')}</small>}</section>}</div><footer className="editor-footer"><div className="plugin-editor-actions">{editing && <button className="button danger-button" disabled={busy} onClick={() => setConfirmDelete(true)}><Trash2 size={14} />删除插件</button>}<button className="button secondary-button" disabled={busy} onClick={validate}><Play size={14} />试运行</button><button className="button primary-button" disabled={busy || !name.trim() || !code.trim()} onClick={save}>{busy ? <LoaderCircle size={14} className="spin" /> : <Save size={14} />}{editing ? '保存修改' : '保存插件'}</button></div></footer></section>{confirmDelete && <ConfirmDialog title="删除这个自定义插件？" description="插件代码和启用状态会从本机删除，已生成文章中的修改记录会保留。" confirmLabel="删除插件" busy={busy} onCancel={() => setConfirmDelete(false)} onConfirm={remove} />}</div>;
-}
-
-function PluginsPage({ plugins, onChange, onRefresh, notify, onNavigate }) {
-  const types = { 'article-generator':['文章生成','article-generators'], 'article-enhancer':['文章增强','article-enhancers'], 'topic-generator': ['选题生成', 'topic-generators'], source: ['选题来源', 'source'], publisher: ['发布渠道', 'channels'], analyzer: ['内容分析', 'analyzers'] };
-  const [codePlugin, setCodePlugin] = useState(null), [editorPlugin, setEditorPlugin] = useState(null);
-  return <><SectionTitle eyebrow="扩展能力 / EXTENSIONS" title="插件中心" subtitle="查看内置插件的具体实现，也可以编写本机文章增强插件。" /><div className="plugin-toolbar"><button className="button secondary-button" aria-label="打开插件开发指南" onClick={() => onNavigate?.('plugin-guide')}><Code2 size={14} />开发指南</button><button className="button primary-button" onClick={() => setEditorPlugin({})}><Plus size={14} />新建自定义插件</button></div><div className="plugin-notice"><div className="notice-icon"><ShieldCheck size={17} /></div><div><strong>代码可读、可写、可验证</strong><span>每个内置插件默认查看按 ID 定位的专属实现片段，也可切换入口函数。自定义插件使用受限上下文，保存前会用示例文章试运行。</span></div></div>{Object.entries(types).map(([type, [title, anchor]]) => <section className="plugin-section" id={anchor} key={type}><div className="section-heading"><div><div className="eyebrow">{type.toUpperCase()} PLUGINS</div><h2>{title}</h2></div><span className="count-label">{plugins.filter(plugin => plugin.manifest.type === type).length} 个插件</span></div><div className="plugin-list">{plugins.filter(plugin => plugin.manifest.type === type).map(plugin => <PluginRow key={plugin.manifest.id} plugin={plugin} onChange={onChange} onViewCode={() => setCodePlugin(plugin)} onEdit={() => setEditorPlugin(plugin)} />)}</div></section>)}{codePlugin && <PluginCodeDialog plugin={codePlugin} onClose={() => setCodePlugin(null)} />}{editorPlugin && <PluginEditorDialog plugin={editorPlugin} onClose={() => setEditorPlugin(null)} onSaved={onRefresh} notify={notify} />}</>;
-}
-
-function PluginRow({ plugin, onChange, onViewCode, onEdit }) {
-  const { manifest } = plugin;
-  const Icon = manifest.type === 'publisher' ? ArrowUpRight : ['source','topic-generator'].includes(manifest.type) ? TrendingUp : FileCheck2;
-  const configured = manifest.configured !== false;
-  return <div className="plugin-row"><div className={`plugin-icon plugin-${manifest.type}`}><Icon size={19} /></div><div className="plugin-main"><div className="plugin-name"><strong>{manifest.name}</strong><span>v{manifest.version}</span>{manifest.custom ? <span className="custom-plugin-mark">自定义</span> : <span className="verified-mark"><Check size={10} /></span>}</div><p>{manifest.description}</p><div className="plugin-permissions">{manifest.permissions.map(permission => <code key={permission}>{permission}</code>)}</div></div><div className="plugin-health"><span className={plugin.enabled && configured ? 'health-dot' : 'health-dot disabled'} />{!plugin.enabled ? '已停用' : configured ? '运行正常' : '未配置'}</div><div className="plugin-actions"><button type="button" className="text-action" aria-label={`查看${manifest.name}代码`} onClick={onViewCode}>查看代码</button>{manifest.custom && <button type="button" className="text-action" aria-label={`编辑${manifest.name}代码`} onClick={onEdit}>编辑代码</button>}</div><Toggle checked={plugin.enabled} onChange={enabled => onChange(manifest.id, enabled)} label={`${plugin.enabled ? '停用' : '启用'}${manifest.name}`} /></div>;
 }
 
 function SettingsPage({ account, onSave, desktopSupported, desktopConfig, onSaveDesktopConfig, onImportDesktopConfig, desktopConfigBusy, notify }) {

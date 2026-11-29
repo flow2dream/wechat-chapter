@@ -235,7 +235,7 @@ try {
     assert.equal(overview.status, 200);
     assert.equal(overview.body.model.configured, true);
     assert.equal(overview.body.account.connected, false);
-    assert.equal(overview.body.plugins.length > 0, true);
+    assert.equal(overview.body.features.length > 0, true);
   });
 
   await check('GET /api/logs 记录运行日志，POST /api/model/models 列出可用模型', async () => {
@@ -689,10 +689,10 @@ try {
     assert.match(badCues.body.error, /时间轴/);
   });
 
-  await check('AI 痕迹检测插件已注册为内置 analyzer', async () => {
-    const plugins = await call('/api/plugins');
-    const trace = plugins.body.find(item => item.manifest.id === 'ai-trace-check');
-    assert.ok(trace, '需注册 ai-trace-check 插件');
+  await check('AI 痕迹检测作为软件固定功能提供', async () => {
+    const features = await call('/api/features');
+    const trace = features.body.find(item => item.manifest.id === 'ai-trace-check');
+    assert.ok(trace, '需提供 ai-trace-check 固定功能');
     assert.equal(trace.manifest.type, 'analyzer');
     assert.equal(trace.manifest.capabilities.includes('content.validate'), true);
     assert.equal(trace.enabled, true);
@@ -957,87 +957,16 @@ try {
     }
   });
 
-  await check('插件源码查看与自定义插件试运行、注册、启停、删除', async () => {
-    const source = await call('/api/plugins/article-structured/source');
-    assert.equal(source.status, 200);
-    assert.equal(source.body.readOnly, true);
-    assert.equal(source.body.sharedModule, undefined);
-    assert.equal(source.body.fileCode, undefined);
-    assert.equal(source.body.moduleFile, undefined);
-    assert.equal(source.body.relatedFiles, undefined);
-    assert.match(source.body.sourceFile, /article-plugins/);
-    assert.match(source.body.snippetCode, /article-structured/);
-    assert.ok(source.body.snippetStartLine > 1, '专属片段应保留源文件行号');
-    assert.ok(source.body.snippetEndLine >= source.body.snippetStartLine);
-    assert.match(source.body.entryCode, /generateArticle/);
-
-    const humanize = await call('/api/plugins/article-humanize/source');
-    assert.equal(humanize.status, 200);
-    assert.match(humanize.body.snippetCode, /article-humanize/);
-    assert.notEqual(source.body.snippetCode, humanize.body.snippetCode, '不同插件的专属片段应不同');
-    assert.notEqual(source.body.snippetStartLine, humanize.body.snippetStartLine);
-    const publisher = await call('/api/plugins/wechat-publisher/source');
-    assert.equal(publisher.status, 200);
-    assert.match(publisher.body.sourceFile, /plugin-registry\.js/);
-    assert.equal(publisher.body.moduleFile, undefined);
-    assert.match(publisher.body.snippetCode, /wechat-publisher/);
-
-    const rejected = await call('/api/plugins/custom/validate', json({ code: 'async function transform(){ return process; }' }));
-    assert.equal(rejected.status, 400);
-    const code = String.raw`async function transform(input, context) {
-      context.log('自定义插件已执行');
-      return { ...input.article, content: input.article.content + '\n\n> E2E 自定义段落' };
-    }
-
-    async function validate(input, context) {
-      return { checks: [{ name: 'E2E 检查', status: 'passed', detail: input.article.title }] };
-    }`;
-    const validated = await call('/api/plugins/custom/validate', json({ code, capabilities: ['article.transform', 'content.validate'] }));
-    assert.equal(validated.status, 200);
-    assert.match(validated.body.article.content, /E2E 自定义段落/);
-    assert.equal(validated.body.checks.length, 1);
-    assert.equal(validated.body.checks[0].name, 'E2E 检查');
-    const created = await call('/api/plugins/custom', json({ name: 'E2E 段落增强', description: '在正文末尾加入一段示例说明', code, capabilities: ['article.transform', 'content.validate'] }));
-    assert.equal(created.status, 201);
-    const id = created.body.record.id;
-    assert.match(id, /^custom-/);
-    assert.deepEqual(created.body.record.capabilities, ['article.transform', 'content.validate']);
-    try {
-      const listed = await call('/api/plugins');
-      const plugin = listed.body.find(item => item.manifest.id === id);
-      assert.equal(plugin?.manifest?.custom, true);
-      assert.deepEqual(plugin.manifest.capabilities, ['article.transform', 'content.validate']);
-      assert.deepEqual(plugin.manifest.actions, ['transform', 'validate']);
-      const customSource = await call(`/api/plugins/${id}/source`);
-      assert.equal(customSource.body.readOnly, false);
-      assert.equal(customSource.body.sharedModule, undefined);
-      assert.equal(customSource.body.snippetStartLine, 1);
-      assert.match(customSource.body.snippetCode, /transform/);
-      assert.match(customSource.body.entryCode, /validate/);
-      assert.deepEqual(customSource.body.manifest.capabilities, ['article.transform', 'content.validate']);
-      const transformed = await call('/api/article-tools/transform', json({
-        pluginId: id, options: { styleId: 'clean' },
-        article: { title: '插件测试', digest: '摘要', content: '## 正文\n\n原文。' },
-      }));
-      assert.equal(transformed.status, 200);
-      assert.match(transformed.body.content, /E2E 自定义段落/);
-      const disabled = await call(`/api/plugins/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: false }) });
-      assert.equal(disabled.status, 200);
-      assert.equal(disabled.body.enabled, false);
-      const blocked = await call('/api/article-tools/transform', json({
-        pluginId: id, options: { styleId: 'clean' },
-        article: { title: '插件测试', digest: '摘要', content: '## 正文\n\n原文。' },
-      }));
-      assert.equal(blocked.status, 400);
-      const updated = await call(`/api/plugins/custom/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'E2E 段落增强 v2', description: '更新后的自定义插件', code, capabilities: ['article.transform', 'content.validate'] }) });
-      assert.equal(updated.status, 200);
-      assert.equal(updated.body.plugin.manifest.name, 'E2E 段落增强 v2');
-      assert.deepEqual(updated.body.plugin.manifest.capabilities, ['article.transform', 'content.validate']);
-    } finally {
-      await call(`/api/plugins/custom/${id}`, { method: 'DELETE' });
-    }
-    const afterDelete = await call('/api/plugins');
-    assert.equal(afterDelete.body.some(item => item.manifest.id === id), false);
+  await check('固定功能注册与用户插件入口已移除', async () => {
+    const listed = await call('/api/features');
+    assert.equal(listed.status, 200);
+    const trace = listed.body.find(item => item.manifest.id === 'ai-trace-check');
+    assert.ok(trace, 'AI 痕迹检测应作为软件固定功能提供');
+    assert.equal(trace.enabled, true);
+    assert.equal(trace.manifest.capabilities.includes('content.validate'), true);
+    assert.equal((await call('/api/plugins/custom', json({ name: '不应安装', code: 'async function transform(){ return {}; }' }))).status, 410);
+    assert.equal((await call('/api/plugins/custom/validate', json({ code: 'async function transform(){ return {}; }' }))).status, 410);
+    assert.equal((await call('/api/plugins/custom/custom-test', { method: 'DELETE' })).status, 410);
   });
 
   if (verbose) {

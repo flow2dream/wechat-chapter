@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { store } from './store.js';
 import { createBuiltInPlugins } from './plugin-registry.js';
+import { FeatureRegistry } from './feature-registry.js';
 import { createAgentService, recoverInterruptedWorkflows } from './agent.js';
 import { resolvePublishMode } from './publish-mode.js';
 import { ModelGateway } from './model-gateway.js';
@@ -27,19 +28,24 @@ import { WechatPublisher } from './wechat-publisher.js';
 import { validateWechatSyncPayload } from './wechat-sync.js';
 import { normalizeArticleInput, normalizeArticlePatch, articleStatuses } from './article-patch.js';
 import { createLogger } from './app-logger.js';
-import { builtInPluginSource } from './plugin-sources.js';
-import { createCustomPlugin, customPluginManifest, listCustomPlugins, normalizeCustomPlugin, saveCustomPlugins, testCustomPlugin } from './custom-plugins.js';
 
 const app = express();
 const logger = createLogger({ store });
 const wechatPublisher = new WechatPublisher({ store });
-const plugins = createBuiltInPlugins({ publisher: wechatPublisher, store, logger });
-for (const plugin of plugins.list()) {
-  plugins.setEnabled(plugin.manifest.id, store.getSetting(`plugin:${plugin.manifest.id}`, plugin.enabled));
+// 固定功能注册表：运行时能力以 feature descriptor 传递，旧 manifest 仅在适配边界保留。
+const legacyPlugins = createBuiltInPlugins({ publisher: wechatPublisher, store, logger, includeCustom: false });
+const features = new FeatureRegistry({ store, logger });
+for (const plugin of legacyPlugins.list()) {
+  const implementation = legacyPlugins.peek(plugin.manifest.id);
+  features.register({
+    manifest: plugin.manifest,
+    enabled: true,
+    execute: implementation.execute,
+  });
 }
 const modelGateway = new ModelGateway();
-const topicResearch = createTopicResearch({store,modelGateway,registry:plugins,logger});
-const agent = createAgentService({ registry: plugins, store, modelGateway });
+const topicResearch = createTopicResearch({store,modelGateway,registry:features,logger});
+const agent = createAgentService({ registry: features, store, modelGateway });
 
 // 排期发布：复用审批通过后的发布流程（agent.publishApproved 一旦由发布链路提供即自动改走它）。
 function schedulingPublisher() {
@@ -99,7 +105,7 @@ app.use((request, response, next) => {
   next();
 });
 
-app.get('/api/article-options', (_req,res)=>res.json({styles:articleStyles,sample:styleSample,samples:styleSamples,plugins:plugins.list().filter(p=>p.manifest.type.startsWith('article-'))}));
+app.get('/api/article-options', (_req,res)=>res.json({styles:articleStyles,sample:styleSample,samples:styleSamples,features:features.list().filter(p=>p.manifest.type.startsWith('article-'))}));
 // sample=创作工作室的样式示例（带版头）；phone=文章编辑器的手机预览（只显示正文）。
 app.post('/api/article-preview',(req,res)=>{try{
  const mode=String(req.body?.previewMode||'sample');
@@ -122,8 +128,8 @@ app.post('/api/media/import-url',async(req,res)=>{
 app.get('/api/media/:id/file',(req,res)=>{try{const media=readMedia(req.params.id);res.set('Content-Type',media.mime).set('X-Content-Type-Options','nosniff').send(media.buffer);}catch{res.status(404).end();}});
 app.post('/api/article-tools/transform',async(req,res)=>{
  try{
-  const options=validateArticleOptions({...req.body.options,enhancerIds:[req.body.pluginId]},plugins,false);
-  const result=await transformArticle({article:req.body.article,pluginId:req.body.pluginId,options,registry:plugins,model:modelGateway,step:async(_name,fn)=>fn()});
+  const options=validateArticleOptions({...req.body.options,enhancerIds:[req.body.featureId || req.body.pluginId]},features,false);
+  const result=await transformArticle({article:req.body.article,pluginId:req.body.featureId || req.body.pluginId,options,registry:features,model:modelGateway,step:async(_name,fn)=>fn()});
   res.json(result);
  }catch(e){res.status(400).json({error:e.message});}
 });
@@ -184,14 +190,19 @@ app.get('/api/overview', (_request, response) => {
     topics: topics.slice(0, 5),
     articles: articles.slice(0, 5),
     workflows: workflows.slice(0, 6),
-    plugins: plugins.list(),
+    features: features.list(),
+    // legacy read-only alias for old clients; new code uses /api/features.
     model: { configured: modelGateway.configured, mode: modelGateway.configured ? 'developer' : 'unconfigured' },
     account: { ...store.getSetting('account', { name: '稿序实验室', type: '服务号' }), mode: wechatPublisher.ready ? 'live' : 'developer', connected: wechatPublisher.ready },
   });
 });
 
+app.get('/api/features', (_request, response) => response.json(features.list()));
 app.get('/api/topics', (_request, response) => response.json(store.topics()));
-app.get('/api/topics/generators', (_request,response)=>response.json(plugins.list().filter(item=>item.manifest.type==='topic-generator')));
+app.get('/api/topic-modes', (_request, response) => response.json(
+  features.list().filter(item => item.manifest.type === 'topic-generator').map(item => ({ manifest: item.manifest, enabled: true })),
+));
+app.get('/api/topics/generators', (_request,response)=>response.json(features.list().filter(item=>item.manifest.type==='topic-generator')));
 app.get('/api/topics/research', (_request,response)=>response.json(store.topicResearchRuns()));
 app.post('/api/topics/discover', (request,response)=>{
   try { return response.status(202).json({run:topicResearch.start(request.body)}); }
@@ -254,7 +265,7 @@ app.post('/api/topics/batch/generate', async (request, response) => {
   try { ids = batchTopicIds(request.body?.ids, batchGenerateLimit); }
   catch (error) { return response.status(400).json({ error: error.message }); }
   let articleOptions;
-  try { articleOptions = validateArticleOptions(request.body?.articleOptions, plugins); }
+  try { articleOptions = validateArticleOptions(request.body?.articleOptions, features); }
   catch (error) { return response.status(400).json({ error: error.message }); }
 
   // 串行启动由 generateBatchTopics 保证（并有其行为级单测）：createTask 会立即占用模型网关。
@@ -598,85 +609,13 @@ app.post('/api/tasks/:id/schedule/cancel', (request, response) => {
 
 app.get('/api/scheduler', (_request, response) => response.json(scheduler.status()));
 
-app.get('/api/plugins', (_request, response) => response.json(plugins.list()));
-app.get('/api/plugins/:id/source', (request, response) => {
-  const id = String(request.params.id || '');
-  const record = listCustomPlugins(store).find(item => item.id === id);
-  if (record) {
-    const lines = String(record.code || '').split('\n');
-    return response.json({
-      id: record.id, name: record.name, version: record.version || '1.0.0',
-      sourceFile: '本机自定义插件 · SQLite settings', snippetFile: '本机自定义插件 · SQLite settings',
-      snippetCode: record.code, snippetStartLine: 1, snippetEndLine: lines.length,
-      entryCode: record.code, language: 'javascript', readOnly: false,
-      manifest: customPluginManifest(record),
-    });
-  }
-  const plugin = plugins.peek(id);
-  if (!plugin) return response.status(404).json({ error: `插件不存在：${id}` });
-  return response.json(builtInPluginSource(plugin));
-});
-app.post('/api/plugins/custom/validate', async (request, response) => {
-  try {
-    const candidate = normalizeCustomPlugin({ name: '试运行', ...request.body, code: request.body?.code });
-    const result = await testCustomPlugin(candidate.code, candidate.capabilities);
-    return response.json({ ok: true, ...result });
-  } catch (error) { return response.status(400).json({ error: error.message }); }
-});
-app.post('/api/plugins/custom', async (request, response) => {
-  try {
-    const record = normalizeCustomPlugin(request.body);
-    if (plugins.has(record.id)) return response.status(409).json({ error: `插件已存在：${record.id}` });
-    await testCustomPlugin(record.code, record.capabilities);
-    saveCustomPlugins(store, [...listCustomPlugins(store), record]);
-    plugins.register(createCustomPlugin(record, { logger }));
-    store.saveSetting(`plugin:${record.id}`, true);
-    store.addAudit({ id: randomUUID(), action: 'plugin.custom_created', actor: 'workspace-owner', targetId: record.id, detail: record.name, createdAt: new Date().toISOString() });
-    logger?.info?.('plugin', '自定义插件已保存', `${record.name} · ${record.id}`);
-    return response.status(201).json({ plugin: { manifest: customPluginManifest(record), enabled: true }, record });
-  } catch (error) { return response.status(400).json({ error: error.message }); }
-});
-app.put('/api/plugins/custom/:id', async (request, response) => {
-  try {
-    const id = String(request.params.id || '');
-    if (!id.startsWith('custom-')) return response.status(400).json({ error: '内置插件代码只读' });
-    const records = listCustomPlugins(store);
-    const index = records.findIndex(item => item.id === id);
-    if (index < 0) return response.status(404).json({ error: `自定义插件不存在：${id}` });
-    const previous = records[index];
-    const wasEnabled = plugins.peek(id)?.enabled ?? Boolean(store.getSetting(`plugin:${id}`, true));
-    const record = normalizeCustomPlugin({ ...previous, ...request.body, id }, { existingId: id });
-    await testCustomPlugin(record.code, record.capabilities);
-    const next = records.slice(); next[index] = record; saveCustomPlugins(store, next);
-    plugins.unregister(id);
-    const plugin = createCustomPlugin(record, { logger });
-    plugin.enabled = wasEnabled;
-    plugins.register(plugin);
-    store.addAudit({ id: randomUUID(), action: 'plugin.custom_updated', actor: 'workspace-owner', targetId: id, detail: record.name, createdAt: new Date().toISOString() });
-    return response.json({ plugin: { manifest: customPluginManifest(record), enabled: wasEnabled }, record });
-  } catch (error) { return response.status(400).json({ error: error.message }); }
-});
-app.delete('/api/plugins/custom/:id', (request, response) => {
-  const id = String(request.params.id || '');
-  if (!id.startsWith('custom-')) return response.status(400).json({ error: '内置插件不可删除' });
-  const records = listCustomPlugins(store);
-  if (!records.some(item => item.id === id)) return response.status(404).json({ error: `自定义插件不存在：${id}` });
-  plugins.unregister(id);
-  saveCustomPlugins(store, records.filter(item => item.id !== id));
-  store.deleteSetting(`plugin:${id}`);
-  store.addAudit({ id: randomUUID(), action: 'plugin.custom_deleted', actor: 'workspace-owner', targetId: id, detail: id, createdAt: new Date().toISOString() });
-  return response.json({ ok: true, id });
-});
-app.patch('/api/plugins/:id', (request, response) => {
-  try {
-    const plugin = plugins.setEnabled(request.params.id, request.body.enabled);
-    store.saveSetting(`plugin:${request.params.id}`, plugin.enabled);
-    store.addAudit({ id: randomUUID(), action: `plugin.${plugin.enabled ? 'enabled' : 'disabled'}`, actor: 'workspace-owner', targetId: request.params.id, detail: plugin.manifest.name, createdAt: new Date().toISOString() });
-    return response.json(plugin);
-  } catch (error) {
-    return response.status(404).json({ error: error.message });
-  }
-});
+app.get('/api/plugins', (_request, response) => response.status(410).json({ error: '插件管理已移除，请使用软件内置功能。' }));
+app.get('/api/plugins/:id/source', (_request, response) => response.status(410).json({ error: '功能源码管理已移除。' }));
+app.post('/api/plugins/custom/validate', (_request, response) => response.status(410).json({ error: '用户自定义功能已移除。' }));
+app.post('/api/plugins/custom', (_request, response) => response.status(410).json({ error: '用户自定义功能已移除。' }));
+app.put('/api/plugins/custom/:id', (_request, response) => response.status(410).json({ error: '用户自定义功能已移除。' }));
+app.delete('/api/plugins/custom/:id', (_request, response) => response.status(410).json({ error: '用户自定义功能已移除。' }));
+app.patch('/api/plugins/:id', (_request, response) => response.status(410).json({ error: '功能启停管理已移除，软件内置功能始终由工作流管理。' }));
 
 app.get('/api/settings/account', (_request, response) => {
   const account = store.getSetting('account', { name: '稿序实验室', type: '服务号' });

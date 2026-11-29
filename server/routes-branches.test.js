@@ -157,27 +157,15 @@ test('GET /api/wechat/drafts derives titles from the article when publication ha
   });
 });
 
-test('PATCH /api/plugins/:id persists the toggle and audits both directions', async () => {
+test('插件管理接口已关闭，固定功能通过软件流程提供', async () => {
   await withServer({ seedScript: seedArticles }, async ({ call }) => {
-    const plugins = await call('/api/plugins');
-    assert.ok(Array.isArray(plugins.body));
-    const target = plugins.body.find(item => item.manifest.id === 'topic-rss');
-    assert.ok(target);
-
-    const off = await call('/api/plugins/topic-rss', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: false }) });
-    assert.equal(off.status, 200);
-    assert.equal(off.body.enabled, false);
-    const auditOff = (await call('/api/audit')).body;
-    assert.ok(auditOff.some(item => item.action === 'plugin.disabled' && item.targetId === 'topic-rss'));
-
-    const on = await call('/api/plugins/topic-rss', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) });
-    assert.equal(on.status, 200);
-    assert.equal(on.body.enabled, true);
-    assert.ok((await call('/api/audit')).body.some(item => item.action === 'plugin.enabled' && item.targetId === 'topic-rss'));
-
-    const unknown = await call('/api/plugins/does-not-exist', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) });
-    assert.equal(unknown.status, 404);
-    assert.match(unknown.body.error, /not found/i);
+    const list = await call('/api/plugins');
+    assert.equal(list.status, 410);
+    const toggle = await call('/api/plugins/topic-rss', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: false }) });
+    assert.equal(toggle.status, 410);
+    const features = await call('/api/features');
+    assert.equal(features.status, 200);
+    assert.ok(features.body.some(item => item.manifest.id === 'topic-rss'));
   });
 });
 

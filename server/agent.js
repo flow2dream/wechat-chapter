@@ -1,4 +1,4 @@
-import {validateArticleOptions,generateWithPlugins} from './article-pipeline.js';
+import {validateArticleOptions,generateWithFeatures} from './article-pipeline.js';
 import { normalizeCapabilities } from './plugin-context.js';
 import { resolvePublishMode } from './publish-mode.js';
 import { randomUUID } from 'node:crypto';
@@ -207,7 +207,7 @@ export function createAgentService({ registry, store, modelGateway }) {
           return result;
         } catch(error) { updateStep(workflow,record.id,{status:'failed',detail:error.message}); throw error; }
       };
-      await generateWithPlugins({topic:selectedTopic,profile:accountProfile,
+      await generateWithFeatures({topic:selectedTopic,profile:accountProfile,
         options:{...workflow.inputSnapshot.articleOptions,prompt:workflow.prompt},registry,model:modelGateway,step,
         onDraft:generated=>{
           article=store.saveArticle({...generated,id:articleId,author:'稿序编辑部',topicId:selectedTopic.id,status:'草稿',cover:'',sourceReferences:selectedTopic.sources??[]});

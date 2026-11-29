@@ -27,6 +27,7 @@ const mock=http.createServer((req,res)=>{let body='';req.on('data',c=>body+=c);r
  try{
   for(let i=0;i<60;i++){try{if((await fetch(`http://127.0.0.1:${port}/api/health`)).ok)break;}catch{}await pause(100);}
   await win.loadURL(`http://127.0.0.1:${port}/#topics`);await pause(500);
+  console.log('ARTICLE_OPTIONS', await run("fetch('/api/article-options').then(r=>r.json()).then(x=>({keys:Object.keys(x),features:x.features?.length,plugins:x.plugins?.length}))"));
   await click('生成文章','.topic-card-actions button');
   assert.equal(await run("document.querySelectorAll('.studio-styles>button').length"),6);
   assert.equal(await run("document.querySelectorAll('select[aria-label=\"文章生成器\"]').length"),0,'生成方式选择器已移除');

@@ -116,7 +116,7 @@ export function createTopicResearch({store,modelGateway,hotSource,registry=creat
     const config=plugin.manifest.topicGeneration;
     const step=async(id,work)=>{
       const index=run.steps.findIndex(item=>item.id===id);
-      if(index<0||run.steps[index].status!=='pending'||run.steps.slice(0,index).some(item=>item.status!=='succeeded'))throw new Error('插件步骤顺序或声明不匹配');
+      if(index<0||run.steps[index].status!=='pending'||run.steps.slice(0,index).some(item=>item.status!=='succeeded'))throw new Error('选题步骤顺序或声明不匹配');
       const current=run.steps[index];current.status='running';current.startedAt=new Date().toISOString();save(run);
       await work();current.status='succeeded';current.finishedAt=new Date().toISOString();save(run);
     };
@@ -133,11 +133,11 @@ export function createTopicResearch({store,modelGateway,hotSource,registry=creat
         step,
         readSnapshots:()=>store.wechatResearchSnapshots(),
         setEvidence:({hotspots,articles,articleCount,warnings})=>{
-          if(hotspots!==undefined){if(!Array.isArray(hotspots)||hotspots.length>100||hotspots.some(item=>!item||typeof item.id!=='string'||!item.id||typeof item.title!=='string'||!/^https?:\/\//.test(item.url))||new Set(hotspots.map(item=>item.id)).size!==hotspots.length)throw new Error('插件热点输出格式错误');run.hotspots=hotspots;
+          if(hotspots!==undefined){if(!Array.isArray(hotspots)||hotspots.length>100||hotspots.some(item=>!item||typeof item.id!=='string'||!item.id||typeof item.title!=='string'||!/^https?:\/\//.test(item.url))||new Set(hotspots.map(item=>item.id)).size!==hotspots.length)throw new Error('选题热点输出格式错误');run.hotspots=hotspots;
             // 热点快照：本次抓取的榜单留档，供热点趋势页与下一次抓取对比。
             try{saveHotspotSnapshot({store,hotspots,researchId:run.id,pluginId:plugin.manifest.id});}catch{/* 快照失败不阻断选题 */}
           }
-          if(articles!==undefined){if(!Array.isArray(articles)||articles.length>100||articles.some(item=>!item||typeof item.id!=='string'||!item.id||typeof item.title!=='string'||!Number.isFinite(item.value)||item.value<0)||new Set(articles.map(item=>item.id)).size!==articles.length)throw new Error('插件文章证据格式错误');run.articles=articles;}
+          if(articles!==undefined){if(!Array.isArray(articles)||articles.length>100||articles.some(item=>!item||typeof item.id!=='string'||!item.id||typeof item.title!=='string'||!Number.isFinite(item.value)||item.value<0)||new Set(articles.map(item=>item.id)).size!==articles.length)throw new Error('选题文章证据格式错误');run.articles=articles;}
           if(articleCount!==undefined)run.articleCount=articleCount;
           if(warnings!==undefined)run.warnings=warnings;
           save(run);
@@ -182,7 +182,7 @@ export function createTopicResearch({store,modelGateway,hotSource,registry=creat
           return lastTopics;
         },
       });
-      if(!Array.isArray(result?.recommendations)||result.recommendations.length>20)throw new Error('插件必须返回不超过 20 条 recommendations');
+      if(!Array.isArray(result?.recommendations)||result.recommendations.length>20)throw new Error('选题方式必须返回不超过 20 条 recommendations');
       await step('host-validate',async()=>{
         // 以插件最终返回的 candidates 为准重新校验：插件可以不经过 context.generateTopics
         // 直接给出 recommendations，只依赖生成阶段算出的结果会漏掉这类插件。
@@ -208,11 +208,11 @@ export function createTopicResearch({store,modelGateway,hotSource,registry=creat
     finally{delete run.generationRetry;run.finishedAt=new Date().toISOString();save(run);active=null;}
   }
   return {start(input={}){
-    const pluginId=input.pluginId || registry.list().find(item=>item.enabled&&item.manifest.type==='topic-generator')?.manifest.id;
-    if(!pluginId)throw new Error('没有启用的选题插件，请在插件中心启用');
+    const pluginId=input.modeId || input.pluginId || registry.list().find(item=>item.enabled&&item.manifest.type==='topic-generator')?.manifest.id;
+    if(!pluginId)throw new Error('没有启用的选题方式，请先检查选题设置');
     const plugin=registry.get(pluginId);
-    if(plugin.manifest.type!=='topic-generator')throw new Error('所选插件不是选题生成插件');
-    if(active){if(active.plugin.id!==pluginId)throw new Error('另一个选题插件正在运行，请完成后切换');return active;}
+    if(plugin.manifest.type!=='topic-generator')throw new Error('所选方式不是选题生成方式');
+    if(active){if(active.plugin.id!==pluginId)throw new Error('另一个选题任务正在运行，请先完成当前任务');return active;}
     const run={id:randomUUID(),plugin:{id:plugin.manifest.id,name:plugin.manifest.name,version:plugin.manifest.version},status:'running',createdAt:new Date().toISOString(),range:researchRange(input),prompt:String(input.prompt||'').slice(0,500),profile:store.getSetting('account')?.profile||'',steps:[...plugin.manifest.topicGeneration.steps,{id:'host-validate',label:'引用校验与标题去重'}].map(item=>({...item,status:'pending'})),hotspots:[],articles:[],topicIds:[]};
     save(run);active=run;
     logger.info('topic', `开始生成选题：${plugin.manifest.name}`, `范围 ${run.range.start} ~ ${run.range.end}`);
