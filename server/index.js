@@ -12,6 +12,7 @@ import { backupDatabase, exportBundle, exportFilename } from './backup.js';
 import { buildWechatPasteHtml, buildMarkdownExport, adaptArticleForPlatform, platformTargets, checkWechatHtmlIntegrity } from './export-formats.js';
 import { detectAiTraces } from './ai-trace.js';
 import { transcriptToDraft } from './transcript-import.js';
+import { listPrompts, savePrompt, resetPrompt } from './prompt-service.js';
 import { aiTraceChecks } from './ai-trace.js';
 import express from 'express';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
@@ -43,7 +44,7 @@ for (const plugin of legacyPlugins.list()) {
     execute: implementation.execute,
   });
 }
-const modelGateway = new ModelGateway();
+const modelGateway = new ModelGateway({ store });
 const topicResearch = createTopicResearch({store,modelGateway,registry:features,logger});
 const agent = createAgentService({ registry: features, store, modelGateway });
 
@@ -616,6 +617,10 @@ app.post('/api/plugins/custom', (_request, response) => response.status(410).jso
 app.put('/api/plugins/custom/:id', (_request, response) => response.status(410).json({ error: '用户自定义功能已移除。' }));
 app.delete('/api/plugins/custom/:id', (_request, response) => response.status(410).json({ error: '用户自定义功能已移除。' }));
 app.patch('/api/plugins/:id', (_request, response) => response.status(410).json({ error: '功能启停管理已移除，软件内置功能始终由工作流管理。' }));
+
+app.get('/api/settings/prompts', (_request, response) => response.json(listPrompts(store)));
+app.put('/api/settings/prompts/:stage', (request, response) => { try { return response.json(savePrompt(request.params.stage, request.body?.text, store)); } catch (error) { return response.status(400).json({ error: error.message }); } });
+app.post('/api/settings/prompts/:stage/reset', (request, response) => { try { return response.json(resetPrompt(request.params.stage, store)); } catch (error) { return response.status(400).json({ error: error.message }); } });
 
 app.get('/api/settings/account', (_request, response) => {
   const account = store.getSetting('account', { name: '稿序实验室', type: '服务号' });
