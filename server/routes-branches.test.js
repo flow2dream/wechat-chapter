@@ -165,7 +165,7 @@ test('插件管理接口已关闭，固定功能通过软件流程提供', async
     assert.equal(toggle.status, 410);
     const features = await call('/api/features');
     assert.equal(features.status, 200);
-    assert.ok(features.body.some(item => item.manifest.id === 'topic-rss'));
+    assert.ok(features.body.some(item => item.manifest.id === 'topic-hot-reading'));
   });
 });
 

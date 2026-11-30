@@ -253,40 +253,6 @@ test('scheduled approval defers publishing, can be cancelled and is reported by 
   });
 });
 
-test('RSS settings validate, deduplicate and cap the stored feeds', async () => {
-  await withServer({ seedScript: seedBasics }, async ({ call }) => {
-    assert.deepEqual((await call('/api/settings/rss')).body, { feeds: [] });
-
-    const saved = await call('/api/settings/rss', {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ feeds: ['https://a.example.com/feed.xml', ' https://a.example.com/feed.xml ', 'https://b.example.com/atom'] }),
-    });
-    assert.equal(saved.status, 200);
-    assert.deepEqual(saved.body.feeds, ['https://a.example.com/feed.xml', 'https://b.example.com/atom']);
-    assert.deepEqual((await call('/api/settings/rss')).body.feeds, saved.body.feeds);
-
-    const rejected = await call('/api/settings/rss', {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ feeds: ['file:///etc/passwd'] }),
-    });
-    assert.equal(rejected.status, 400);
-    assert.match(rejected.body.error, /http/);
-    // 校验失败不得写入
-    assert.deepEqual((await call('/api/settings/rss')).body.feeds, saved.body.feeds);
-
-    const tooMany = await call('/api/settings/rss', {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ feeds: Array.from({ length: 21 }, (_item, index) => `https://f${index}.example.com/rss`) }),
-    });
-    assert.equal(tooMany.status, 400);
-    assert.match(tooMany.body.error, /最多 20/);
-
-    const cleared = await call('/api/settings/rss', {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ feeds: [] }),
-    });
-    assert.deepEqual(cleared.body.feeds, []);
-  });
-});
-
 test('the running scheduler publishes a due schedule end-to-end and audits a failed tick', async () => {
   const seedDue = `
     store.saveArticle({id:'article-due',title:'到期文章',author:'稿序编辑部',digest:'摘要',content:'正文',status:'待审核'});
@@ -336,49 +302,6 @@ test('a handled schedule leaves the queue so it is never submitted twice', async
       .filter(item => ['publication.schedule_started', 'publication.schedule_recovered'].includes(item.action)).length;
     assert.equal(startedAfter, startedBefore, '已处理的排期不能被重复提交');
     assert.equal((await call('/api/health')).status, 200);
-  });
-});
-
-test('saved RSS feeds reach the plugin: an empty feed list fails research with the documented message', async () => {
-  await withServer({ seedScript: seedBasics }, async ({ call }) => {
-    // 未配置订阅源时，topic-rss 必须明确失败而不是伪造选题。
-    const started = await call('/api/topics/discover', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pluginId: 'topic-rss', start: '2026-11-01', end: '2026-11-02' }),
-    });
-    assert.equal(started.status, 202);
-    const runId = started.body.run.id;
-
-    let run = null;
-    for (let index = 0; index < 60; index += 1) {
-      run = (await call('/api/topics/research')).body.find(item => item.id === runId);
-      if (run && run.status !== 'running') break;
-      await new Promise(delay => setTimeout(delay, 100));
-    }
-    assert.equal(run.status, 'failed');
-    assert.equal(run.error, '未配置 RSS 订阅源，请在设置中填写');
-    assert.deepEqual(run.topicIds, []);
-
-    // 保存订阅源后，插件读到的是同一份设置（不再报“未配置”）。
-    const saved = await call('/api/settings/rss', {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ feeds: ['https://127.0.0.1:9/never-reachable.xml'] }),
-    });
-    assert.equal(saved.status, 200);
-    const second = await call('/api/topics/discover', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ pluginId: 'topic-rss', start: '2026-11-01', end: '2026-11-02' }),
-    });
-    let retry = null;
-    for (let index = 0; index < 120; index += 1) {
-      retry = (await call('/api/topics/research')).body.find(item => item.id === second.body.run.id);
-      if (retry && retry.status !== 'running') break;
-      await new Promise(delay => setTimeout(delay, 100));
-    }
-    assert.equal(retry.status, 'failed');
-    // 关键在于错误已从“未配置”变成“抓取失败”，说明设置真正注入到了插件。
-    assert.notEqual(retry.error, '未配置 RSS 订阅源，请在设置中填写');
-    assert.match(retry.error, /抓取失败/);
   });
 });
 

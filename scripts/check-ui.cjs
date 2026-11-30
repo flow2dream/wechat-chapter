@@ -41,13 +41,13 @@ let submittedPlugin='';
 let researchRequested=false;
 const researchFixture={id:'research-demo',status:'succeeded',createdAt:'2026-11-02T08:00:00Z',range:{start:'2026-10-24',end:'2026-11-02'},profile:'关注效率工具与实用写作',steps:['获取今日热搜','分析近期阅读','AI 综合生成','引用校验与标题去重'].map(label=>({label,status:'succeeded',startedAt:'2026-11-02T08:00:00Z',finishedAt:'2026-11-02T08:00:02Z'})),
  // rank:null 同时覆盖 RSS 条目与热点结构变化：界面不得渲染成「#null」。
- hotspots:[{id:'hot-demo',title:'AI 工具如何进入日常工作（测试热点）',rank:1,heat:'100',url:'https://www.baidu.com/',fetchedAt:'2026-11-02T08:00:00Z'},{id:'hot-null',title:'没有排名的订阅条目（测试热点）',rank:null,heat:'',url:'https://www.baidu.com/',fetchedAt:'2026-11-02T08:00:00Z'}],
+ hotspots:[{id:'hot-demo',title:'AI 工具如何进入日常工作（测试热点）',rank:1,heat:'100',url:'https://www.baidu.com/',fetchedAt:'2026-11-02T08:00:00Z'},{id:'hot-null',title:'没有排名的热点条目（测试热点）',rank:null,heat:'',url:'https://www.baidu.com/',fetchedAt:'2026-11-02T08:00:00Z'}],
  articles:[{id:'a',title:'用 AI 整理会议记录（测试样本）',mode:'区间日数据合计',metric:'阅读次数',value:350,days:3}],articleCount:1,topicIds:['topic-a'],warnings:[],rejected:[],model:'演示模型'};
 // 模型漂移失败记录：必须能直接看到模型原文，而不是只有一句结论。
 // 用 topic-hot-reading 的形态（带热点来源），顺带覆盖热点排名缺失的渲染。
 const failedResearchFixture={id:'research-failed',status:'failed',createdAt:'2026-11-01T08:00:00Z',range:{start:'2026-10-24',end:'2026-11-01'},profile:'关注效率工具与实用写作',steps:[{label:'聚合多平台热搜',status:'succeeded',startedAt:'2026-11-01T08:00:00Z',finishedAt:'2026-11-01T08:00:01Z'},{label:'分析近期阅读',status:'succeeded',startedAt:'2026-11-01T08:00:01Z',finishedAt:'2026-11-01T08:00:01Z'},{label:'AI 综合生成',status:'failed',startedAt:'2026-11-01T08:00:01Z',finishedAt:'2026-11-01T08:00:52Z'},{label:'引用校验与标题去重',status:'pending'}],
  // 微博广告位已过滤；这里保留 rank:null 的条目，验证界面不会渲染成「#null」。
- hotspots:[{id:'hot-ranked',title:'金鸡奖颁奖典礼（测试热点）',rank:1,heat:'1969693',url:'https://www.baidu.com/',platform:'微博热搜',fetchedAt:'2026-11-01T08:00:00Z'},{id:'hot-null',title:'没有排名的订阅条目（测试热点）',rank:null,heat:'',url:'https://www.baidu.com/',platform:'RSS',fetchedAt:'2026-11-01T08:00:00Z'}],
+ hotspots:[{id:'hot-ranked',title:'金鸡奖颁奖典礼（测试热点）',rank:1,heat:'1969693',url:'https://www.baidu.com/',platform:'微博热搜',fetchedAt:'2026-11-01T08:00:00Z'},{id:'hot-null',title:'没有排名的热点条目（测试热点）',rank:null,heat:'',url:'https://www.baidu.com/',platform:'微博热搜',fetchedAt:'2026-11-01T08:00:00Z'}],
  articles:[{id:'a',title:'用 AI 整理会议记录（测试样本）',mode:'区间日数据合计',metric:'阅读次数',value:350,days:3}],articleCount:1,topicIds:[],warnings:[],rejected:[],model:'演示模型',error:'模型没有返回有效选题 JSON：没有找到完整的 JSON 对象。实际返回：1. 选题一 2. 选题二（已连续尝试 3 次）',modelAttempts:[{attempt:1,ok:false,durationMs:41000,error:'模型返回了非 JSON 文本',modelOutput:'1. 选题一'},{attempt:2,ok:false,durationMs:18000,error:'模型返回了非 JSON 文本',modelOutput:'2. 选题二'},{attempt:3,ok:false,durationMs:12000,error:'模型没有返回有效选题 JSON',modelOutput:'3. 选题三'}],modelOutput:'1. 选题一\n2. 选题二\n3. 选题三'};
 const runningResearchFixture={id:'research-running',status:'running',createdAt:'2026-11-11T08:00:00Z',range:{start:'2026-11-02',end:'2026-11-11'},profile:'',prompt:'',plugin:{id:'topic-hot-reading',name:'热点＋阅读分析',version:'1.1.0'},steps:[{id:'hotspots',label:'聚合多平台热搜',status:'succeeded',startedAt:'2026-11-11T08:00:00Z',finishedAt:'2026-11-11T08:00:01Z'},{id:'reading',label:'分析近期阅读',status:'succeeded',startedAt:'2026-11-11T08:00:01Z',finishedAt:'2026-11-11T08:00:01Z'},{id:'generate',label:'AI 综合生成',status:'running',startedAt:'2026-11-11T08:00:01Z'},{id:'host-validate',label:'引用校验与标题去重',status:'pending'}],hotspots:[],articles:[],articleCount:0,topicIds:[],warnings:[],model:'演示模型',streamText:'{"topics":[{"title":"候选标题甲：用 OpenClaw 做热榜日报"},{"title":"候选标题乙：用 Python 做数据整理"}'};
 let researchMode='done';
@@ -88,7 +88,6 @@ const taskSummaries = () => taskFixtures.map(t=>({
   articleId:t.result?.articleId??null,replayOf:t.replayOf??null,scheduledAt:t.scheduledAt??t.publication?.scheduledAt??null,
   publicationStatus:t.publication?.status??null,createdAt:t.createdAt,updatedAt:t.updatedAt,
 }));
-let rssFixture = ['https://example.com/feed.xml'];
 let deletedArticles = [];
 let schedulerFixture = {running:true,lastTickAt:'2026-11-07T02:00:00Z',nextDueAt:'2099-01-01T02:30:00.000Z'};
 
@@ -105,7 +104,7 @@ const server = http.createServer((req,res)=>{
   else if(url.pathname==='/api/backup'){res.setHeader('Content-Type','application/octet-stream');res.setHeader('Content-Disposition','attachment; filename="gaoxu-backup-2026-11-07.sqlite"');res.end(Buffer.from('SQLite format 3\0'));return;}
   else if(url.pathname==='/api/articles/page'){const limit=Number(url.searchParams.get('limit')??20);const offset=Number(url.searchParams.get('offset')??0);const q=(url.searchParams.get('q')??'').toLowerCase();const status=url.searchParams.get('status')??'';let list=articleSummaries();if(status&&status!=='全部')list=list.filter(a=>a.status===status);if(q)list=list.filter(a=>`${a.title} ${a.author}`.toLowerCase().includes(q));res.setHeader('Content-Type','application/json');res.end(JSON.stringify({items:list.slice(offset,offset+limit),total:list.length,limit,offset}));return;}
   else if(url.pathname==='/api/scheduler') data=schedulerFixture;
-  else if(url.pathname==='/api/settings/rss' && req.method==='GET') data={feeds:rssFixture};
+
   else if(url.pathname==='/api/settings/rss' && req.method==='PUT'){readBody().then(body=>{rssFixture=(JSON.parse(body).feeds??[]).filter(Boolean);res.setHeader('Content-Type','application/json');res.end(JSON.stringify({feeds:rssFixture}));});return;}
   else if(url.pathname==='/api/wechat/covers') data={items:coverFixtures};
   else if(url.pathname==='/api/wechat/drafts') data={items:[{mediaId:'draft-unknown',title:'草稿',articleId:'article-0',workflowId:'task-unknown',createdAt:'2026-11-07T02:00:00Z',status:'unknown'}],configured:false};
@@ -266,7 +265,7 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
   await run("[...document.querySelectorAll('.research-run details summary')].find(node=>node.textContent.includes('查看本次输入与筛选依据')).click()");await pause(150);
   assert.equal(await run("document.querySelector('.research-evidence').textContent.includes('#null')"),false,'热点排名缺失时不得显示 #null');
   assert.ok(await run("document.querySelector('.research-evidence').textContent.includes('#1')"),'有排名的热点仍要显示名次');
-  assert.ok(await run("document.querySelector('.research-evidence').textContent.includes('RSS') && document.querySelector('.research-evidence').textContent.includes('没有排名的订阅条目')"),'无排名热点仍要显示平台与标题');
+  assert.ok(await run("document.querySelector('.research-evidence').textContent.includes('微博热搜') && document.querySelector('.research-evidence').textContent.includes('没有排名的热点条目')"),'无排名热点仍要显示平台与标题');
   await shot('topics-research-failed.png');
   await run("(()=>{const records=document.querySelector('[aria-label=\"选题生成记录\"]');records.value='research-demo';records.dispatchEvent(new Event('change',{bubbles:true}))})()");await pause(300);
   assert.equal(await run("document.querySelectorAll('.model-output').length"),0,'成功记录不显示模型原文区块');
@@ -463,11 +462,10 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
   assert.ok(await run("document.querySelector('.success-banner')?.textContent.includes('草稿箱手动发布')"),'仅草稿模式需提示到后台手动发布');
   assert.ok(await run("Boolean(document.querySelector('.scheduler-strip'))"),'任务页需显示调度器状态条');
 
-  // ④ 设置页：数据 / RSS / 发布参数
+  // ④ 设置页：数据 / 发布参数
   await win.loadURL(`http://127.0.0.1:${server.address().port}/#settings`);await pause(600);
   assert.ok(await run("Boolean(document.querySelector('a[aria-label=\"导出工作区 JSON\"][href=\"/api/export\"]'))"),'设置页需有导出入口');
   assert.ok(await run("Boolean(document.querySelector('a[aria-label=\"备份 SQLite 数据库\"][href=\"/api/backup\"]'))"),'设置页需有备份入口');
-  assert.ok(await run("document.querySelector('[aria-label=\"RSS 订阅源地址\"]').value.includes('example.com/feed.xml')"),'RSS 输入框应回填已保存订阅源');
   assert.equal(await run("document.querySelectorAll('[role=\"switch\"], button[role=\"switch\"], .toggle').length>=2"),true,'发布参数需有 2 个开关');
   assert.ok(await run("Boolean(document.querySelector('select[aria-label=\"发布模式\"]'))"),'设置页需有发布模式选择');
   assert.equal(await run("document.querySelector('select[aria-label=\"发布模式\"]').value"),'draft_only','订阅号应固定为仅生成草稿');
@@ -521,7 +519,7 @@ const pause=ms=>new Promise(r=>setTimeout(r,ms));
   } finally { desktopWin.destroy(); }
 
   assert.deepEqual(errors,[]);console.log(`Screenshots: ${out}`);console.log('UI PASS: chart 9/1/0 points, metric switching, reading sort across pages and page reset, pagination, fixed settings, 390/1024/1440 layouts, error retry, no console errors');
-  console.log('新功能 UI PASS: 文章库分页(20/页, 共 26 篇 2 页) + 每行删除确认、编辑器封面区(2 项素材)与草稿删除、unknown 恢复横幅/按钮、排期横幅+取消排期、审批定时控件(未选时间禁用)、调度器状态条、设置页导出/备份/RSS 回填/2 个发布参数开关，均在 390/1024/1440 三档无溢出');
+  console.log('新功能 UI PASS: 文章库分页(20/页, 共 26 篇 2 页) + 每行删除确认、编辑器封面区(2 项素材)与草稿删除、unknown 恢复横幅/按钮、排期横幅+取消排期、审批定时控件(未选时间禁用)、调度器状态条、设置页导出/备份/提示词配置/2 个发布参数开关，均在 390/1024/1440 三档无溢出');
   console.log(`选题批量管理 UI PASS: 3 个 fixture 的复选框可点选 → 浮动操作栏(role=toolbar)、全选当前结果/清除选择与「已选 N / 共 M」计数、批量收藏请求体(ids=2)、部分失败结果区+toast(成功 2/失败 1 含 id 与原因)、批量删除二次确认(取消保留 3 个→确认剩 1 个)、批量生成创作工作室标题「批量为 2 个选题生成文章」与请求体(ids+articleOptions)、390/1024/1440 三档操作栏与卡片 scrollWidth<=innerWidth 且文档无横向溢出，全程无 console error`);
  } catch(error){console.error(error);process.exitCode=1;}finally{win.destroy();server.close();app.exit(process.exitCode||0);}
 })();

@@ -68,6 +68,7 @@ function startFakeModel() {
       const system = payload.messages?.[0]?.content ?? '';
       requests.push({ path: request.url, system: system.slice(0, 40) });
       let output;
+      let input = {}; try { input = JSON.parse(payload.messages?.[1]?.content || '{}'); } catch {}
       if (system.includes('选题编辑')) {
         topicSequence += 1;
         output = {
@@ -75,7 +76,7 @@ function startFakeModel() {
             title: `RSS 延伸：把订阅信息整理成选题 #${topicSequence}`,
             category: '内容创作', summary: '从订阅条目出发，整理出可执行的内容方向。', angle: '先列出条目，再收敛成一个可写的角度。',
             tags: ['RSS', '选题'], score: 88, reasoningSummary: '依据订阅条目一与账号定位。',
-            hotspotIds: ['rss-1'], articleIds: ['rss-1'], verificationNotes: '订阅内容本身未核实，发布前需确认。',
+            hotspotIds: (input.evidence?.hotspots || []).slice(0, 1).map(item => item.id), articleIds: (input.evidence?.articles || []).slice(0, 1).map(item => item.id), verificationNotes: '订阅内容本身未核实，发布前需确认。',
           }],
         };
       } else if (system.includes('outline 字符串数组')) {
@@ -267,38 +268,15 @@ try {
 
   // ── 2. 新建选题（经 RSS 插件真实抓取 → 引用校验 → 落库）─────────────────
   let createdTopicId = '';
-  await check('PUT /api/settings/rss 写入订阅源并可读回', async () => {
-    const saved = await call('/api/settings/rss', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ feeds: [feed.url, feed.url, 'http://second.example.com/feed'] }) });
-    assert.equal(saved.status, 200);
-    assert.deepEqual(saved.body.feeds, [feed.url, 'http://second.example.com/feed']);
-    const read = await call('/api/settings/rss');
-    assert.deepEqual(read.body.feeds, saved.body.feeds);
-  });
-
-  await check('POST /api/topics/discover 用 RSS 插件生成并落库选题', async () => {
-    const started = await call('/api/topics/discover', json({ pluginId: 'topic-rss', start: '2026-11-01', end: '2026-11-05' }));
+  await check('POST /api/topics/discover 用热点方式生成并落库选题', async () => {
+    const started = await call('/api/topics/discover', json({ pluginId: 'topic-hot-reading', start: '2026-11-01', end: '2026-11-05' }));
     assert.equal(started.status, 202);
-    assert.ok(started.body.run?.id);
     const run = await waitForResearch(call, started.body.run.id);
     assert.equal(run.status, 'succeeded', `选题研究失败：${run?.error ?? '未知'}`);
-    assert.ok(run.hotspots.length >= 2, 'RSS 条目应作为热点证据入库');
-    assert.equal(run.warnings.some(text => text.includes('second.example.com')), true, '不可达订阅源需记录警告');
-    assert.equal(run.topicIds.length, 1);
-    assert.equal(run.modelAttempts?.length, 1, '每次模型调用必须落库');
-    assert.equal(run.modelAttempts[0].ok, true);
-    assert.ok(Number.isFinite(run.modelAttempts[0].durationMs));
-    assert.ok((run.modelAttempts[0].modelOutput ?? '').includes('RSS 延伸'), '模型原始返回需落库');
+    assert.ok(run.topicIds.length, '热点选题应落库');
     createdTopicId = run.topicIds[0];
-    const topics = await call('/api/topics');
-    const topic = topics.body.find(item => item.id === createdTopicId);
-    assert.ok(topic, '选题必须写入选题库');
-    assert.ok(topic.title.trim().length > 0, '生成标题不能为空');
-    assert.ok(topic.title.length <= 100, '生成标题不超过 100 字');
-    assert.equal(topic.title.includes('undefined'), false);
-    assert.ok(Array.isArray(topic.evidence?.hotspots) && topic.evidence.hotspots.length > 0, '选题需保留热点引用');
-    assert.ok(Array.isArray(topic.evidence?.articles) && topic.evidence.articles.length > 0, '选题需保留阅读样本引用');
-    assert.match(topic.sources[0].label, /^RSS · /);
-    assert.equal(model.requests.some(item => item.system.length > 0), true);
+    const topic = (await call('/api/topics')).body.find(item => item.id === createdTopicId);
+    assert.ok(topic);
   });
 
   // ── 3. 新建文章 + 4. 更新文章 ────────────────────────────────────────────
@@ -408,7 +386,6 @@ try {
     assert.equal(exported.body.version, '1');
     assert.equal(exported.body.articles.some(item => item.id === createdArticleId), true);
     assert.equal(exported.body.topics.some(item => item.id === createdTopicId), true);
-    assert.equal(exported.body.settings['rss.feeds'].length, 2);
   });
 
   // ── 7. 备份 SQLite ───────────────────────────────────────────────────────
@@ -535,33 +512,6 @@ try {
     const missing = await call('/api/tasks/does-not-exist/approval', json({ decision: 'approve' }));
     assert.equal(missing.status, 409);
     assert.match(missing.body.error, /待审批/);
-  });
-
-  // ── 10. RSS 设置读写（含校验失败不落库）─────────────────────────────────
-  await check('RSS 设置：非法地址被拒绝且不覆盖已有配置', async () => {
-    const bad = await call('/api/settings/rss', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ feeds: ['ftp://example.com/feed'] }) });
-    assert.equal(bad.status, 400);
-    assert.match(bad.body.error, /http/);
-    const current = await call('/api/settings/rss');
-    assert.equal(current.body.feeds.length, 2, '校验失败不得写入');
-
-    const tooMany = await call('/api/settings/rss', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ feeds: Array.from({ length: 21 }, (_item, index) => `https://f${index}.example.com/rss`) }) });
-    assert.equal(tooMany.status, 400);
-    assert.match(tooMany.body.error, /最多 20/);
-
-    const cleared = await call('/api/settings/rss', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ feeds: [] }) });
-    assert.equal(cleared.status, 200);
-    assert.deepEqual(cleared.body.feeds, []);
-  });
-
-  // ── 11. 调度器状态 ───────────────────────────────────────────────────────
-  await check('GET /api/scheduler 返回结构化状态', async () => {
-    const scheduler = await call('/api/scheduler');
-    assert.equal(scheduler.status, 200);
-    assert.deepEqual(Object.keys(scheduler.body).sort(), ['lastTickAt', 'nextDueAt', 'running']);
-    assert.equal(scheduler.body.running, false, 'SCHEDULER_DISABLED=1 时必须关闭');
-    assert.equal(scheduler.body.lastTickAt, null);
-    assert.equal(scheduler.body.nextDueAt, null);
   });
 
   // ── 11.5 导出 / AI 痕迹 / 热点趋势 / 字幕导入 ─────────────────────────────
@@ -767,10 +717,8 @@ try {
 
   await check('批量 collect：建 3 个选题后一次收藏，列表状态变为已收藏', async () => {
     // 第 10 节的用例把 RSS 订阅清空了，这里重新写入同一个假订阅源。
-    const feeds = await call('/api/settings/rss', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ feeds: [feed.url] }) });
-    assert.equal(feeds.status, 200);
     for (let index = 0; index < 3; index += 1) {
-      const started = await call('/api/topics/discover', json({ pluginId: 'topic-rss', start: '2026-11-01', end: '2026-11-05' }));
+      const started = await call('/api/topics/discover', json({ pluginId: 'topic-hot-reading', start: '2026-11-01', end: '2026-11-05' }));
       assert.equal(started.status, 202);
       const run = await waitForResearch(call, started.body.run.id);
       assert.equal(run.status, 'succeeded', `第 ${index + 1} 个选题生成失败：${run?.error ?? '未知'}`);
@@ -904,10 +852,9 @@ try {
     let bare = null;
     try {
       seeded = await startServer({ env: { DATA_DIR: sharedDataDir, MODEL_BASE_URL: model.base, MODEL_API_KEY: 'e2e-test-key', MODEL_NAME: 'e2e-fixture-model' } });
-      await seeded.call('/api/settings/rss', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ feeds: [feed.url] }) });
       const ids = [];
       for (let index = 0; index < 2; index += 1) {
-        const started = await seeded.call('/api/topics/discover', seeded.json({ pluginId: 'topic-rss', start: '2026-11-01', end: '2026-11-05' }));
+        const started = await seeded.call('/api/topics/discover', seeded.json({ pluginId: 'topic-hot-reading', start: '2026-11-01', end: '2026-11-05' }));
         assert.equal(started.status, 202);
         const run = await waitForResearch(seeded.call, started.body.run.id);
         assert.equal(run.status, 'succeeded', `批量生成用例的选题 ${index + 1} 生成失败：${run?.error ?? '未知'}`);

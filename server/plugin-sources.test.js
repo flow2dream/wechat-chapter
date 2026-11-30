@@ -49,14 +49,10 @@ test('大型插件的专属片段持续到 execute 结束，不受内部数组�
   assert.ok(illustration.snippetEndLine - illustration.snippetStartLine > 60, '智能配图插件应包含完整实现');
 });
 
-test('同一工厂中的选题插件返回不同专属实现片段与真实行号', () => {
+test('选题功能返回专属实现片段与真实行号', () => {
   const hot = sourceFor('topic-hot-reading');
-  const rss = sourceFor('topic-rss');
   assert.match(hot.snippetCode, /topic-hot-reading/);
-  assert.match(rss.snippetCode, /topic-rss/);
-  assert.notEqual(hot.snippetCode, rss.snippetCode);
   assertExactSourceLines(hot, 'topic-plugins/index.js');
-  assertExactSourceLines(rss, 'topic-plugins/index.js');
 });
 
 test('注册表中的源插件和内容分析插件返回各自的 registry.register 代码块', () => {

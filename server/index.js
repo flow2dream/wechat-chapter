@@ -3,7 +3,6 @@ import {renderArticle} from './article-renderer.js';
 import {saveMedia,listMedia,readMedia,importMediaFromUrl} from './article-media.js';
 import {transformArticle,validateArticleOptions} from './article-pipeline.js';
 import { createTopicResearch } from './topic-research.js';
-import { normalizeRssFeeds } from './topic-plugins/index.js';
 import { hotPlatforms, normalizeHotPlatformIds, defaultHotPlatformIds } from './hot-sources.js';
 import { hotspotTrends } from './hot-trends.js';
 import { generateBatchTopics } from './topic-batch.js';
@@ -201,9 +200,9 @@ app.get('/api/overview', (_request, response) => {
 app.get('/api/features', (_request, response) => response.json(features.list()));
 app.get('/api/topics', (_request, response) => response.json(store.topics()));
 app.get('/api/topic-modes', (_request, response) => response.json(
-  features.list().filter(item => item.manifest.type === 'topic-generator').map(item => ({ manifest: item.manifest, enabled: true })),
+  features.list().filter(item => item.manifest.type === 'topic-generator' && item.manifest.id !== 'topic-rss').map(item => ({ manifest: item.manifest, enabled: true })),
 ));
-app.get('/api/topics/generators', (_request,response)=>response.json(features.list().filter(item=>item.manifest.type==='topic-generator')));
+app.get('/api/topics/generators', (_request,response)=>response.json(features.list().filter(item=>item.manifest.type==='topic-generator' && item.manifest.id !== 'topic-rss')));
 app.get('/api/topics/research', (_request,response)=>response.json(store.topicResearchRuns()));
 app.post('/api/topics/discover', (request,response)=>{
   try { return response.status(202).json({run:topicResearch.start(request.body)}); }
@@ -673,17 +672,8 @@ app.put('/api/settings/hot-platforms', (request, response) => {
   }
 });
 
-app.get('/api/settings/rss', (_request, response) => response.json({ feeds: normalizeRssFeeds(store.getSetting('rss.feeds', [])) }));
-app.put('/api/settings/rss', (request, response) => {
-  try {
-    const feeds = normalizeRssFeeds(request.body?.feeds ?? [], { strict: true });
-    store.saveSetting('rss.feeds', feeds);
-    store.addAudit({ id: randomUUID(), action: 'rss.feeds_updated', actor: 'workspace-owner', targetId: 'rss', detail: `${feeds.length} 个订阅源`, createdAt: new Date().toISOString() });
-    return response.json({ feeds });
-  } catch (error) {
-    return response.status(400).json({ error: error.message });
-  }
-});
+app.get('/api/settings/rss', (_request, response) => response.status(410).json({ error: 'RSS 订阅功能已移除，请使用热点来源。' }));
+app.put('/api/settings/rss', (_request, response) => response.status(410).json({ error: 'RSS 订阅功能已移除，请使用热点来源。' }));
 
 app.get('/api/export', (_request, response) => {
   try {

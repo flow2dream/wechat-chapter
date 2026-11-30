@@ -120,7 +120,7 @@ export function extractPageImages(page) {
   }
   for (const tag of html.matchAll(/<img\b[^>]*>/gi)) {
     const attrs = attributes(tag[0]);
-    const raw = attrs.get('data-src') || attrs.get('data-original') || attrs.get('data-lazy-src') || attrs.get('src') || '';
+    const raw = attrs.get('data-src') || attrs.get('data-original') || attrs.get('data-lazy-src') || attrs.get('src') || String(attrs.get('srcset') || '').split(',').pop()?.trim().split(/\s+/)[0] || '';
     const alt = String(attrs.get('alt') || attrs.get('aria-label') || attrs.get('title') || '').replace(/\s+/g, ' ').trim();
     const className = String(attrs.get('class') || '').toLowerCase();
     const width = Number.parseInt(String(attrs.get('width') ?? ''), 10);
@@ -130,7 +130,7 @@ export function extractPageImages(page) {
     if (placeholderWords.some(word => className.includes(word))) continue;
     if (/^(logo|icon|avatar|qrcode)/i.test(alt)) continue;
     // 正文图片必须有可读说明；无 alt 的站脚二维码、关注卡片和装饰图不进入候选。
-    if (!alt) continue;
+    // 来源页正文图经常没有 alt；页面标题、文件名和正文主题会在后续评分中补足证据。
     let url;
     try { url = new URL(decodeHtml(String(raw || '').trim()), pageUrl); } catch { continue; }
     if (url.protocol !== 'https:') continue;
@@ -140,6 +140,16 @@ export function extractPageImages(page) {
     if (!raw || seen.has(imageKey(url.href))) continue;
     seen.add(imageKey(url.href));
     candidates.push({ url: url.href, page: pageUrl, title: page.title || hostname(pageUrl), alt });
+  }
+  for (const script of html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+    try {
+      const value = JSON.parse(script[1]);
+      const queue = Array.isArray(value) ? value : [value];
+      for (const item of queue) {
+        const images = Array.isArray(item?.image) ? item.image : [item?.image];
+        for (const image of images) add(typeof image === 'string' ? image : image?.url);
+      }
+    } catch { /* 非标准 JSON-LD 继续使用 meta/img */ }
   }
   return candidates;
 }

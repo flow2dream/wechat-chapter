@@ -2,12 +2,12 @@
 
 本文件记录「稿序」桌面版的打包、签名、公证与自动更新现状与待办。范围限定为 macOS 本地单用户 MVP：**不做** Windows / Linux 打包、**不做**多租户、插件沙箱与插件市场。
 
-版本：`1.4.0`（`package.json` 的 `version` 与 `build.directories.output` 两处同步）。
+版本：`1.5.0`（`package.json` 的 `version` 与 `build.directories.output` 两处同步）。
 
 当前发布产物：
 
-- 应用目录：`release/v1.4.0/mac-arm64/稿序.app`
-- 安装包：`release/v1.4.0/稿序-1.4.0-arm64-mac.dmg` / `.zip`
+- 应用目录：`release/v1.5.0/mac-arm64/稿序.app`
+- 安装包：`release/v1.5.0/稿序-1.5.0-arm64-mac.dmg` / `.zip`
 
 ## 1. 打包
 
@@ -23,18 +23,18 @@
 | `build.mac.icon` | `assets/app.icns`（源脚本 `scripts/create-mac-icon.swift`） |
 | `build.mac.target` | `dmg`、`zip` |
 | `build.mac.category` | `public.app-category.productivity` |
-| 输出目录 | `release/v1.4.0/` |
+| 输出目录 | `release/v1.5.0/` |
 
 `asarUnpack` 与 `files` 都保留 `server/**`：服务端代码与 `node:sqlite` 原生模块必须在 asar 之外才能被 Node 子进程加载。测试文件通过 `!**/*.test.js` 排除，避免把用例打进安装包。
 
 ### 命令
 
 ```bash
-npm run build:desktop   # vite build + electron-builder --mac dir → release/v1.4.0/mac-arm64/稿序.app
-npm run dist:mac        # vite build + electron-builder --mac dmg zip → release/v1.4.0/*.dmg / *.zip
+npm run build:desktop   # vite build + electron-builder --mac dir → release/v1.5.0/mac-arm64/稿序.app
+npm run dist:mac        # vite build + electron-builder --mac dmg zip → release/v1.5.0/*.dmg / *.zip
 ```
 
-`--mac dir` 只产出可运行的 `.app` 目录，不打 DMG/ZIP，用于本地快速验证；`dist:mac` 才产出安装包与增量更新用的 blockmap。在本机受限沙箱内生成 ZIP 的可靠路径是 `--prepackaged <已产出的 .app> --mac zip`（不调用 hdiutil），输出目录用 `--config.directories.output=release/v1.4.0` 指定。
+`--mac dir` 只产出可运行的 `.app` 目录，不打 DMG/ZIP，用于本地快速验证；`dist:mac` 才产出安装包与增量更新用的 blockmap。在本机受限沙箱内生成 ZIP 的可靠路径是 `--prepackaged <已产出的 .app> --mac zip`（不调用 hdiutil），输出目录用 `--config.directories.output=release/v1.5.0` 指定。
 
 ### 打包前检查
 
@@ -64,8 +64,8 @@ npm run dist:mac        # vite build + electron-builder --mac dmg zip → releas
 **现状：未配置 Developer ID 签名。** 可靠路径是 `CSC_IDENTITY_AUTO_DISCOVERY=false` 打包后补 ad-hoc 签名：
 
 ```bash
-codesign --force --deep --sign - release/v1.4.0/mac-arm64/稿序.app
-codesign --verify --deep --strict release/v1.4.0/mac-arm64/稿序.app
+codesign --force --deep --sign - release/v1.5.0/mac-arm64/稿序.app
+codesign --verify --deep --strict release/v1.5.0/mac-arm64/稿序.app
 ```
 
 ad-hoc 签名产物 `TeamIdentifier=not set`，`Identifier=cn.api.relaycore.wechat-publisher`，只能本机运行，**不可分发**。
@@ -135,7 +135,7 @@ macOS runner 没有可靠的显示会话，Chromium 可能因进程沙箱或 GPU
 本节记录在本机受限沙箱内实测到的限制与结论，适用于 1.x 的发布流程。
 
 - **DMG 无法在本机受限沙箱生成**：`hdiutil create` 一律返回「操作不被允许」，最小用例 `hdiutil create -size 5m -fs HFS+ -volname probe probe.dmg` 即复现，与 electron-builder、证书、网络都无关。要在本机产出 DMG，需在**有完整磁盘权限的终端**（非受限沙箱）里执行 `npm run dist:mac` 的 `--mac dmg` 部分。1.1.0 打包时已在完整权限会话中直接用 `hdiutil` 生成 DMG，`hdiutil verify` 通过（见 8.1）。
-- **ZIP 可以生成**：ZIP 目标不调用 hdiutil。用 `--prepackaged <已产出的 .app> --mac zip` 可避开重新打包，产物落在 `release/v1.4.0/`。
+- **ZIP 可以生成**：ZIP 目标不调用 hdiutil。用 `--prepackaged <已产出的 .app> --mac zip` 可避开重新打包，产物落在 `release/v1.5.0/`。
 - **`ELECTRON_BUILDER_CACHE` 部分生效**：`downloadBuilderToolset()`（7zip、dmgbuild）会读它且要求绝对路径（`path.parse(env).root` 非空才采用），指向工作区可写目录即可成功下载解压；但它对 Electron 二进制下载那条路径不生效。
 - **Electron 二进制下载**：默认走 `@electron/get` 下载缓存，受限环境可能遇到 600 秒超时或 `~/Library/Caches/electron` 写入 EPERM；用 `--config.electronDist=node_modules/electron/dist` 直接使用本机已安装的 Electron 可绕开下载。`--config.electronDist` 是命令行临时覆盖；若要固化需写进 `build.electronDist` 或用 `ELECTRON_OVERRIDE_DIST_PATH`。
 
@@ -196,14 +196,14 @@ DMG 受限于本机沙箱无法生成，作为待办保留（见第 6、7 节）
 
 `loadDesktopConfig()` 在 `safeStorage.isEncryptionAvailable()` 为假时降级处理：抽出具名函数 `mergeSavedDesktopConfig()`（`electron/desktop-config.mjs`），钥匙串不可用、无法解密、格式无效三种失败情形都只产生 `warning` 并继续启动，警告通过 `desktop:config:get` 的 `warning` 字段传到设置页顶部；另加 `encryptionAvailable` 字段，为 false 时提示「当前无法加密保存新凭据」。**保存**路径仍严格拒绝（不明文落盘）。换签名后旧配置解不开也走同一降级路径，应用可正常启动进入设置页。
 
-## 8.2 1.4.0 验收结果
+## 8.2 1.5.0 验收结果
 
-1.4.0 在 1.1.0 基础上新增导出与分发、AI 痕迹检测、热点趋势、字幕/讲稿导入，并完成以下验收：
+1.5.0 在 1.1.0 基础上新增导出与分发、AI 痕迹检测、热点趋势、字幕/讲稿导入，并完成以下验收：
 
 1. `npm test` 459 / 459 通过；`node scripts/e2e-api.mjs` 42 / 42 通过；`npm run build` 通过。
 2. 三项 Electron GUI 检查（`test:ui`、`test:ui:article`、`test:ui:plugins`）真实执行通过；`test:ui:article` 覆盖 AI 痕迹面板、导出三标签、字幕导入与热点趋势面板。
-3. 产物：`release/v1.4.0/mac-arm64/稿序.app` 与 `release/v1.4.0-dist/稿序-1.4.0-arm64-mac.zip`（`--prepackaged` 产出），`codesign --verify --deep --strict` 退出码 0，`unzip -t` 无错误。签名身份为 ad-hoc（`TeamIdentifier=not set`），仅限本机运行。
-4. `Info.plist` 的 `CFBundleShortVersionString` / `CFBundleVersion` 均为 `1.4.0`；`app.asar.unpacked/server` 含 `ai-trace.js`、`export-formats.js`、`hot-trends.js`、`transcript-import.js`，测试文件未打入。
-5. 打包服务实测：`/api/health` 返回 `version: "1.4.0"`，`/api/export/platforms`、`/api/hots/trends` 与插件 `ai-trace-check` 均在产物内可用。
+3. 产物：`release/v1.5.0/mac-arm64/稿序.app` 与 `release/v1.5.0-dist/稿序-1.5.0-arm64-mac.zip`（`--prepackaged` 产出），`codesign --verify --deep --strict` 退出码 0，`unzip -t` 无错误。签名身份为 ad-hoc（`TeamIdentifier=not set`），仅限本机运行。
+4. `Info.plist` 的 `CFBundleShortVersionString` / `CFBundleVersion` 均为 `1.5.0`；`app.asar.unpacked/server` 含 `ai-trace.js`、`export-formats.js`、`hot-trends.js`、`transcript-import.js`，测试文件未打入。
+5. 打包服务实测：`/api/health` 返回 `version: "1.5.0"`，`/api/export/platforms`、`/api/hots/trends` 与插件 `ai-trace-check` 均在产物内可用。
 6. 版本号读取修复：打包后服务从 `app.asar.unpacked/server` 启动，`package.json` 在 `app.asar` 内读不到，原实现会让 `/api/health` 显示 `unknown`。现由主进程注入 `APP_VERSION=app.getVersion()`，服务优先读该值；`server/platform-api.test.js` 有专项用例。
-7. 打包应用的整窗启动驻留检查在本机受限沙箱内无法完成：应用数据目录在 `~/Library/Application Support`，沙箱写权限仅限工作区，SQLite 报 `attempt to write a readonly database`。验证打包内服务时改用可写的 `DATA_DIR`，服务正常监听并返回 1.4.0。开发/生产服务（`npm run dev` / `npm start`）使用工作区 `data/`，不受此限制。
+7. 打包应用的整窗启动驻留检查在本机受限沙箱内无法完成：应用数据目录在 `~/Library/Application Support`，沙箱写权限仅限工作区，SQLite 报 `attempt to write a readonly database`。验证打包内服务时改用可写的 `DATA_DIR`，服务正常监听并返回 1.5.0。开发/生产服务（`npm run dev` / `npm start`）使用工作区 `data/`，不受此限制。

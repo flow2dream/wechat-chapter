@@ -127,7 +127,7 @@ test('invoke only caches createDraft/submitPublish when idempotent is explicitly
 test('createBuiltInPlugins wires the publisher actions and only passes the store to topic plugins', async () => {
   const registry = createBuiltInPlugins({ store: { getSetting: () => null } });
   const ids = registry.list().map(item => item.manifest.id);
-  for (const id of ['topic-radar', 'wechat-publisher', 'content-quality', 'topic-hot-reading', 'topic-reading', 'topic-rss', 'article-structured', 'article-editorial', 'article-media', 'article-humanize', 'article-title']) {
+  for (const id of ['topic-radar', 'wechat-publisher', 'content-quality', 'topic-hot-reading', 'topic-reading', 'article-structured', 'article-editorial', 'article-media', 'article-humanize', 'article-title']) {
     assert.ok(ids.includes(id), `缺少内置插件 ${id}`);
   }
   const publisher = registry.get('wechat-publisher').manifest;

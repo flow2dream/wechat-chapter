@@ -11,6 +11,7 @@ import {
 import { createBuiltInPlugins } from './plugin-registry.js';
 import { validateArticleOptions } from './article-pipeline.js';
 import { readMedia } from './article-media.js';
+import { extractPageImages, findSourcePageImage } from './illustration-pages.js';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j9ZkAAAAASUVORK5CYII=', 'base64');
 const html = `<a class="iusc" m="{&quot;murl&quot;:&quot;https://images.unsplash.com/a.jpg&quot;,&quot;purl&quot;:&quot;https://unsplash.com/page&quot;,&quot;t&quot;:&quot;桌面&quot;}"></a>`
@@ -371,4 +372,36 @@ test('配图默认启用，可显式关闭；用户已选素材时不重复加�
   } finally {
     delete process.env.IMAGE_BASE_URL; delete process.env.IMAGE_API_KEY; delete process.env.IMAGE_MODEL;
   }
+});
+
+test('来源页面提取 og:image、JSON-LD、懒加载和 srcset，并过滤装饰图', () => {
+  const page = { url: 'https://news.example.com/a', title: 'DeepSeek 工具评测', html: `
+    <meta property="og:image" content="/images/deepseek-main.jpg">
+    <meta name="twitter:image" content="https://cdn.example.com/share.jpg">
+    <img data-src="/images/deepseek-detail.jpg" alt="工具调用界面" width="900" height="600">
+    <img srcset="/images/deepseek-small.jpg 400w, /images/deepseek-large.jpg 1200w" width="900" height="600">
+    <img src="/images/logo.png" alt="logo" width="800" height="500">
+    <script type="application/ld+json">{"image":"https://cdn.example.com/jsonld.jpg"}</script>` };
+  const images = extractPageImages(page);
+  assert.ok(images.some(item => item.url.endsWith('/images/deepseek-main.jpg')));
+  assert.ok(images.some(item => item.url.endsWith('/images/deepseek-detail.jpg')));
+  assert.ok(images.some(item => item.url.endsWith('/images/deepseek-large.jpg')));
+  assert.ok(images.some(item => item.url.endsWith('/jsonld.jpg')));
+  assert.equal(images.some(item => item.url.endsWith('/logo.png')), false);
+});
+
+test('来源页模型返回空选择时使用最高相关图片兜底，并保留来源信息', async () => {
+  await withTempData(async () => {
+    const image = await findSourcePageImage({
+      pages: [{ url: 'https://news.example.com/deepseek', title: 'DeepSeek 工具调用评测' }],
+      query: 'DeepSeek 工具调用界面', relevanceQuery: 'DeepSeek 工具调用界面', kind: 'screenshot',
+      model: { articleJson: async () => ({ selected: [], reasons: {} }) },
+      fetchImpl: async () => new Response('<html><head><title>DeepSeek 工具调用评测</title><meta property="og:image" content="https://cdn.example.com/deepseek-interface.jpg"></head></html>', { status: 200 }),
+      importImpl: async (url, options) => ({ mediaId: 'media-source-1', url, caption: options.caption }),
+    });
+    assert.equal(image.mediaId, 'media-source-1');
+    assert.equal(image.illustrationOrigin, 'source-page');
+    assert.match(image.illustrationPage, /news.example.com/);
+    assert.match(image.illustrationModelReason, /热点来源页/);
+  });
 });
