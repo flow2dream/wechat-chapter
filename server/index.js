@@ -34,7 +34,8 @@ const serviceVersion = (() => {
 const port = Number(process.env.PORT ?? 3001);
 const host = process.env.HOST ?? '127.0.0.1';
 const apiBase = `http://127.0.0.1:${port}`;
-const publicBase = String(process.env.PUBLIC_BASE_URL ?? apiBase).replace(/\/$/, '');
+// PUBLIC_BASE_URL 为空字符串时仍回退到本机地址，避免界面复制出相对路径 `/mcp`。
+const publicBase = String(process.env.PUBLIC_BASE_URL || apiBase).replace(/\/$/, '');
 const dataDir = resolve(process.env.DATA_DIR ?? 'data');
 const appPassword = String(process.env.APP_PASSWORD ?? '');
 const authHeader = appPassword ? `Basic ${Buffer.from(`admin:${appPassword}`).toString('base64')}` : '';

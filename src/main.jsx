@@ -270,7 +270,7 @@ function OverviewPage({ overview, account, topArticles, analyticsItems, status, 
   const empty = !overview?.totalArticles;
   const needsLogin = !status?.loggedIn;
   return <>
-    <SectionTitle title="数据概览" subtitle={`${account?.name || '我的公众号'} · 本机已采集的文章与指标`} action={!empty ? <button className="button secondary-button" onClick={() => onNavigate('articles')}><Download size={14} />更新数据</button> : null} />
+    <SectionTitle title="数据概览" subtitle={`${account?.name || '我的公众号'} · 本机已采集的文章与指标`} action={!empty ? <button className="button secondary-button" onClick={() => onNavigate(needsLogin ? 'admin' : 'articles')}>{needsLogin ? <Globe2 size={14} /> : <Download size={14} />}{needsLogin ? '去登录采集' : '更新数据'}</button> : null} />
     {empty ? <div className="empty-state overview-empty"><div className="empty-icon"><BookOpenText size={22} /></div><strong>还没有公众号数据</strong><span>{needsLogin ? '先在「公众号后台」扫码登录，再采集文章；也可以直接导入后台导出的 CSV/XLSX。' : '登录已就绪。开始采集，或导入后台导出的 CSV/XLSX。'}</span><div className="empty-actions">{needsLogin && <button className="button secondary-button" onClick={() => onNavigate('admin')}><Globe2 size={15} />去登录</button>}<button className="button primary-button" onClick={() => onNavigate('articles')}><Download size={15} />去采集</button></div></div> : <>
       <div className="metric-row">
         <StatCard label="已采集文章" value={overview?.publishedArticles ?? 0} note={`共 ${overview?.totalArticles ?? 0} 条记录，含草稿 ${overview?.draftArticles ?? 0}`} icon={BookOpenText} tone="green" />
@@ -775,6 +775,13 @@ function MigrationSection({ notify }) {
 
 function SettingsPage({ mcpInfo, account, onAccountSaved, notify, onOpenLogs }) {
   const stdio = mcpInfo?.transports?.stdio;
+  const httpUrl = useMemo(() => {
+    const raw = String(mcpInfo?.transports?.http?.url ?? '').trim();
+    if (!raw) return 'http://127.0.0.1:3001/mcp';
+    if (/^https?:\/\//i.test(raw)) return raw;
+    try { return new URL(raw, window.location.origin).toString(); }
+    catch { return `http://127.0.0.1:3001${raw.startsWith('/') ? raw : `/${raw}`}`; }
+  }, [mcpInfo?.transports?.http?.url]);
   const configText = useMemo(() => JSON.stringify({
     mcpServers: {
       'wechat-data': {
@@ -799,7 +806,7 @@ function SettingsPage({ mcpInfo, account, onAccountSaved, notify, onOpenLogs }) 
         <details className="settings-advanced"><summary><span>导出 JSON / 备份 SQLite</span><ChevronDown size={15} /></summary><div className="settings-data-actions"><a className="button secondary-button" href="/api/export" download><Download size={14} />导出 JSON</a><a className="button secondary-button" href="/api/backup" download><DatabaseBackup size={14} />备份 SQLite</a></div><p className="settings-data-note">导出包含文章、快照、采集记录与设置；不包含密钥与登录态。</p></details>
       </section>
       <section className="settings-section mcp-section"><div className="settings-heading"><div><h2>MCP 接入</h2><p>Agent 可读取本机数据并提交到「待审核」；你确认后才写入草稿箱。</p></div><Plug size={17} /></div>
-        <div className="mcp-endpoint-row"><div><span className="mcp-endpoint-label">Streamable HTTP</span><code>{mcpInfo?.transports?.http?.url ?? 'http://127.0.0.1:3001/mcp'}</code></div><button className="button secondary-button" onClick={() => copy(mcpInfo?.transports?.http?.url ?? 'http://127.0.0.1:3001/mcp', 'HTTP 地址')}><Copy size={14} />复制地址</button></div>
+        <div className="mcp-endpoint-row"><div><span className="mcp-endpoint-label">Streamable HTTP</span><code>{httpUrl}</code></div><button className="button secondary-button" onClick={() => copy(httpUrl, 'HTTP 地址')}><Copy size={14} />复制地址</button></div>
         <div className="mcp-config-block"><div className="mcp-config-head"><span>stdio 客户端配置</span><button className="button secondary-button" onClick={() => copy(configText, 'MCP 配置')}><Copy size={14} />复制配置</button></div><pre>{configText}</pre></div>
         <details className="mcp-tool-disclosure"><summary><span>可用工具 · {tools.length} 个</span><ChevronDown size={15} /></summary><div className="mcp-tool-list">{tools.map(tool => <div className="mcp-tool-row" key={tool.name}><code>{tool.name}</code><span>{tool.description}</span></div>)}</div></details>
         <p className="settings-data-note">服务需先启动。MCP 只走本机 API，不能发布或群发。</p>
