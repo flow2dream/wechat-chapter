@@ -687,24 +687,35 @@ function AccountSection({ account, onSaved, notify }) {
     setType(account?.type ?? '订阅号');
     setProfile(account?.profile ?? '');
   }, [account?.name, account?.type, account?.profile]);
+  const previewName = name.trim() || '我的公众号';
+  const dirty = name.trim() !== (account?.name ?? '我的公众号')
+    || type !== (account?.type ?? '订阅号')
+    || profile !== (account?.profile ?? '');
   const save = async () => {
     setSaving(true); setError('');
     try {
       const saved = await api('/settings/account', { method: 'PUT', body: { name, type, profile } });
       onSaved?.(saved);
-      notify?.('账号信息已保存');
+      notify?.('工作区显示名已更新');
     } catch (err) { setError(err.message); }
     finally { setSaving(false); }
   };
   return <section className="settings-section" id="account-settings">
-    <div className="settings-heading"><div><h2>账号信息</h2><p>显示在侧栏和工作台标题中的公众号名称。</p></div></div>
+    <div className="settings-heading"><div><h2>工作区显示名</h2><p>只改本机侧栏、面包屑和概览标题；不改公众号后台，也不影响采集登录。</p></div></div>
     {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
-    <div className="form-grid">
-      <label className="form-field"><span>名称</span><input value={name} maxLength={80} disabled={saving} onChange={event => setName(event.target.value)} placeholder="我的公众号" /></label>
-      <label className="form-field"><span>类型</span><select value={type} disabled={saving} onChange={event => setType(event.target.value)}><option value="订阅号">订阅号</option><option value="服务号">服务号</option></select></label>
-      <label className="form-field full-field"><span>定位说明（可选）</span><input value={profile} maxLength={500} disabled={saving} onChange={event => setProfile(event.target.value)} placeholder="例如：科技评论 / 本地生活" /></label>
+    <div className="account-preview" aria-hidden="true">
+      <span className="account-preview-label">预览</span>
+      <div className="account-preview-chip">
+        <span className="workspace-avatar">{previewName.slice(0, 1)}</span>
+        <span className="workspace-copy"><strong>{previewName}</strong><small>{type} · 本机数据</small></span>
+      </div>
     </div>
-    <div className="settings-save"><span>只保存在本机，可随迁移包带走。</span><button className="button primary-button" onClick={save} disabled={saving || !name.trim()}>{saving ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}保存账号</button></div>
+    <div className="form-grid">
+      <label className="form-field"><span>显示名称</span><input value={name} maxLength={80} disabled={saving} onChange={event => setName(event.target.value)} placeholder="我的公众号" /></label>
+      <label className="form-field"><span>账号类型</span><select value={type} disabled={saving} onChange={event => setType(event.target.value)}><option value="订阅号">订阅号</option><option value="服务号">服务号</option></select></label>
+      <label className="form-field full-field"><span>账号备注（可选，给 Agent）</span><input value={profile} maxLength={500} disabled={saving} onChange={event => setProfile(event.target.value)} placeholder="例如：科技评论 / 本地生活；MCP 的 wechat_get_account 会读到" /><small>写入本机设置，随迁移包带走；采集与草稿接口不依赖这项。</small></label>
+    </div>
+    <div className="settings-save"><span>{dirty ? '有未保存的修改' : '已与侧栏同步'}</span><button className="button primary-button" onClick={save} disabled={saving || !name.trim() || !dirty}>{saving ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}保存显示名</button></div>
   </section>;
 }
 

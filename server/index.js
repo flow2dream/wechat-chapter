@@ -122,7 +122,7 @@ app.get('/api/logs', (request, response) => {
 });
 app.delete('/api/logs', (_request, response) => response.json({ removed: store.clearLogs() }));
 
-// 账号信息只用于给数据打标签，不再涉及发布凭据与发布模式。
+// 工作区显示名：只影响本机 UI / MCP 账号描述，不改公众号后台，也不参与采集登录。
 app.get('/api/settings/account', (_request, response) => {
   const account = store.getSetting('account', { name: '我的公众号', type: '订阅号', profile: '' });
   return response.json({ name: account.name ?? '我的公众号', type: account.type ?? '订阅号', profile: account.profile ?? '' });
