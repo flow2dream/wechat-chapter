@@ -1,5 +1,4 @@
-// 软件自更新：对比 GitHub 上的 package.json 版本，可在 git 部署下拉取并重建后重启。
-// Docker / 无 .git 环境只支持检查，不执行就地更新。
+// 软件自更新：对比远程 package.json 版本；git 部署可直接拉取重建，Docker 部署可走挂载源码 + compose 重建。
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { access } from 'node:fs/promises';
@@ -8,6 +7,7 @@ import { promisify } from 'node:util';
 import { execFile as execFileCb } from 'node:child_process';
 
 const execFile = promisify(execFileCb);
+const DEFAULT_FETCH_TIMEOUT_MS = 12_000;
 
 export function compareSemver(left, right) {
   const parse = value => String(value ?? '0').replace(/^v/i, '').split(/[.+-]/).map(part => {
@@ -35,12 +35,32 @@ export function readPackageVersion(rootDir) {
 export function detectUpdateCapability(rootDir, env = process.env) {
   const docker = existsSync('/.dockerenv') || String(env.WECHAT_UPDATE_IN_DOCKER ?? '') === '1';
   const allowDocker = String(env.UPDATE_ALLOW_DOCKER ?? '').toLowerCase() === 'true';
-  const git = existsSync(join(rootDir, '.git'));
+  const sourceDir = String(env.UPDATE_SOURCE_DIR ?? '').trim();
+  const composeFile = String(env.UPDATE_COMPOSE_FILE ?? 'docker-compose.prod.yml').trim() || 'docker-compose.prod.yml';
+  const dockerSock = String(env.DOCKER_HOST ?? '').trim() || (existsSync('/var/run/docker.sock') ? 'unix:///var/run/docker.sock' : '');
+  const gitRoot = sourceDir || rootDir;
+  const git = existsSync(join(gitRoot, '.git'));
+
+  if (docker && sourceDir && git && dockerSock && existsSync(join(sourceDir, composeFile))) {
+    return {
+      mode: 'docker-compose',
+      canApply: true,
+      reason: '',
+      sourceDir,
+      composeFile,
+    };
+  }
   if (git && (!docker || allowDocker)) {
-    return { mode: 'git', canApply: true, reason: '' };
+    return { mode: 'git', canApply: true, reason: '', sourceDir: gitRoot };
   }
   if (docker) {
-    return { mode: 'docker', canApply: false, reason: '当前是 Docker 部署，请重新构建镜像或挂载可写 git 仓库后再更新。' };
+    return {
+      mode: 'docker',
+      canApply: false,
+      reason: '当前是 Docker 部署。请挂载宿主机 git 目录到 UPDATE_SOURCE_DIR，并挂载 docker.sock 后即可一键更新。',
+      sourceDir: sourceDir || '',
+      composeFile,
+    };
   }
   if (!git) {
     return { mode: 'unknown', canApply: false, reason: '未检测到 .git，无法就地拉取更新。请用 git clone 部署，或手动替换代码后重建。' };
@@ -48,53 +68,120 @@ export function detectUpdateCapability(rootDir, env = process.env) {
   return { mode: 'unknown', canApply: false, reason: '当前环境不支持自动更新。' };
 }
 
-export async function fetchRemoteVersion({ repo, branch, token = '' }) {
-  const headers = {
-    Accept: 'application/vnd.github+json',
-    'User-Agent': 'wechat-data-console-updater',
-  };
-  if (token) headers.Authorization = `Bearer ${token}`;
+async function fetchJson(url, { headers = {}, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS, fetchImpl = fetch } = {}) {
+  const response = await fetchImpl(url, {
+    headers,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const text = await response.text();
+  let json = null;
+  try { json = text ? JSON.parse(text) : null; } catch { /* 非 JSON */ }
+  return { response, text, json };
+}
 
-  const releaseResponse = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, { headers });
-  if (releaseResponse.ok) {
-    const release = await releaseResponse.json();
-    const tag = String(release.tag_name ?? '').replace(/^v/i, '');
-    if (tag) {
-      return {
-        version: tag,
-        source: 'release',
-        publishedAt: release.published_at ?? null,
-        htmlUrl: release.html_url ?? `https://github.com/${repo}/releases`,
-        sha: release.target_commitish ?? '',
-      };
-    }
-  }
-
-  const rawUrl = `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/package.json`;
-  const rawResponse = await fetch(rawUrl, { headers: { 'User-Agent': headers['User-Agent'] } });
-  if (!rawResponse.ok) {
-    throw new Error(`读取远程版本失败（HTTP ${rawResponse.status}）。请检查 UPDATE_REPO / 网络，或配置 GITHUB_TOKEN。`);
-  }
-  const pkg = await rawResponse.json();
+function packageFromJson(pkg, { source, htmlUrl }) {
+  const version = String(pkg?.version ?? '').trim();
+  if (!version) throw new Error('远程 package.json 缺少 version');
   return {
-    version: String(pkg.version ?? 'unknown'),
-    source: 'branch',
+    version,
+    source,
     publishedAt: null,
-    htmlUrl: `https://github.com/${repo}/tree/${branch}`,
+    htmlUrl,
     sha: '',
   };
 }
 
-async function runCommand(command, args, { cwd, onLog } = {}) {
+/** 国内网络下 GitHub 不稳定：按候选源依次尝试，并汇总失败原因。 */
+export async function fetchRemoteVersion({
+  repo,
+  branch,
+  token = '',
+  fetchImpl = fetch,
+  timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
+} = {}) {
+  const ua = { 'User-Agent': 'wechat-data-console-updater' };
+  const apiHeaders = {
+    ...ua,
+    Accept: 'application/vnd.github+json',
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+  const errors = [];
+  const trySource = async (label, run) => {
+    try {
+      return await run();
+    } catch (error) {
+      errors.push(`${label}: ${error.message || error}`);
+      return null;
+    }
+  };
+
+  const release = await trySource('github-release', async () => {
+    const { response, json } = await fetchJson(`https://api.github.com/repos/${repo}/releases/latest`, {
+      headers: apiHeaders,
+      timeoutMs,
+      fetchImpl,
+    });
+    if (response.status === 404) throw new Error('仓库没有 latest release');
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const tag = String(json?.tag_name ?? '').replace(/^v/i, '');
+    if (!tag) throw new Error('release 缺少 tag_name');
+    return {
+      version: tag,
+      source: 'release',
+      publishedAt: json.published_at ?? null,
+      htmlUrl: json.html_url ?? `https://github.com/${repo}/releases`,
+      sha: json.target_commitish ?? '',
+    };
+  });
+  if (release) return release;
+
+  const packageUrls = [
+    ['raw.githubusercontent', `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/package.json`],
+    ['cdn.jsdelivr', `https://cdn.jsdelivr.net/gh/${repo}@${encodeURIComponent(branch)}/package.json`],
+    ['fastly.jsdelivr', `https://fastly.jsdelivr.net/gh/${repo}@${encodeURIComponent(branch)}/package.json`],
+    ['ghproxy-raw', `https://ghproxy.net/https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/package.json`],
+  ];
+
+  for (const [label, url] of packageUrls) {
+    const result = await trySource(label, async () => {
+      const { response, json } = await fetchJson(url, { headers: ua, timeoutMs, fetchImpl });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return packageFromJson(json, {
+        source: label === 'raw.githubusercontent' ? 'branch' : `mirror:${label}`,
+        htmlUrl: `https://github.com/${repo}/tree/${branch}`,
+      });
+    });
+    if (result) return result;
+  }
+
+  throw new Error(`读取远程版本失败（已尝试多个源）。${errors.join('；')}。可配置 GITHUB_TOKEN，或检查服务器出网。`);
+}
+
+async function runCommand(command, args, { cwd, onLog, env = process.env } = {}) {
   onLog?.(`$ ${command} ${args.join(' ')}`);
   const { stdout, stderr } = await execFile(command, args, {
     cwd,
     maxBuffer: 8 * 1024 * 1024,
-    env: process.env,
+    env,
   });
   const combined = [stdout, stderr].filter(Boolean).join('\n').trim();
   if (combined) onLog?.(combined.slice(-4000));
   return combined;
+}
+
+async function gitFetchWithMirror(cwd, branch, { onLog, mirror = process.env.UPDATE_GIT_MIRROR || '' } = {}) {
+  try {
+    await runCommand('git', ['fetch', 'origin', branch], { cwd, onLog });
+    return;
+  } catch (error) {
+    const firstError = error.message || String(error);
+    onLog?.(`git fetch 失败：${firstError}`);
+    if (!mirror) throw error;
+    onLog?.(`改用 git 镜像重试：${mirror}`);
+    const remote = (await runCommand('git', ['remote', 'get-url', 'origin'], { cwd })).trim();
+    const mirrored = remote.replace(/^https:\/\/github\.com\//i, mirror.replace(/\/?$/, '/'));
+    await runCommand('git', ['fetch', mirrored, `${branch}:refs/remotes/origin/${branch}`], { cwd, onLog });
+  }
 }
 
 export function createUpdateService({
@@ -108,6 +195,7 @@ export function createUpdateService({
   checkHours = Number(process.env.UPDATE_CHECK_HOURS ?? 6),
   canStartUpdate = () => ({ ok: true }),
   restart = defaultRestart,
+  fetchImpl = fetch,
 } = {}) {
   const capability = detectUpdateCapability(rootDir);
   let job = {
@@ -169,7 +257,7 @@ export function createUpdateService({
       checkedAt: new Date().toISOString(),
     };
     try {
-      const remote = await fetchRemoteVersion({ repo, branch, token });
+      const remote = await fetchRemoteVersion({ repo, branch, token, fetchImpl });
       job = {
         ...job,
         status: 'idle',
@@ -177,7 +265,7 @@ export function createUpdateService({
         remote,
         checkedAt: new Date().toISOString(),
       };
-      if (!quiet) logger?.info?.('update', '已检查软件更新', `${readPackageVersion(rootDir)} → ${remote.version}`);
+      if (!quiet) logger?.info?.('update', '已检查软件更新', `${readPackageVersion(rootDir)} → ${remote.version} · ${remote.source}`);
       return snapshot();
     } catch (error) {
       job = {
@@ -192,19 +280,34 @@ export function createUpdateService({
     }
   }
 
+  async function applyGitUpdate(workDir) {
+    await access(join(workDir, 'package.json'));
+    job = { ...job, phase: '拉取代码' };
+    await runCommand('git', ['rev-parse', '--is-inside-work-tree'], { cwd: workDir, onLog: pushLog });
+    const dirty = await runCommand('git', ['status', '--porcelain'], { cwd: workDir, onLog: pushLog });
+    // Docker 源码目录常有 compose/部署文件改动；仅拦截会挡住 merge 的受跟踪修改。
+    const blocked = dirty
+      .split('\n')
+      .map(line => line.trimEnd())
+      .filter(Boolean)
+      .filter(line => !line.startsWith('??'));
+    if (blocked.length) {
+      throw new Error(`工作区有未提交修改，已取消自动更新：\n${blocked.slice(0, 8).join('\n')}`);
+    }
+    await gitFetchWithMirror(workDir, branch, { onLog: pushLog });
+    await runCommand('git', ['merge', '--ff-only', `origin/${branch}`], { cwd: workDir, onLog: pushLog });
+  }
+
   async function apply() {
     if (running) {
-      const error = Object.assign(new Error('已有更新任务在进行中'), { code: 'UPDATE_BUSY' });
-      throw error;
+      throw Object.assign(new Error('已有更新任务在进行中'), { code: 'UPDATE_BUSY' });
     }
     const gate = canStartUpdate();
     if (!gate?.ok) {
-      const error = Object.assign(new Error(gate?.reason || '当前不能更新'), { code: 'UPDATE_BLOCKED' });
-      throw error;
+      throw Object.assign(new Error(gate?.reason || '当前不能更新'), { code: 'UPDATE_BLOCKED' });
     }
     if (!capability.canApply) {
-      const error = Object.assign(new Error(capability.reason || '当前环境不支持自动更新'), { code: 'UPDATE_UNSUPPORTED' });
-      throw error;
+      throw Object.assign(new Error(capability.reason || '当前环境不支持自动更新'), { code: 'UPDATE_UNSUPPORTED' });
     }
 
     running = true;
@@ -219,27 +322,41 @@ export function createUpdateService({
     };
 
     try {
-      await access(join(rootDir, 'package.json'));
       const status = await check({ quiet: true });
       if (!status.updateAvailable) {
         throw Object.assign(new Error('当前已是最新版本，无需更新'), { code: 'UPDATE_UP_TO_DATE' });
       }
 
-      job = { ...job, phase: '拉取代码' };
-      await runCommand('git', ['rev-parse', '--is-inside-work-tree'], { cwd: rootDir, onLog: pushLog });
-      const dirty = await runCommand('git', ['status', '--porcelain'], { cwd: rootDir, onLog: pushLog });
-      if (dirty.trim()) {
-        throw new Error('工作区有未提交修改，已取消自动更新。请先清理或提交后再试。');
+      if (capability.mode === 'docker-compose') {
+        const workDir = capability.sourceDir;
+        await applyGitUpdate(workDir);
+        job = { ...job, phase: '重建 Docker 镜像' };
+        const imageTag = status.remote?.version || readPackageVersion(workDir);
+        await runCommand('docker', ['compose', '-f', capability.composeFile, 'build'], {
+          cwd: workDir,
+          onLog: pushLog,
+          env: { ...process.env, IMAGE_TAG: imageTag },
+        });
+        job = { ...job, phase: '切换到新容器' };
+        await runCommand('docker', ['compose', '-f', capability.composeFile, 'up', '-d'], {
+          cwd: workDir,
+          onLog: pushLog,
+        });
+        job = {
+          ...job,
+          status: 'restarting',
+          phase: '容器已切换，服务即将就绪',
+          finishedAt: new Date().toISOString(),
+        };
+        logger?.info?.('update', 'Docker 更新完成', status.remote?.version || '');
+        return snapshot();
       }
-      await runCommand('git', ['fetch', 'origin', branch], { cwd: rootDir, onLog: pushLog });
-      await runCommand('git', ['merge', '--ff-only', `origin/${branch}`], { cwd: rootDir, onLog: pushLog });
 
+      await applyGitUpdate(rootDir);
       job = { ...job, phase: '安装依赖' };
       await runCommand('npm', ['ci'], { cwd: rootDir, onLog: pushLog });
-
       job = { ...job, phase: '构建前端' };
       await runCommand('npm', ['run', 'build'], { cwd: rootDir, onLog: pushLog });
-
       job = {
         ...job,
         status: 'restarting',
