@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   compareSemver,
+  composeCliArgs,
   detectUpdateCapability,
   fetchRemoteVersion,
   gitArgsForSafeDirectory,
@@ -25,6 +26,25 @@ test('gitArgsForSafeDirectory prefixes -c safe.directory for Docker mounts', () 
   );
 });
 
+test('composeCliArgs pins project name so /deploy cwd does not invent project deploy', () => {
+  assert.deepEqual(
+    composeCliArgs({
+      composeFile: 'docker-compose.prod.yml',
+      composeProject: 'wechat-data-console',
+      command: ['up', '-d'],
+    }),
+    ['compose', '-p', 'wechat-data-console', '-f', 'docker-compose.prod.yml', 'up', '-d'],
+  );
+  assert.deepEqual(
+    composeCliArgs({
+      composeFile: 'docker-compose.prod.yml',
+      composeProject: '',
+      command: ['build'],
+    }),
+    ['compose', '-f', 'docker-compose.prod.yml', 'build'],
+  );
+});
+
 test('detectUpdateCapability recognizes git and docker modes', () => {
   const dir = mkdtempSync(join(tmpdir(), 'update-cap-'));
   try {
@@ -42,6 +62,7 @@ test('detectUpdateCapability recognizes git and docker modes', () => {
     });
     assert.equal(compose.mode, 'docker-compose');
     assert.equal(compose.canApply, true);
+    assert.equal(compose.composeProject, 'wechat-data-console');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -1,7 +1,10 @@
+# 固定项目名，避免容器内 cwd=/deploy 时被当成项目 deploy，与宿主机已有容器冲突
+name: wechat-data-console
+
 services:
   wechat-data:
     build: .
-    image: wechat-data-console:${IMAGE_TAG:-2.1.1}
+    image: wechat-data-console:${IMAGE_TAG:-2.1.5}
     container_name: wechat-data-console
     restart: unless-stopped
     env_file:
@@ -14,6 +17,7 @@ services:
       WECHAT_UPDATE_IN_DOCKER: "1"
       UPDATE_SOURCE_DIR: /deploy
       UPDATE_COMPOSE_FILE: docker-compose.prod.yml
+      UPDATE_COMPOSE_PROJECT: wechat-data-console
       UPDATE_GIT_MIRROR: ${UPDATE_GIT_MIRROR:-https://ghproxy.net/https://github.com/}
     ports:
       - "127.0.0.1:3001:3001"
