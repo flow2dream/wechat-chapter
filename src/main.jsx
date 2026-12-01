@@ -1280,7 +1280,7 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs }) {
           <div className="mcp-endpoint-row"><div><span className="mcp-endpoint-label">Streamable HTTP</span><code>{httpUrl}</code></div><button className="button secondary-button" onClick={() => copy(httpUrl, 'HTTP 地址')}><Copy size={14} />复制地址</button></div>
           <div className="mcp-config-block"><div className="mcp-config-head"><span>stdio 客户端配置</span><button className="button secondary-button" onClick={() => copy(configText, 'MCP 配置')}><Copy size={14} />复制配置</button></div><pre>{configText}</pre></div>
           <details className="mcp-tool-disclosure"><summary><span>可用工具 · {tools.length} 个</span><ChevronDown size={15} /></summary><div className="mcp-tool-list">{tools.map(tool => <div className="mcp-tool-row" key={tool.name}><code>{tool.name}</code><span>{tool.description}</span></div>)}</div></details>
-          <p className="settings-data-note">服务需先启动。MCP 只走本机 API，不能发布或群发。写稿请按上方「写稿 Skill」引导执行。</p>
+          <p className="settings-data-note">服务需先启动。MCP 只走本机 API，不能发布或群发。</p>
         </section>
         <section className="settings-section settings-policy">
           <div className="policy-header"><div className="policy-icon"><ShieldCheck size={18} /></div><div><strong>数据边界</strong><span>本机保存 · 草稿可写 · 审核后才写草稿</span></div></div>
@@ -1334,16 +1334,15 @@ function SkillGuideSection({ notify }) {
   };
 
   const guide = detail?.guide;
-  const prompt = guide?.prompt || '';
   const downloads = detail?.downloads || guide?.downloads || {};
   const bundleUrl = downloads.bundleUrl || '';
-  const installPath = guide?.localPath || `.cursor/skills/${selectedId}/`;
+  const installHint = guide?.installHint || '解压后放到 Agent 可读取的 skills 目录（保留 SKILL.md 与 references/）';
 
   return <section className="settings-section skill-guide-section">
     <div className="settings-heading">
       <div>
         <h2>写稿 Skill</h2>
-        <p>下载 → 安装 → 复制提示词</p>
+        <p>下载并安装到你的 Agent 环境</p>
       </div>
       <BookOpenText size={17} />
     </div>
@@ -1351,25 +1350,16 @@ function SkillGuideSection({ notify }) {
     {error ? <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div> : null}
     {!loading && !skills.length ? <p className="settings-data-note">未找到 skills/ 目录。</p> : null}
     {skills.length > 1 ? <label className="skill-guide-select"><span>选用 Skill</span><select value={selectedId} onChange={event => setSelectedId(event.target.value)}>{skills.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}</select></label> : null}
-    {guide ? <>
-      <div className="skill-download-block" aria-label="Skill 下载与安装">
-        <div className="mcp-endpoint-row skill-download-row">
-          <div><span className="mcp-endpoint-label">下载地址</span><code>{bundleUrl || '—'}</code></div>
-          <div className="skill-download-row-actions">
-            {bundleUrl ? <a className="button secondary-button" href={bundleUrl} download={`${selectedId || 'skill'}-skill.zip`}><Download size={14} />下载</a> : null}
-            {bundleUrl ? <button type="button" className="button secondary-button" onClick={() => copy(bundleUrl, '下载地址')}><Copy size={14} />复制</button> : null}
-          </div>
+    {guide ? <div className="skill-download-block" aria-label="Skill 下载与安装">
+      <div className="mcp-endpoint-row skill-download-row">
+        <div><span className="mcp-endpoint-label">下载地址</span><code>{bundleUrl || '—'}</code></div>
+        <div className="skill-download-row-actions">
+          {bundleUrl ? <a className="button secondary-button" href={bundleUrl} download={`${selectedId || 'skill'}-skill.zip`}><Download size={14} />下载</a> : null}
+          {bundleUrl ? <button type="button" className="button secondary-button" onClick={() => copy(bundleUrl, '下载地址')}><Copy size={14} />复制</button> : null}
         </div>
-        <p className="settings-data-note">安装：解压到 <code>{installPath}</code></p>
       </div>
-      <div className="mcp-config-block skill-guide-prompt">
-        <div className="mcp-config-head">
-          <span>提示词</span>
-          <button type="button" className="button secondary-button" onClick={() => copy(prompt, '提示词')}><Copy size={14} />复制</button>
-        </div>
-        <pre>{prompt}</pre>
-      </div>
-    </> : null}
+      <p className="settings-data-note">安装：{installHint}</p>
+    </div> : null}
   </section>;
 }
 

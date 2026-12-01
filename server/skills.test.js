@@ -12,8 +12,8 @@ test('listSkills includes wechat-article pack with download urls', () => {
   const article = skills.find(item => item.id === 'wechat-article');
   assert.ok(article, 'wechat-article skill should ship with the app');
   assert.match(article.downloads.bundleUrl, /bundle\.zip$/);
-  assert.ok(article.guide?.prompt?.includes(article.downloads.bundleUrl));
-  assert.ok(article.guide?.prompt?.includes('.cursor/skills/wechat-article/'));
+  assert.ok(article.guide?.installHint?.includes('skills'));
+  assert.ok(!String(article.guide?.installHint || '').includes('.cursor/'));
 });
 
 test('getSkill and file readers return markdown and reject unsafe ids', () => {

@@ -170,24 +170,17 @@ export function buildSkillBundleZip(rootDir, skillId) {
 
 function buildGuide({ id, name, description, downloads }) {
   const bundleUrl = downloads.bundleUrl;
-  const installPath = `.cursor/skills/${id}/`;
-  const prompt = [
-    `下载 Skill：${bundleUrl}`,
-    `安装：解压到项目 ${installPath}（保留 SKILL.md 与 references/）`,
-    `然后按 ${installPath}SKILL.md 写公众号文章，经 wechat-data MCP 提交待审核。`,
-  ].join('\n');
-
   return {
     title: '写稿 Skill',
     summary: description || name,
     steps: [
       `下载：${bundleUrl}`,
-      `安装：解压到 ${installPath}`,
-      '使用：复制下方提示词发给 Agent',
+      '安装：解压后放到 Agent 可读取的 skills 目录（保留 SKILL.md 与 references/）',
+      '使用：按 SKILL.md 写稿，经 wechat-data MCP 提交待审核',
     ],
-    prompt,
+    prompt: '',
     downloads,
-    localPath: installPath,
+    installHint: '解压后放到 Agent 可读取的 skills 目录（保留 SKILL.md 与 references/）',
     rules: [],
   };
 }
