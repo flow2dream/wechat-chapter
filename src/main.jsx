@@ -283,7 +283,7 @@ function App() {
         {page === 'sync' && <SyncPage runs={syncRuns} status={wechatStatus} onRefresh={() => refresh().then(() => setToast('采集记录已刷新')).catch(error => setToast(error.message, 'error'))} onCollect={() => choosePage('articles')} onSaveSchedule={saveCollectSchedule} notify={setToast} />}
         {page === 'media' && <MediaPage notify={setToast} />}
         {page === 'review' && <ReviewPage notify={setToast} onOpenSettings={() => choosePage('settings')} />}
-        {page === 'settings' && <SettingsPage mcpInfo={mcpInfo} notify={setToast} onOpenLogs={() => choosePage('logs')} onOpenMedia={() => choosePage('media')} />}
+        {page === 'settings' && <SettingsPage mcpInfo={mcpInfo} notify={setToast} onOpenLogs={() => choosePage('logs')} />}
         {page === 'logs' && <LogsPage />}
         {page === 'admin' && <WechatAdminPage status={wechatStatus} error={wechatError} busy={wechatBusy} onOpen={openWechatLogin} onReload={reloadWechatLogin} onClose={closeWechat} onSignOut={signOutWechat} />}
       </div>
@@ -920,7 +920,11 @@ function WechatCredentialSection({ notify }) {
   </section>;
 }
 
-function CoverManagerSection({ notify }) {
+function isCoverMediaSource(source) {
+  return String(source || '').includes('封面');
+}
+
+function CoverManagerSection({ notify, onChanged }) {
   const [items, setItems] = useState([]);
   const [defaultMediaId, setDefaultMediaId] = useState('');
   const [loading, setLoading] = useState(true);
@@ -953,6 +957,7 @@ function CoverManagerSection({ notify }) {
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || '封面上传失败');
       await refresh();
+      onChanged?.();
       notify?.(result.warning || '封面已保存；若微信暂不可达，写入草稿时会再同步');
     } catch (err) {
       setError(err.message);
@@ -980,6 +985,7 @@ function CoverManagerSection({ notify }) {
       const data = await api(`/wechat/covers/${encodeURIComponent(key)}`, { method: 'DELETE' });
       setItems(data.items ?? []);
       setDefaultMediaId(data.defaultMediaId ?? '');
+      onChanged?.();
       notify?.('封面已删除');
     } catch (err) {
       setError(err.message);
@@ -992,7 +998,7 @@ function CoverManagerSection({ notify }) {
   };
   return <section className="settings-section cover-manager-section">
     <div className="settings-heading">
-      <div><h2>封面管理</h2><p>封面先存本软件；通过审核写入草稿箱时再同步到微信永久素材。</p></div>
+      <div><h2>封面</h2><p>封面先存本软件；待审核选用后，写入草稿箱时再同步到微信永久素材。可设一张默认封面。</p></div>
       <label className={`button secondary-button cover-upload-button ${busy === 'upload' ? 'is-busy' : ''}`}>
         {busy === 'upload' ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}
         {busy === 'upload' ? '上传中…' : '上传封面'}
@@ -1034,15 +1040,19 @@ function MediaPage({ notify }) {
   const [error, setError] = useState('');
   const [selectedId, setSelectedId] = useState('');
   const [draft, setDraft] = useState({ name: '', caption: '' });
-  const selected = items.find(item => item.id === selectedId) || null;
+  const [coverTick, setCoverTick] = useState(0);
+  const bodyItems = useMemo(() => items.filter(item => !isCoverMediaSource(item.source)), [items]);
+  const selected = bodyItems.find(item => item.id === selectedId) || null;
 
   const refresh = async () => {
     const data = await api('/media');
-    const next = data.items ?? [];
-    setItems(next);
+    const next = (data.items ?? []).filter(item => !isCoverMediaSource(item.source));
+    const all = data.items ?? [];
+    setItems(all);
     setSelectedId(current => {
-      if (current && next.some(item => item.id === current)) return current;
-      return next[0]?.id || '';
+      const visible = all.filter(item => !isCoverMediaSource(item.source));
+      if (current && visible.some(item => item.id === current)) return current;
+      return visible[0]?.id || '';
     });
     return next;
   };
@@ -1054,7 +1064,7 @@ function MediaPage({ notify }) {
       .catch(err => { if (!stopped) setError(err.message); })
       .finally(() => { if (!stopped) setLoading(false); });
     return () => { stopped = true; };
-  }, []);
+  }, [coverTick]);
 
   useEffect(() => {
     if (!selected) {
@@ -1133,42 +1143,50 @@ function MediaPage({ notify }) {
   return <div className="wechat-page media-page">
     <SectionTitle
       title="图片素材"
-      subtitle="上传、预览并编辑名称与图注；写入公众号草稿箱时会转到微信图床"
-      action={<label className={`button primary-button cover-upload-button ${busy === 'upload' ? 'is-busy' : ''}`}>
-        {busy === 'upload' ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}
-        {busy === 'upload' ? '上传中…' : '上传图片'}
-        <input type="file" accept="image/png,image/jpeg" hidden disabled={Boolean(busy)} onChange={upload} />
-      </label>}
+      subtitle="封面与正文图片统一管理；写入公众号草稿箱时会转到微信图床"
     />
-    {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
-    {loading ? <div className="empty-small"><LoaderCircle size={16} className="spin" />正在读取素材…</div>
-      : items.length ? <div className="media-page-layout">
-        <section className="settings-section media-page-list" aria-label="素材列表">
-          <div className="settings-heading"><div><h2>全部素材</h2><p>共 {items.length} 张</p></div><span className="count-label">{items.length}</span></div>
-          <div className="media-page-items">{items.map(item => (
-            <button type="button" key={item.id} className={`media-page-item ${selectedId === item.id ? 'is-selected' : ''}`} onClick={() => setSelectedId(item.id)}>
-              <span className="media-page-item-thumb"><img src={item.url} alt="" /></span>
-              <span className="media-page-item-copy"><strong>{item.name || '未命名图片'}</strong><small>{formatBytes(item.size)} · {item.source || '本机'}</small></span>
-            </button>
-          ))}</div>
-        </section>
-        <section className="settings-section media-page-detail" aria-label="素材详情">
-          {selected ? <>
-            <div className="media-page-preview"><img src={selected.url} alt={selected.name || '图片预览'} /></div>
-            <div className="media-page-fields">
-              <label><span>名称</span><input value={draft.name} maxLength={100} onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} placeholder="素材名称" /></label>
-              <label><span>图注</span><textarea value={draft.caption} maxLength={300} rows={3} onChange={event => setDraft(current => ({ ...current, caption: event.target.value }))} placeholder="写入正文时可用的说明，不要写 AI 生成等制作信息" /></label>
-              <p className="settings-data-note">地址：<code>{selected.url}</code> · {selected.mime || 'image'} · {formatBytes(selected.size)}</p>
-            </div>
-            <div className="media-library-actions">
-              <button type="button" className="button primary-button" disabled={!dirty || Boolean(busy)} onClick={saveMeta}>{busy === 'save' ? <LoaderCircle size={14} className="spin" /> : <Save size={14} />}保存修改</button>
-              <button type="button" className="button secondary-button" disabled={Boolean(busy)} onClick={copyMarkdown}><Copy size={14} />复制 Markdown</button>
-              <button type="button" className="button secondary-button danger-quiet" disabled={Boolean(busy)} onClick={remove}>{busy === 'delete' ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}删除</button>
-            </div>
-          </> : <div className="empty-small">选择左侧一张图片进行预览和编辑。</div>}
-        </section>
-      </div>
-        : <div className="empty-state"><div className="empty-icon"><ImageIcon size={22} /></div><strong>还没有图片素材</strong><span>上传 PNG/JPEG 后可在待审核正文中插入；通过审核写入草稿箱时会同步到微信。</span></div>}
+    <div className="media-page-stack">
+      <CoverManagerSection notify={notify} onChanged={() => setCoverTick(value => value + 1)} />
+      <section className="settings-section media-body-section" aria-label="正文图片">
+        <div className="settings-heading">
+          <div><h2>正文图片</h2><p>上传、预览并编辑名称与图注；可在待审核正文中插入。</p></div>
+          <label className={`button primary-button cover-upload-button ${busy === 'upload' ? 'is-busy' : ''}`}>
+            {busy === 'upload' ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}
+            {busy === 'upload' ? '上传中…' : '上传图片'}
+            <input type="file" accept="image/png,image/jpeg" hidden disabled={Boolean(busy)} onChange={upload} />
+          </label>
+        </div>
+        {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
+        {loading ? <div className="empty-small"><LoaderCircle size={16} className="spin" />正在读取素材…</div>
+          : bodyItems.length ? <div className="media-page-layout">
+            <section className="media-page-list" aria-label="正文图片列表">
+              <div className="settings-heading"><div><h2>全部正文图片</h2><p>共 {bodyItems.length} 张</p></div><span className="count-label">{bodyItems.length}</span></div>
+              <div className="media-page-items">{bodyItems.map(item => (
+                <button type="button" key={item.id} className={`media-page-item ${selectedId === item.id ? 'is-selected' : ''}`} onClick={() => setSelectedId(item.id)}>
+                  <span className="media-page-item-thumb"><img src={item.url} alt="" /></span>
+                  <span className="media-page-item-copy"><strong>{item.name || '未命名图片'}</strong><small>{formatBytes(item.size)} · {item.source || '本机'}</small></span>
+                </button>
+              ))}</div>
+            </section>
+            <section className="media-page-detail" aria-label="正文图片详情">
+              {selected ? <>
+                <div className="media-page-preview"><img src={selected.url} alt={selected.name || '图片预览'} /></div>
+                <div className="media-page-fields">
+                  <label><span>名称</span><input value={draft.name} maxLength={100} onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} placeholder="素材名称" /></label>
+                  <label><span>图注</span><textarea value={draft.caption} maxLength={300} rows={3} onChange={event => setDraft(current => ({ ...current, caption: event.target.value }))} placeholder="写入正文时可用的说明，不要写 AI 生成等制作信息" /></label>
+                  <p className="settings-data-note">地址：<code>{selected.url}</code> · {selected.mime || 'image'} · {formatBytes(selected.size)}</p>
+                </div>
+                <div className="media-library-actions">
+                  <button type="button" className="button primary-button" disabled={!dirty || Boolean(busy)} onClick={saveMeta}>{busy === 'save' ? <LoaderCircle size={14} className="spin" /> : <Save size={14} />}保存修改</button>
+                  <button type="button" className="button secondary-button" disabled={Boolean(busy)} onClick={copyMarkdown}><Copy size={14} />复制 Markdown</button>
+                  <button type="button" className="button secondary-button danger-quiet" disabled={Boolean(busy)} onClick={remove}>{busy === 'delete' ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}删除</button>
+                </div>
+              </> : <div className="empty-small">选择左侧一张图片进行预览和编辑。</div>}
+            </section>
+          </div>
+            : <div className="empty-state media-body-empty"><div className="empty-icon"><ImageIcon size={22} /></div><strong>还没有正文图片</strong><span>上传 PNG/JPEG 后可在待审核正文中插入；通过审核写入草稿箱时会同步到微信。</span></div>}
+      </section>
+    </div>
   </div>;
 }
 
@@ -1320,7 +1338,7 @@ function MigrationSection({ notify }) {
   </section>;
 }
 
-function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenMedia }) {
+function SettingsPage({ mcpInfo, notify, onOpenLogs }) {
   const stdio = mcpInfo?.transports?.stdio;
   const httpUrl = useMemo(() => {
     const raw = String(mcpInfo?.transports?.http?.url ?? '').trim();
@@ -1344,27 +1362,11 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenMedia }) {
   };
   const tools = mcpInfo?.tools ?? [];
   return <>
-    <SectionTitle title="设置与 MCP" subtitle="公众号接口、封面、软件更新、数据迁移，以及 Agent MCP 接入" />
+    <SectionTitle title="设置与 MCP" subtitle="公众号接口、软件更新、数据迁移，以及 Agent MCP 接入" />
     <div className="settings-layout">
       <div className="settings-main">
         <WechatCredentialSection notify={notify} />
         <SkillGuideSection notify={notify} />
-        <div className="settings-group" aria-labelledby="settings-media-group">
-          <div className="settings-group-head" id="settings-media-group">
-            <ImageIcon size={16} />
-            <div>
-              <strong>封面与图片</strong>
-              <span>封面在此管理；正文图片素材已移到独立「图片素材」页。</span>
-            </div>
-          </div>
-          <CoverManagerSection notify={notify} />
-          <section className="settings-section media-library-section">
-            <div className="settings-heading">
-              <div><h2>图片素材库</h2><p>上传、预览、改名称与图注，请到「图片素材」页。</p></div>
-              <button type="button" className="button secondary-button" onClick={() => onOpenMedia?.()}><ImageIcon size={14} />打开素材页</button>
-            </div>
-          </section>
-        </div>
         <UpdateSection notify={notify} />
         <MigrationSection notify={notify} />
         <section className="settings-section">
