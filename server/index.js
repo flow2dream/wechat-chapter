@@ -2,7 +2,7 @@
 // 写作、选题、发布链路已移除；草稿上传需要公众号 AppID 与 AppSecret。
 import express from 'express';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { store } from './store.js';
@@ -859,16 +859,47 @@ app.get('/api/skills/:id', (request, response) => {
 });
 
 // MCP 接入信息：界面直接展示可复制的配置。
-app.get('/api/mcp', (_request, response) => response.json({
-  name: 'wechat-data',
-  version: serviceVersion,
-  instructions: '读取已采集的微信公众号文章数据，并可把文章提交到网页待审核队列；用户通过后才写入公众号草稿箱，不发布、不群发。',
-  transports: {
-    stdio: { command: process.execPath, args: [join(here, 'mcp-stdio.js')], env: { WECHAT_MCP_API: apiBase, ...(authHeader ? { WECHAT_MCP_AUTH: authHeader } : {}) } },
-    http: { url: `${publicBase}/mcp`, type: 'streamable-http' },
-  },
-  tools: mcpTools.map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })),
-}));
+app.get('/api/mcp', (_request, response) => {
+  const inDocker = existsSync('/.dockerenv') || String(process.env.WECHAT_UPDATE_IN_DOCKER ?? '') === '1';
+  const httpUrl = `${publicBase}/mcp`;
+  const httpServer = {
+    type: 'http',
+    url: httpUrl,
+    ...(authHeader ? { headers: { Authorization: authHeader } } : {}),
+  };
+  // Docker 容器内的 node /app 路径不能拿去给本机 Cursor 直接跑；远端部署以 HTTP 为准。
+  const stdioUsable = !inDocker;
+  const stdio = stdioUsable
+    ? {
+      command: process.execPath,
+      args: [join(here, 'mcp-stdio.js')],
+      env: { WECHAT_MCP_API: apiBase, ...(authHeader ? { WECHAT_MCP_AUTH: authHeader } : {}) },
+    }
+    : null;
+  return response.json({
+    name: 'wechat-data',
+    version: serviceVersion,
+    instructions: '读取已采集的微信公众号文章数据，并可把文章提交到网页待审核队列；用户通过后才写入公众号草稿箱，不发布、不群发。',
+    recommended: 'http',
+    transports: {
+      http: { url: httpUrl, type: 'streamable-http' },
+      ...(stdio ? { stdio } : {}),
+    },
+    clientConfigs: {
+      http: { mcpServers: { 'wechat-data': httpServer } },
+      ...(stdio ? { stdio: { mcpServers: { 'wechat-data': stdio } } } : {}),
+    },
+    notes: {
+      http: authHeader
+        ? '把下方 HTTP 配置粘贴到 Cursor MCP 设置；已包含访问密码对应的 Authorization。'
+        : '把下方 HTTP 配置粘贴到 Cursor MCP 设置即可。',
+      stdio: stdioUsable
+        ? '仅在本机源码目录直接运行本服务时使用 stdio。'
+        : '当前是 Docker / 远端部署，请用上方 HTTP 配置；不要复制容器内的 /app 路径。',
+    },
+    tools: mcpTools.map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })),
+  });
+});
 
 app.get('/api/update', (_request, response) => response.json(updateService.status()));
 app.post('/api/update/check', async (_request, response) => {

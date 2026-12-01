@@ -440,7 +440,7 @@ kbd { flex-shrink: 0; padding: 2px 4px; border: 1px solid #e4e9e5; border-radius
 .policy-foot { display: flex; align-items: center; gap: 6px; margin-top: 11px; color: #7e8a82; font-size: 11px; }
 .settings-policy .settings-side-logs { margin-top: 12px; margin-bottom: 0; }
 .settings-side .mcp-section { margin-bottom: 0; }
-.settings-side .mcp-config-block pre { max-height: 180px; }
+.settings-side .mcp-config-block pre { max-height: 220px; }
 .settings-side .mcp-endpoint-row { flex-direction: column; align-items: stretch; }
 .settings-side .mcp-endpoint-row > div { min-width: 0; }
 .settings-side .mcp-endpoint-row code { white-space: normal; overflow-wrap: anywhere; text-overflow: unset; }
