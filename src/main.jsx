@@ -1339,7 +1339,6 @@ function MigrationSection({ notify }) {
 }
 
 function SettingsPage({ mcpInfo, notify, onOpenLogs }) {
-  const stdio = mcpInfo?.transports?.stdio;
   const httpUrl = useMemo(() => {
     const raw = String(mcpInfo?.transports?.http?.url ?? '').trim();
     if (!raw) return 'http://127.0.0.1:3001/mcp';
@@ -1347,15 +1346,34 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs }) {
     try { return new URL(raw, window.location.origin).toString(); }
     catch { return `http://127.0.0.1:3001${raw.startsWith('/') ? raw : `/${raw}`}`; }
   }, [mcpInfo?.transports?.http?.url]);
-  const configText = useMemo(() => JSON.stringify({
-    mcpServers: {
-      'wechat-data': {
-        command: stdio?.command ?? 'node',
-        args: stdio?.args ?? [],
-        env: stdio?.env ?? {},
+  const httpConfigText = useMemo(() => {
+    if (mcpInfo?.clientConfigs?.http) return JSON.stringify(mcpInfo.clientConfigs.http, null, 2);
+    return JSON.stringify({
+      mcpServers: {
+        'wechat-data': { type: 'http', url: httpUrl },
       },
-    },
-  }, null, 2), [stdio]);
+    }, null, 2);
+  }, [mcpInfo?.clientConfigs?.http, httpUrl]);
+  const stdioConfigText = useMemo(() => {
+    if (mcpInfo?.clientConfigs?.stdio) return JSON.stringify(mcpInfo.clientConfigs.stdio, null, 2);
+    const stdio = mcpInfo?.transports?.stdio;
+    if (!stdio?.command || !Array.isArray(stdio?.args) || !stdio.args.length) return '';
+    // 容器内路径不能给本机客户端用。
+    if (String(stdio.args[0] || '').startsWith('/app/')) return '';
+    return JSON.stringify({
+      mcpServers: {
+        'wechat-data': {
+          command: stdio.command,
+          args: stdio.args,
+          env: stdio.env ?? {},
+        },
+      },
+    }, null, 2);
+  }, [mcpInfo?.clientConfigs?.stdio, mcpInfo?.transports?.stdio]);
+  const httpNote = mcpInfo?.notes?.http || '把下方配置粘贴到 Cursor 的 MCP 设置。';
+  const stdioNote = mcpInfo?.notes?.stdio || (stdioConfigText
+    ? '仅在本机源码目录直接运行本服务时使用 stdio。'
+    : '当前部署请用上方 HTTP 配置；stdio 仅适合本机直接运行服务时使用。');
   const copy = async (text, label) => {
     try { await navigator.clipboard.writeText(text); notify?.(`${label}已复制`); }
     catch { notify?.('复制失败，请手动选择文本', 'error'); }
@@ -1376,11 +1394,28 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs }) {
       </div>
       <aside className="settings-side">
         <section className="settings-section mcp-section">
-          <div className="settings-heading"><div><h2>MCP 接入</h2><p>Agent 可读取本机数据并提交到「待审核」；你确认后才写入草稿箱。</p></div><Plug size={17} /></div>
-          <div className="mcp-endpoint-row"><div><span className="mcp-endpoint-label">Streamable HTTP</span><code>{httpUrl}</code></div><button className="button secondary-button" onClick={() => copy(httpUrl, 'HTTP 地址')}><Copy size={14} />复制地址</button></div>
-          <div className="mcp-config-block"><div className="mcp-config-head"><span>stdio 客户端配置</span><button className="button secondary-button" onClick={() => copy(configText, 'MCP 配置')}><Copy size={14} />复制配置</button></div><pre>{configText}</pre></div>
+          <div className="settings-heading"><div><h2>MCP 接入</h2><p>Agent 可查询已采集数据，并把文章提交到「待审核」；你确认后才写入草稿箱。</p></div><Plug size={17} /></div>
+          <div className="mcp-endpoint-row"><div><span className="mcp-endpoint-label">推荐 · Streamable HTTP</span><code>{httpUrl}</code></div><button className="button secondary-button" onClick={() => copy(httpUrl, 'HTTP 地址')}><Copy size={14} />复制地址</button></div>
+          <div className="mcp-config-block">
+            <div className="mcp-config-head">
+              <span>HTTP 客户端配置</span>
+              <button type="button" className="button secondary-button" onClick={() => copy(httpConfigText, 'HTTP 配置')}><Copy size={14} />复制配置</button>
+            </div>
+            <pre>{httpConfigText}</pre>
+          </div>
+          <p className="settings-data-note">{httpNote}</p>
+          {stdioConfigText ? <>
+            <div className="mcp-config-block">
+              <div className="mcp-config-head">
+                <span>stdio 客户端配置（本机）</span>
+                <button type="button" className="button secondary-button" onClick={() => copy(stdioConfigText, 'stdio 配置')}><Copy size={14} />复制配置</button>
+              </div>
+              <pre>{stdioConfigText}</pre>
+            </div>
+            <p className="settings-data-note">{stdioNote}</p>
+          </> : <p className="settings-data-note">{stdioNote}</p>}
           <details className="mcp-tool-disclosure"><summary><span>可用工具 · {tools.length} 个</span><ChevronDown size={15} /></summary><div className="mcp-tool-list">{tools.map(tool => <div className="mcp-tool-row" key={tool.name}><code>{tool.name}</code><span>{tool.description}</span></div>)}</div></details>
-          <p className="settings-data-note">服务需先启动。MCP 只走本机 API，不能发布或群发。</p>
+          <p className="settings-data-note">服务需先启动。MCP 不能发布或群发。</p>
         </section>
         <section className="settings-section settings-policy">
           <div className="policy-header"><div className="policy-icon"><ShieldCheck size={18} /></div><div><strong>数据边界</strong><span>本机保存 · 草稿可写 · 审核后才写草稿</span></div></div>
