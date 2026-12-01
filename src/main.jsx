@@ -93,12 +93,13 @@ function App() {
   };
 
   useEffect(() => { refresh().catch(error => setToast(error.message, 'error')); }, []);
-  // 本地状态轮询：停在「采集记录」时，定时任务启动或结束都能自动反映到页面。
+  // 采集状态轮询：概览 / 文章 / 采集记录页都能感知定时任务结束并刷新数据。
   useEffect(() => {
-    if (page !== 'sync') return undefined;
+    if (!['overview', 'articles', 'sync'].includes(page)) return undefined;
     let cancelled = false;
     const poll = async () => {
       try {
+        if (document.visibilityState !== 'visible') return;
         const state = await api('/wechat/browser/status');
         if (cancelled) return;
         const previous = collectionSnapshotRef.current;
@@ -119,6 +120,15 @@ function App() {
     const timer = window.setInterval(poll, 2500);
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [page]);
+  // 数据页轻量刷新：外部采集、导入或 MCP 改库后，无需整页刷新即可看到最新快照。
+  useEffect(() => {
+    if (!['overview', 'articles', 'sync'].includes(page)) return undefined;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible' || wechatBusy) return;
+      refresh().catch(() => {});
+    }, 8000);
+    return () => window.clearInterval(timer);
+  }, [page, wechatBusy]);
   useEffect(() => {
     if (!toastValue || toastValue.tone === 'error') return undefined;
     const timer = window.setTimeout(() => setToastValue(null), 3200);
@@ -246,7 +256,7 @@ function App() {
       <header className="topbar"><div className="top-left"><button className="icon-button mobile-menu" aria-label="打开导航" onClick={() => setMobileNav(true)}><Menu size={19} /></button><span className="breadcrumb-muted">{account?.name || '我的公众号'}</span><ChevronRight size={14} className="crumb-chevron" /><span className="breadcrumb-current">{pageTitles[page]}</span></div><div className="top-actions">{page !== 'articles' && <label className="search-control"><Search size={15} /><input id="global-search" value={query} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) choosePage('articles'); }} onChange={event => setQuery(event.target.value)} placeholder="搜索文章标题或作者" /><kbd>{searchShortcut}</kbd></label>}<button type="button" className={`wx-connect ${wechatStatus.loggedIn ? 'is-connected' : ''}`} onClick={() => choosePage(wechatStatus.loggedIn ? 'articles' : 'admin')} title={wechatStatus.loggedIn ? '去采集文章' : '去扫码登录'}><span className={`connection-dot ${wechatStatus.loggedIn ? 'connected' : ''}`} />{statusLabel}</button></div></header>
       <div className="content-wrap" key={page}>
         {page === 'overview' && <OverviewPage overview={overview} account={account} topArticles={topArticles} analyticsItems={analyticsItems} status={wechatStatus} onOpenArticle={setSelectedArticleId} onNavigate={choosePage} runs={syncRuns} />}
-        {page === 'articles' && <ArticlesPage externalQuery={query} onQueryChange={setQuery} status={wechatStatus} progress={wechatProgress} busy={wechatBusy} error={wechatError} onOpenAdmin={() => choosePage('admin')} onSync={syncWechatPage} onImportCsv={importWechatCsv} onOpenArticle={setSelectedArticleId} />}
+        {page === 'articles' && <ArticlesPage externalQuery={query} onQueryChange={setQuery} status={wechatStatus} progress={wechatProgress} busy={wechatBusy} error={wechatError} refreshKey={`${overview?.latestCapturedAt ?? ''}:${overview?.snapshots ?? ''}`} onOpenAdmin={() => choosePage('admin')} onSync={syncWechatPage} onImportCsv={importWechatCsv} onOpenArticle={setSelectedArticleId} onRefreshApp={() => refresh().then(() => setToast('文章数据已刷新')).catch(error => setToast(error.message, 'error'))} />}
         {page === 'sync' && <SyncPage runs={syncRuns} status={wechatStatus} onRefresh={() => refresh().then(() => setToast('采集记录已刷新')).catch(error => setToast(error.message, 'error'))} onCollect={() => choosePage('articles')} onSaveSchedule={saveCollectSchedule} notify={setToast} />}
         {page === 'review' && <ReviewPage notify={setToast} onOpenSettings={() => choosePage('settings')} />}
         {page === 'settings' && <SettingsPage mcpInfo={mcpInfo} notify={setToast} onOpenLogs={() => choosePage('logs')} />}
@@ -254,7 +264,7 @@ function App() {
         {page === 'admin' && <WechatAdminPage status={wechatStatus} error={wechatError} busy={wechatBusy} onOpen={openWechatLogin} onReload={reloadWechatLogin} onClose={closeWechat} onSignOut={signOutWechat} />}
       </div>
     </main>
-    {selectedArticleId && <ArticleDetailDrawer articleId={selectedArticleId} onClose={() => setSelectedArticleId('')} onOpenArticle={url => window.open(url, '_blank', 'noopener')} />}
+    {selectedArticleId && <ArticleDetailDrawer articleId={selectedArticleId} refreshKey={`${overview?.latestCapturedAt ?? ''}:${overview?.snapshots ?? ''}`} onClose={() => setSelectedArticleId('')} onOpenArticle={url => window.open(url, '_blank', 'noopener')} />}
     {toastValue && <div className={`toast toast-${toastValue.tone}`} role={toastValue.tone === 'error' ? 'alert' : 'status'}>{toastValue.tone === 'error' ? <CircleHelp size={16} /> : <Check size={16} />}{toastValue.message}<button aria-label="关闭提示" onClick={() => setToastValue(null)}><X size={14} /></button></div>}
   </div>;
 }
@@ -312,7 +322,7 @@ function OverviewPage({ overview, account, topArticles, analyticsItems, status, 
   </>;
 }
 
-function ArticlesPage({ externalQuery, onQueryChange, status, progress, busy, error, onOpenAdmin, onSync, onImportCsv, onOpenArticle }) {
+function ArticlesPage({ externalQuery, onQueryChange, status, progress, busy, error, refreshKey, onOpenAdmin, onSync, onImportCsv, onOpenArticle, onRefreshApp }) {
   const PAGE_SIZE = 20;
   const [keyword, setKeyword] = useState(externalQuery ?? '');
   const [applied, setApplied] = useState((externalQuery ?? '').trim());
@@ -327,6 +337,8 @@ function ArticlesPage({ externalQuery, onQueryChange, status, progress, busy, er
   const [days, setDays] = useState(90);
   const [rangeInitialized, setRangeInitialized] = useState(false);
   const importInputRef = useRef(null);
+  const requestRef = useRef(0);
+  const busyRef = useRef(Boolean(busy));
 
   useEffect(() => { setKeyword(externalQuery ?? ''); }, [externalQuery]);
   useEffect(() => {
@@ -339,18 +351,46 @@ function ArticlesPage({ externalQuery, onQueryChange, status, progress, busy, er
     return () => window.clearTimeout(timer);
   }, [keyword, onQueryChange]);
   useEffect(() => { setPage(1); }, [pageType, sort]);
-  useEffect(() => {
-    let stopped = false;
-    setLoading(true); setLoadError('');
+
+  const loadArticles = async ({ silent = false } = {}) => {
+    const requestId = ++requestRef.current;
+    if (!silent) { setLoading(true); setLoadError(''); }
     const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String((page - 1) * PAGE_SIZE), sort });
     if (applied) params.set('q', applied);
     if (pageType) params.set('pageType', pageType);
-    api(`/wechat/articles?${params.toString()}`)
-      .then(data => { if (!stopped) setResult({ items: data.items ?? [], total: data.total ?? 0, summary: data.summary ?? null }); })
-      .catch(loadErrorValue => { if (!stopped) { setResult({ items: [], total: 0, summary: null }); setLoadError(loadErrorValue.message); } })
-      .finally(() => { if (!stopped) setLoading(false); });
-    return () => { stopped = true; };
-  }, [applied, pageType, sort, page]);
+    try {
+      const data = await api(`/wechat/articles?${params.toString()}`);
+      if (requestId !== requestRef.current) return;
+      setResult({ items: data.items ?? [], total: data.total ?? 0, summary: data.summary ?? null });
+      setLoadError('');
+    } catch (loadErrorValue) {
+      if (requestId !== requestRef.current) return;
+      if (!silent) {
+        setResult({ items: [], total: 0, summary: null });
+        setLoadError(loadErrorValue.message);
+      }
+    } finally {
+      if (requestId === requestRef.current && !silent) setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadArticles({ silent: false });
+  }, [applied, pageType, sort, page, refreshKey]);
+  // 停留在文章页时静默轮询，采集/回填/外部写入后无需手动刷新。
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible' || busy) return;
+      loadArticles({ silent: true });
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [applied, pageType, sort, page, busy]);
+  // 采集或导入刚结束时立刻拉一次列表，不等下一轮轮询。
+  useEffect(() => {
+    const wasBusy = busyRef.current;
+    busyRef.current = Boolean(busy);
+    if (wasBusy && !busy) loadArticles({ silent: true });
+  }, [busy]);
   // 尚无本地文章时默认「全部」；已有数据后改为「最近」，方便日常增量更新。
   useEffect(() => {
     if (loading || rangeInitialized || applied || pageType) return;
@@ -374,6 +414,7 @@ function ArticlesPage({ externalQuery, onQueryChange, status, progress, busy, er
   return <div className="wechat-page">
     <SectionTitle title="文章数据" subtitle="采集公众号文章与阅读指标，或导入后台导出文件" action={
       <div className="wechat-toolbar-actions collection-toolbar">
+        <button className="button secondary-button" onClick={() => { loadArticles({ silent: false }); onRefreshApp?.(); }} disabled={busy}><RefreshCw size={14} />刷新</button>
         <button className="button secondary-button" onClick={() => importInputRef.current?.click()} disabled={busy}><Upload size={14} />导入文件</button>
         <input ref={importInputRef} type="file" accept=".csv,.xlsx,.xls" hidden onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) onImportCsv(file, pageTypeOption, selectedDays); }} />
         <button className="button primary-button" onClick={() => onSync(pageTypeOption, selectedDays)} disabled={!status.supported || busy || !loggedIn || (rangeMode === 'recent' && !isFirstCollection && (!Number.isInteger(selectedDays) || selectedDays < 1))}>{busy ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}{result.total ? '更新数据' : '开始采集'}</button>
@@ -432,14 +473,19 @@ function ReviewPage({ notify, onOpenSettings }) {
   const [coverBusy, setCoverBusy] = useState(false);
   const [form, setForm] = useState({ title: '', author: '', digest: '', content: '', rationale: '', cover: '' });
 
-  const refresh = async (nextFilter = filter) => {
-    setLoading(true); setError('');
+  const refresh = async (nextFilter = filter, { silent = false } = {}) => {
+    if (!silent) { setLoading(true); setError(''); }
     try {
       const result = await api(`/wechat/submissions?status=${encodeURIComponent(nextFilter)}&limit=100`);
       setData(result);
-      setSelectedId(current => result.items?.some(item => item.id === current) ? current : (result.items?.[0]?.id ?? ''));
-    } catch (err) { setError(err.message); }
-    finally { setLoading(false); }
+      setSelectedId(current => {
+        if (result.items?.some(item => item.id === current)) return current;
+        // 静默刷新时保留当前选中，避免 MCP 新稿到达时打断正在查看的内容。
+        if (silent && current) return current;
+        return result.items?.[0]?.id ?? '';
+      });
+    } catch (err) { if (!silent) setError(err.message); }
+    finally { if (!silent) setLoading(false); }
   };
 
   const loadPublisher = async () => {
@@ -448,6 +494,15 @@ function ReviewPage({ notify, onOpenSettings }) {
 
   useEffect(() => { refresh(filter); }, [filter]);
   useEffect(() => { loadPublisher(); }, []);
+  // MCP 新投稿静默出现：停留在待审核页时无需手动点刷新。
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible' || busy || editing) return;
+      refresh(filter, { silent: true });
+      loadPublisher();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [filter, busy, editing]);
 
   const selected = data.items.find(item => item.id === selectedId) ?? null;
   const article = selected?.article ?? {};
@@ -1240,19 +1295,38 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs }) {
   </>;
 }
 
-function ArticleDetailDrawer({ articleId, onClose, onOpenArticle }) {
+function ArticleDetailDrawer({ articleId, refreshKey, onClose, onOpenArticle }) {
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [metric, setMetric] = useState('reads');
+  const requestRef = useRef(0);
+  const loadDetail = async ({ silent = false } = {}) => {
+    const requestId = ++requestRef.current;
+    if (!silent) { setLoading(true); setError(''); setDetail(null); }
+    try {
+      const data = await api(`/wechat/articles/${encodeURIComponent(articleId)}?historyLimit=120`);
+      if (requestId !== requestRef.current) return;
+      setDetail(data);
+      setError('');
+    } catch (err) {
+      if (requestId !== requestRef.current) return;
+      if (!silent) setError(err.message);
+    } finally {
+      if (requestId === requestRef.current && !silent) setLoading(false);
+    }
+  };
+  useEffect(() => { loadDetail({ silent: false }); }, [articleId]);
   useEffect(() => {
-    let stopped = false;
-    setLoading(true); setError(''); setDetail(null);
-    api(`/wechat/articles/${encodeURIComponent(articleId)}?historyLimit=120`)
-      .then(data => { if (!stopped) setDetail(data); })
-      .catch(err => { if (!stopped) setError(err.message); })
-      .finally(() => { if (!stopped) setLoading(false); });
-    return () => { stopped = true; };
+    if (!refreshKey) return undefined;
+    loadDetail({ silent: true });
+  }, [refreshKey]);
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      loadDetail({ silent: true });
+    }, 8000);
+    return () => window.clearInterval(timer);
   }, [articleId]);
   useEffect(() => {
     const onKeyDown = event => { if (event.key === 'Escape') onClose(); };
