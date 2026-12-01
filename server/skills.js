@@ -169,41 +169,26 @@ export function buildSkillBundleZip(rootDir, skillId) {
 }
 
 function buildGuide({ id, name, description, downloads }) {
-  const skillMdUrl = downloads.skillMdUrl;
   const bundleUrl = downloads.bundleUrl;
-  const jsonUrl = downloads.jsonUrl;
+  const installPath = `.cursor/skills/${id}/`;
   const prompt = [
-    `请按「${name}」写稿 Skill 写一篇公众号文章，并通过 wechat-data MCP 提交到「待审核」（不要擅自写入草稿箱/群发）。`,
-    '',
-    '【换电脑 / 无本地仓库时先下载 Skill】',
-    `1. 下载完整说明（必读）：${skillMdUrl}`,
-    `2. 下载整包 ZIP（含 references）：${bundleUrl}`,
-    `3. 或查看 JSON（含全部文件正文）：${jsonUrl}`,
-    `4. 解压后放到本机 Cursor 项目：.cursor/skills/${id}/ （需包含 SKILL.md 与 references/）`,
-    '5. 先通读 SKILL.md，再按流程：读账号数据 → 微博+抖音热搜 → 时间戳自检 → 写正文 → 上传封面/配图 → wechat_submit_draft',
-    '',
-    '要点：作者默认 BANG；热搜以微博+抖音为主、其他为辅；时效优先半小时内、可接受 24 小时内；封面必填；无半小时热点时先列 3 个 24h 候选让我选，不要硬写。',
+    `下载 Skill：${bundleUrl}`,
+    `安装：解压到项目 ${installPath}（保留 SKILL.md 与 references/）`,
+    `然后按 ${installPath}SKILL.md 写公众号文章，经 wechat-data MCP 提交待审核。`,
   ].join('\n');
 
   return {
-    title: '按写稿 Skill 使用 Agent',
-    summary: description || `使用 ${name} 完成选题、正文、配图与待审核投稿。`,
+    title: '写稿 Skill',
+    summary: description || name,
     steps: [
-      '确认已连接 wechat-data MCP（本页可复制地址或 stdio 配置）。',
-      `在其他电脑：先打开下载地址获取 Skill（SKILL.md 或 ZIP），放到 .cursor/skills/${id}/。`,
-      '复制下方提示词发给 Agent；提示词里已含下载地址，换电脑也可按链接拉取。',
-      'Agent 提交后到「待审核」预览；确认后再写入公众号草稿箱。',
+      `下载：${bundleUrl}`,
+      `安装：解压到 ${installPath}`,
+      '使用：复制下方提示词发给 Agent',
     ],
     prompt,
     downloads,
-    localPath: `.cursor/skills/${id}/`,
-    rules: [
-      '作者默认 BANG',
-      '热搜以微博、抖音为主，其他为辅',
-      '时效：优先 ≤30 分钟，可接受 ≤24 小时',
-      '封面必填；配图可 AI 生成或从来源取图',
-      '无半小时热点时先请你点选，不硬写',
-    ],
+    localPath: installPath,
+    rules: [],
   };
 }
 

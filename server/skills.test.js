@@ -11,11 +11,9 @@ test('listSkills includes wechat-article pack with download urls', () => {
   const skills = listSkills(rootDir, { publicBase });
   const article = skills.find(item => item.id === 'wechat-article');
   assert.ok(article, 'wechat-article skill should ship with the app');
-  assert.match(article.downloads.skillMdUrl, /^https:\/\/bangnote\.cn\/api\/skills\/wechat-article\/download\/SKILL\.md$/);
   assert.match(article.downloads.bundleUrl, /bundle\.zip$/);
-  assert.ok(article.guide?.prompt?.includes(article.downloads.skillMdUrl));
+  assert.ok(article.guide?.prompt?.includes(article.downloads.bundleUrl));
   assert.ok(article.guide?.prompt?.includes('.cursor/skills/wechat-article/'));
-  assert.ok(article.guide?.rules?.some(rule => /微博/.test(rule)));
 });
 
 test('getSkill and file readers return markdown and reject unsafe ids', () => {

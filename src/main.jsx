@@ -1302,7 +1302,6 @@ function SkillGuideSection({ notify }) {
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [showFull, setShowFull] = useState(false);
 
   useEffect(() => {
     let stopped = false;
@@ -1337,46 +1336,39 @@ function SkillGuideSection({ notify }) {
   const guide = detail?.guide;
   const prompt = guide?.prompt || '';
   const downloads = detail?.downloads || guide?.downloads || {};
-  const skillMdUrl = downloads.skillMdUrl || '';
   const bundleUrl = downloads.bundleUrl || '';
-  const jsonUrl = downloads.jsonUrl || '';
+  const installPath = guide?.localPath || `.cursor/skills/${selectedId}/`;
 
   return <section className="settings-section skill-guide-section">
     <div className="settings-heading">
       <div>
         <h2>写稿 Skill</h2>
-        <p>引导 Agent 按 Skill 写稿。换电脑时先下载下方地址，再复制提示词。</p>
+        <p>下载 → 安装 → 复制提示词</p>
       </div>
       <BookOpenText size={17} />
     </div>
     {loading ? <div className="empty-small"><LoaderCircle size={17} className="spin" />正在读取 Skill…</div> : null}
     {error ? <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div> : null}
-    {!loading && !skills.length ? <p className="settings-data-note">未找到 skills/ 目录。请确认服务端已部署写稿 Skill 包。</p> : null}
-    {skills.length > 1 ? <label className="skill-guide-select"><span>选用 Skill</span><select value={selectedId} onChange={event => { setShowFull(false); setSelectedId(event.target.value); }}>{skills.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}</select></label> : null}
+    {!loading && !skills.length ? <p className="settings-data-note">未找到 skills/ 目录。</p> : null}
+    {skills.length > 1 ? <label className="skill-guide-select"><span>选用 Skill</span><select value={selectedId} onChange={event => setSelectedId(event.target.value)}>{skills.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}</select></label> : null}
     {guide ? <>
-      <p className="skill-guide-summary">{guide.summary}</p>
-      <div className="skill-download-block" aria-label="Skill 下载地址">
-        <div className="skill-download-head"><strong>Skill 下载地址</strong><span>公开可读；提示词里也会带上这些链接</span></div>
-        {skillMdUrl ? <div className="mcp-endpoint-row skill-download-row"><div><span className="mcp-endpoint-label">SKILL.md（必读）</span><code>{skillMdUrl}</code></div><div className="skill-download-row-actions"><a className="button secondary-button" href={skillMdUrl} download="SKILL.md"><Download size={14} />下载</a><button type="button" className="button secondary-button" onClick={() => copy(skillMdUrl, 'SKILL.md 地址')}><Copy size={14} />复制</button></div></div> : null}
-        {bundleUrl ? <div className="mcp-endpoint-row skill-download-row"><div><span className="mcp-endpoint-label">整包 ZIP（含 references）</span><code>{bundleUrl}</code></div><div className="skill-download-row-actions"><a className="button secondary-button" href={bundleUrl} download={`${selectedId || 'skill'}-skill.zip`}><Download size={14} />下载</a><button type="button" className="button secondary-button" onClick={() => copy(bundleUrl, 'ZIP 地址')}><Copy size={14} />复制</button></div></div> : null}
-        {jsonUrl ? <div className="mcp-endpoint-row skill-download-row"><div><span className="mcp-endpoint-label">JSON（含全部文件正文）</span><code>{jsonUrl}</code></div><div className="skill-download-row-actions"><a className="button secondary-button" href={jsonUrl} target="_blank" rel="noreferrer"><ArrowUpRightFromSquare size={14} />打开</a><button type="button" className="button secondary-button" onClick={() => copy(jsonUrl, 'JSON 地址')}><Copy size={14} />复制</button></div></div> : null}
-        <p className="settings-data-note">解压后放到本机 <code>{guide.localPath || `.cursor/skills/${selectedId}/`}</code>，再把下方提示词发给 Agent。</p>
+      <div className="skill-download-block" aria-label="Skill 下载与安装">
+        <div className="mcp-endpoint-row skill-download-row">
+          <div><span className="mcp-endpoint-label">下载地址</span><code>{bundleUrl || '—'}</code></div>
+          <div className="skill-download-row-actions">
+            {bundleUrl ? <a className="button secondary-button" href={bundleUrl} download={`${selectedId || 'skill'}-skill.zip`}><Download size={14} />下载</a> : null}
+            {bundleUrl ? <button type="button" className="button secondary-button" onClick={() => copy(bundleUrl, '下载地址')}><Copy size={14} />复制</button> : null}
+          </div>
+        </div>
+        <p className="settings-data-note">安装：解压到 <code>{installPath}</code></p>
       </div>
-      <ol className="skill-guide-steps">{guide.steps.map(step => <li key={step}>{step}</li>)}</ol>
-      <div className="skill-guide-rules">{guide.rules.map(rule => <span key={rule}>{rule}</span>)}</div>
       <div className="mcp-config-block skill-guide-prompt">
         <div className="mcp-config-head">
-          <span>发给 Agent 的提示词（含下载地址）</span>
-          <button type="button" className="button secondary-button" onClick={() => copy(prompt, '写稿提示词')}><Copy size={14} />复制提示词</button>
+          <span>提示词</span>
+          <button type="button" className="button secondary-button" onClick={() => copy(prompt, '提示词')}><Copy size={14} />复制</button>
         </div>
         <pre>{prompt}</pre>
       </div>
-      <div className="skill-guide-actions">
-        <button type="button" className="button secondary-button" onClick={() => setShowFull(value => !value)}>{showFull ? '收起完整 Skill' : '查看完整 Skill'}</button>
-        <button type="button" className="button secondary-button" onClick={() => copy(detail?.skillMarkdown || '', 'SKILL.md')} disabled={!detail?.skillMarkdown}><Copy size={14} />复制 SKILL.md 正文</button>
-      </div>
-      {showFull && detail?.skillMarkdown ? <pre className="skill-guide-full">{detail.skillMarkdown}</pre> : null}
-      <p className="settings-data-note">服务器路径：<code>{detail?.path || `skills/${selectedId}`}</code> · 含 {detail?.files?.length ?? 0} 个文件。正式发布仍须你在「待审核」确认。</p>
     </> : null}
   </section>;
 }
