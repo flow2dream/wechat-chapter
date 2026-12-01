@@ -924,7 +924,7 @@ function MediaLibrarySection({ notify }) {
   };
   return <section className="settings-section media-library-section">
     <div className="settings-heading">
-      <div><h2>正文图片库</h2><p>上传到本软件后，可在待审核编辑里插入；写入公众号草稿箱时自动转到微信图床。</p></div>
+      <div><h2>图片素材</h2><p>上传到本软件后，可在待审核编辑里插入；写入公众号草稿箱时自动转到微信图床。</p></div>
       <label className={`button secondary-button cover-upload-button ${busy === 'upload' ? 'is-busy' : ''}`}>
         {busy === 'upload' ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}
         {busy === 'upload' ? '上传中…' : '上传图片'}
@@ -941,7 +941,7 @@ function MediaLibrarySection({ notify }) {
           <button type="button" className="button secondary-button danger-quiet" disabled={busy === item.id} onClick={() => remove(item)}>{busy === item.id ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}删除</button>
         </div>
       </article>)}</div>
-      : <div className="empty-small">还没有正文图片。可在这里上传，或在待审核编辑页直接插入。</div>}
+      : <div className="empty-small">还没有图片素材。可在这里上传，或在待审核编辑页直接插入。</div>}
   </section>;
 }
 
@@ -1117,12 +1117,21 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs }) {
   };
   const tools = mcpInfo?.tools ?? [];
   return <>
-    <SectionTitle title="设置与 MCP" subtitle="公众号接口、数据迁移，以及 Agent 读取数据、提交待审核的接入方式" />
+    <SectionTitle title="设置与 MCP" subtitle="公众号接口、图片素材与封面、软件更新、数据迁移，以及 Agent MCP 接入" />
     <div className="settings-layout">
       <div className="settings-main">
         <WechatCredentialSection notify={notify} />
-        <CoverManagerSection notify={notify} />
-        <MediaLibrarySection notify={notify} />
+        <div className="settings-group" aria-labelledby="settings-media-group">
+          <div className="settings-group-head" id="settings-media-group">
+            <ImageIcon size={16} />
+            <div>
+              <strong>图片素材</strong>
+              <span>封面与正文图片先存在本软件；通过审核写入草稿箱时再同步到微信。</span>
+            </div>
+          </div>
+          <CoverManagerSection notify={notify} />
+          <MediaLibrarySection notify={notify} />
+        </div>
         <UpdateSection notify={notify} />
         <MigrationSection notify={notify} />
         <section className="settings-section">
