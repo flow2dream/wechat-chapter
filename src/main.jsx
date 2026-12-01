@@ -453,14 +453,10 @@ function ReviewPage({ notify, onOpenSettings }) {
   const article = selected?.article ?? {};
   const covers = publisher.covers ?? [];
   const coverKey = value => covers.find(item => item.mediaId === value || item.localId === value || item.id === value);
+  const coverRefOf = item => item?.mediaId || item?.localId || item?.id || '';
   const selectedCover = coverKey(form.cover);
-  const defaultCover = coverKey(publisher.thumbMediaId || publisher.defaultMediaId || '')
-    || covers.find(item => item.mediaId || item.localId || item.id)
-    || null;
-  const previewCover = coverKey(article.cover) || defaultCover;
-  const previewCoverIsFallback = Boolean(previewCover) && !coverKey(article.cover);
-  const publisherReady = Boolean(data.ready || publisher.ready);
-  const coverReady = publisherReady || Boolean(editing ? form.cover : article.cover) || covers.some(item => item.mediaId || item.localId);
+  const assignedCover = coverKey(article.cover);
+  const hasAssignedCover = Boolean(String(article.cover || '').trim());
   const contentInputRef = useRef(null);
   const previewHtml = useMemo(() => {
     if (!article.content) return '';
@@ -481,7 +477,7 @@ function ReviewPage({ notify, onOpenSettings }) {
       digest: item.article?.digest ?? '',
       content: item.article?.content ?? '',
       rationale: item.rationale ?? '',
-      cover: item.article?.cover || covers[0]?.mediaId || covers[0]?.localId || covers[0]?.id || '',
+      cover: item.article?.cover || '',
     });
   };
 
@@ -493,20 +489,55 @@ function ReviewPage({ notify, onOpenSettings }) {
       digest: article.digest ?? '',
       content: article.content ?? '',
       rationale: selected.rationale ?? '',
-      cover: article.cover || covers[0]?.mediaId || covers[0]?.localId || covers[0]?.id || '',
+      cover: article.cover || '',
     });
     setError(''); setEditing(true);
   };
 
   const updateField = (key, value) => setForm(current => ({ ...current, [key]: value }));
 
+  const patchSubmissionCover = async cover => {
+    if (!selected) return;
+    await api(`/wechat/submissions/${encodeURIComponent(selected.id)}`, {
+      method: 'PATCH',
+      body: {
+        title: article.title ?? '',
+        author: article.author ?? '',
+        digest: article.digest ?? '',
+        content: article.content ?? '',
+        rationale: selected.rationale ?? '',
+        cover,
+      },
+    });
+  };
+
   const saveEdit = async () => {
     if (!selected) return;
+    if (!String(form.cover || '').trim()) {
+      setError('保存前必须选择封面：可选用已有封面，或上传一张新封面');
+      return;
+    }
     setBusy('save'); setError('');
     try {
       await api(`/wechat/submissions/${encodeURIComponent(selected.id)}`, { method: 'PATCH', body: form });
       notify?.('投稿已保存，正文和封面已更新');
       setEditing(false);
+      await refresh(filter);
+    } catch (err) { setError(err.message); }
+    finally { setBusy(''); }
+  };
+
+  const assignCover = async coverValue => {
+    if (!selected || selected.status !== 'pending' || !coverValue) return;
+    setBusy('cover'); setError('');
+    try {
+      if (editing) {
+        updateField('cover', coverValue);
+        notify?.('已选中封面，保存后生效');
+        return;
+      }
+      await patchSubmissionCover(coverValue);
+      notify?.('封面已选定，可通过审核写入草稿箱');
       await refresh(filter);
     } catch (err) { setError(err.message); }
     finally { setBusy(''); }
@@ -524,9 +555,18 @@ function ReviewPage({ notify, onOpenSettings }) {
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || '封面上传失败');
-      updateField('cover', result.mediaId || result.localId || result.id);
+      const coverValue = result.mediaId || result.localId || result.id;
       await loadPublisher();
-      notify?.(result.warning || '封面已保存到本软件并选中；写入草稿箱时会同步到微信');
+      if (editing) {
+        updateField('cover', coverValue);
+        notify?.(result.warning || '封面已上传并选中；保存后写入本篇投稿');
+      } else if (selected?.status === 'pending') {
+        await patchSubmissionCover(coverValue);
+        notify?.(result.warning || '封面已上传并绑定到本篇投稿');
+        await refresh(filter);
+      } else {
+        notify?.(result.warning || '封面已保存到本软件');
+      }
     } catch (err) { setError(err.message); }
     finally { setCoverBusy(false); event.target.value = ''; }
   };
@@ -565,27 +605,12 @@ function ReviewPage({ notify, onOpenSettings }) {
 
   const approve = async () => {
     if (!selected) return;
+    if (!hasAssignedCover) {
+      setError('写入草稿箱前必须选择封面：可选用已有封面，或上传一张新封面');
+      return;
+    }
     setBusy('approve'); setError('');
     try {
-      // 通过前把将使用的封面写回投稿，确保草稿箱拿到明确的 thumb_media_id。
-      const coverForUpload = article.cover
-        || previewCover?.mediaId
-        || previewCover?.localId
-        || previewCover?.id
-        || '';
-      if (!article.cover && coverForUpload) {
-        await api(`/wechat/submissions/${encodeURIComponent(selected.id)}`, {
-          method: 'PATCH',
-          body: {
-            title: article.title ?? '',
-            author: article.author ?? '',
-            digest: article.digest ?? '',
-            content: article.content ?? '',
-            rationale: selected.rationale ?? '',
-            cover: coverForUpload,
-          },
-        });
-      }
       const result = await api(`/wechat/submissions/${encodeURIComponent(selected.id)}/approve`, { method: 'POST' });
       notify?.(`已通过并写入公众号草稿箱：${result.submission?.mediaId ?? ''}`);
       setSelectedId(''); setNote(''); setEditing(false);
@@ -609,13 +634,14 @@ function ReviewPage({ notify, onOpenSettings }) {
   const counts = data.counts ?? {};
   const filters = [['pending', '待审核', counts.pending ?? 0], ['uploaded', '已入草稿箱', counts.uploaded ?? 0], ['rejected', '已拒绝', counts.rejected ?? 0]];
   const statusLabel = { pending: '待审核', uploaded: '已入草稿箱', rejected: '已拒绝' }[selected?.status] ?? '';
-  const canSave = Boolean(form.title.trim() && form.content.trim()) && !busy;
+  const canSave = Boolean(form.title.trim() && form.content.trim() && String(form.cover || '').trim()) && !busy;
+  const canApprove = Boolean(data.configured && hasAssignedCover && !busy);
 
   return <div className="wechat-page review-page">
     <SectionTitle title="待审核" subtitle="MCP 提交的文章先进入这里；确认后写入公众号草稿箱，正式发布仍在公众号后台完成。" action={<div className="wechat-toolbar-actions"><button className="button secondary-button" onClick={() => refresh(filter)}><RefreshCw size={14} />刷新</button></div>} />
     <div className="review-count-row">{filters.map(([value, label, count]) => <button key={value} className={`review-count ${filter === value ? 'is-active' : ''}`} onClick={() => { setEditing(false); setFilter(value); }}><span>{label}</span><strong>{count}</strong></button>)}</div>
     {!data.configured && <div className="wechat-notice review-setup-notice"><CircleHelp size={15} /><span>公众号接口未配置时仍可预览和拒绝，但无法写入草稿箱。</span>{onOpenSettings && <button type="button" className="text-action" onClick={onOpenSettings}>去配置<ChevronRight size={14} /></button>}</div>}
-    {data.configured && selected?.status === 'pending' && !coverReady && <div className="wechat-notice"><CircleHelp size={15} /><span>还没有可用封面。点「编辑」上传或选择一张封面，保存后才能写入草稿箱。</span></div>}
+    {data.configured && selected?.status === 'pending' && !hasAssignedCover && <div className="wechat-notice"><CircleHelp size={15} /><span>写入草稿箱前必须选定封面：可选用已有封面，或上传一张新封面。</span></div>}
     {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
     <div className="review-layout">
       <section className="settings-section review-list-panel">
@@ -645,44 +671,51 @@ function ReviewPage({ notify, onOpenSettings }) {
               <span className="settings-data-note">图片先存本软件；通过审核写入草稿箱时自动上传到微信。</span>
             </div>
             <div className="review-cover-editor">
-              <div className="review-cover-head"><div><strong>封面</strong><span>先存本软件，写入草稿箱时再同步微信。也可到设置页统一管理。</span></div><ImageIcon size={17} /></div>
+              <div className="review-cover-head"><div><strong>封面（必选）</strong><span>必须选用已有封面，或上传一张新封面；未选封面不能保存、也不能写入草稿箱。</span></div><ImageIcon size={17} /></div>
               {selectedCover && <div className="draft-cover-selected"><img src={selectedCover.localUrl || selectedCover.url} alt={selectedCover.name || selectedCover.mediaId || selectedCover.localId} /><span>{selectedCover.synced || selectedCover.mediaId ? '已同步微信' : '仅本机，写入草稿时同步'}</span></div>}
               {covers.length ? <div className="draft-cover-grid">{covers.map(item => {
-                const value = item.mediaId || item.localId || item.id;
+                const value = coverRefOf(item);
                 return <button type="button" key={item.id || value} className={form.cover === value ? 'selected' : ''} onClick={() => updateField('cover', value)} title={item.name || value}>{(item.localUrl || item.url) ? <img src={item.localUrl || item.url} alt={item.name || value} /> : <ImageIcon size={15} />}</button>;
-              })}</div> : <p className="settings-data-note">还没有上传过封面。</p>}
+              })}</div> : <p className="settings-data-note">还没有已有封面，请先上传一张。</p>}
               <label className={`draft-cover-upload ${coverBusy ? 'is-busy' : ''}`}>{coverBusy ? <LoaderCircle size={15} className="spin" /> : <Upload size={15} />}{coverBusy ? '上传中…' : '上传新封面'}<input type="file" accept="image/png,image/jpeg" hidden disabled={coverBusy} onChange={uploadCover} /></label>
             </div>
             <div className="review-actions"><div><button className="button secondary-button" onClick={() => { setEditing(false); setError(''); }} disabled={Boolean(busy)}>取消</button><button className="button primary-button" onClick={saveEdit} disabled={!canSave}>{busy === 'save' ? <LoaderCircle size={14} className="spin" /> : <Save size={14} />}保存修改</button></div></div>
           </div> : <>
-            <section className="review-cover-preview">
+            <section className={`review-cover-preview ${selected.status === 'pending' && !hasAssignedCover ? 'is-required' : ''}`}>
               <div className="review-cover-preview-head">
                 <div>
-                  <strong>封面</strong>
-                  <span>{previewCover
-                    ? (previewCoverIsFallback ? '未单独指定，将使用默认/库中封面写入草稿箱' : '将随正文一起写入公众号草稿箱')
-                    : '还没有封面；请点「编辑」上传或选择后再通过审核'}</span>
+                  <strong>封面（必选）</strong>
+                  <span>{hasAssignedCover
+                    ? '已选定，将随正文一起写入公众号草稿箱'
+                    : '必须选用已有封面，或上传一张新封面；未选封面不能写入草稿箱'}</span>
                 </div>
                 <ImageIcon size={16} />
               </div>
-              {previewCover
+              {assignedCover
                 ? <div className="review-cover-preview-card">
-                    {(previewCover.localUrl || previewCover.url)
-                      ? <img src={previewCover.localUrl || previewCover.url} alt={previewCover.name || '封面'} />
+                    {(assignedCover.localUrl || assignedCover.url)
+                      ? <img src={assignedCover.localUrl || assignedCover.url} alt={assignedCover.name || '封面'} />
                       : <div className="review-cover-preview-fallback"><ImageIcon size={22} /></div>}
                     <div>
-                      <strong>{previewCover.name || '未命名封面'}</strong>
-                      <span>{previewCover.synced || previewCover.mediaId ? '已同步微信' : '仅本机，写入草稿时同步'}{previewCoverIsFallback ? ' · 默认' : ''}</span>
+                      <strong>{assignedCover.name || '未命名封面'}</strong>
+                      <span>{assignedCover.synced || assignedCover.mediaId ? '已同步微信' : '仅本机，写入草稿时同步'}</span>
                     </div>
                   </div>
-                : <div className="empty-small">暂无封面预览</div>}
+                : <div className="empty-small">尚未选定封面</div>}
+              {selected.status === 'pending' ? <div className="review-cover-picker">
+                {covers.length ? <div className="draft-cover-grid">{covers.map(item => {
+                  const value = coverRefOf(item);
+                  return <button type="button" key={item.id || value} className={article.cover === value ? 'selected' : ''} disabled={Boolean(busy) || coverBusy} onClick={() => assignCover(value)} title={item.name || value}>{(item.localUrl || item.url) ? <img src={item.localUrl || item.url} alt={item.name || value} /> : <ImageIcon size={15} />}</button>;
+                })}</div> : null}
+                <label className={`draft-cover-upload ${coverBusy ? 'is-busy' : ''}`}>{coverBusy ? <LoaderCircle size={15} className="spin" /> : <Upload size={15} />}{coverBusy ? '上传中…' : (covers.length ? '上传新封面' : '上传封面（必选）')}<input type="file" accept="image/png,image/jpeg" hidden disabled={coverBusy || Boolean(busy)} onChange={uploadCover} /></label>
+              </div> : null}
             </section>
             {selected.rationale ? <section className="review-rationale">
               <div className="review-rationale-head"><div><span className="review-rationale-kicker">选题说明 / WHY THIS</span><h3>为什么选这个题</h3></div><span className="review-rationale-note">只给审核看，不写入公众号正文</span></div>
               <div className="review-rationale-body" dangerouslySetInnerHTML={{ __html: rationaleHtml }} />
             </section> : null}
             <article className="review-body" dangerouslySetInnerHTML={{ __html: previewHtml }} />
-            {selected.status === 'pending' ? <div className="review-actions"><label className="review-note-field"><span>退回原因（可选）</span><input value={note} maxLength={500} onChange={event => setNote(event.target.value)} placeholder="例如：标题需要调整、配图不符合要求" disabled={Boolean(busy)} /></label><div><button className="button secondary-button danger-quiet" onClick={() => setConfirmReject(true)} disabled={Boolean(busy)}><X size={14} />拒绝</button><button className="button primary-button" onClick={approve} disabled={Boolean(busy) || !data.configured || (!coverReady && !article.cover)}>{busy === 'approve' ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}通过并写入草稿箱</button></div></div> : <div className="review-result-line"><ShieldCheck size={16} /><span>{selected.status === 'uploaded' ? '已通过并写入公众号草稿箱；正式发布仍在公众号后台完成。' : `已拒绝，不会写入公众号草稿箱${selected.reviewNote ? `：${selected.reviewNote}` : '。'}`}</span></div>}
+            {selected.status === 'pending' ? <div className="review-actions"><label className="review-note-field"><span>退回原因（可选）</span><input value={note} maxLength={500} onChange={event => setNote(event.target.value)} placeholder="例如：标题需要调整、配图不符合要求" disabled={Boolean(busy)} /></label><div><button className="button secondary-button danger-quiet" onClick={() => setConfirmReject(true)} disabled={Boolean(busy)}><X size={14} />拒绝</button><button className="button primary-button" onClick={approve} disabled={!canApprove} title={!hasAssignedCover ? '请先选定封面' : undefined}>{busy === 'approve' ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}通过并写入草稿箱</button></div></div> : <div className="review-result-line"><ShieldCheck size={16} /><span>{selected.status === 'uploaded' ? '已通过并写入公众号草稿箱；正式发布仍在公众号后台完成。' : `已拒绝，不会写入公众号草稿箱${selected.reviewNote ? `：${selected.reviewNote}` : '。'}`}</span></div>}
           </>}
         </> : <div className="empty-state review-empty"><div className="empty-icon"><Eye size={19} /></div><strong>选择一篇投稿</strong><span>左侧会显示 MCP 提交的文章和完整正文。</span></div>}
       </section>

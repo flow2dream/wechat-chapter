@@ -437,7 +437,7 @@ app.post('/api/wechat/submissions/:id/approve', async (request, response) => {
   } catch (error) {
     const status = error.code === 'SUBMISSION_NOT_FOUND' ? 404
       : error.code === 'SUBMISSION_BUSY' || error.code === 'SUBMISSION_REJECTED' ? 409
-        : error.code === 'WECHAT_NOT_CONFIGURED' || error.code === 'WECHAT_NOT_READY' ? 400
+        : error.code === 'WECHAT_NOT_CONFIGURED' || error.code === 'WECHAT_NOT_READY' || error.code === 'COVER_REQUIRED' ? 400
           : 502;
     return response.status(status).json({ error: error.message, errcode: error.errcode ?? null, action: error.action ?? '' });
   }
