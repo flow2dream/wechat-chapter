@@ -9,6 +9,42 @@ const clamp = (value, min, max, fallback) => {
   return Number.isFinite(number) ? Math.min(max, Math.max(min, Math.trunc(number))) : fallback;
 };
 
+async function submitDraftForReview(args, { request }) {
+  let cover = String(args.cover ?? '').trim();
+  const coverImageUrl = String(args.coverImageUrl ?? '').trim();
+  const coverImageBase64 = String(args.coverImageBase64 ?? '').trim();
+  if (!cover && (coverImageUrl || coverImageBase64)) {
+    const uploaded = await request('POST', '/api/wechat/covers/import', {
+      imageUrl: coverImageUrl || undefined,
+      imageBase64: coverImageBase64 || undefined,
+      name: `${String(args.title ?? '文章').slice(0, 40)}封面`,
+    });
+    cover = uploaded.mediaId || uploaded.localId || uploaded.coverId || uploaded.id || '';
+  }
+  if (!cover) {
+    const error = new Error('提交待审核前必须提供封面：先调用 wechat_upload_cover，或传入 cover / coverImageUrl / coverImageBase64');
+    error.action = '使用 wechat_upload_cover 上传封面，或在 wechat_submit_draft 传入 coverImageUrl/coverImageBase64';
+    throw error;
+  }
+  const result = await request('POST', '/api/wechat/submissions', {
+    title: String(args.title ?? ''),
+    content: String(args.content ?? ''),
+    author: String(args.author ?? ''),
+    digest: String(args.digest ?? ''),
+    rationale: String(args.rationale ?? ''),
+    cover,
+  });
+  return okText({
+    submissionId: result.submissionId,
+    status: result.status,
+    title: result.submission?.article?.title ?? String(args.title ?? ''),
+    cover: result.submission?.article?.cover || cover,
+    warnings: result.warnings ?? [],
+    reviewUrl: result.reviewUrl,
+    message: '已提交到网页待审核队列（已绑定封面）；用户通过后才会写入公众号草稿箱。',
+  });
+}
+
 export const mcpTools = [
   {
     name: 'wechat_overview',
@@ -127,43 +163,101 @@ export const mcpTools = [
     },
   },
   {
-    name: 'wechat_submit_draft',
-    description: '把生成好的文章提交到「待审核」队列，不会直接写入公众号草稿箱。正文使用 Markdown；可附 rationale 说明选题依据，审核页会单独展示。外链图片会被跳过并在 warnings 中返回。用户需要在网页「待审核」页预览、编辑并通过后，文章才会写入公众号草稿箱。返回 submissionId 和 reviewUrl，不要重复提交同一篇。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        title: { type: 'string', description: '文章标题，1-64 字' },
-        content: { type: 'string', description: 'Markdown 正文，不能为空；最多 100000 字符' },
-        author: { type: 'string', description: '作者名，可省略' },
-        digest: { type: 'string', description: '摘要，最多 120 字' },
-        rationale: { type: 'string', description: '可选：选题说明（Markdown），解释为什么选这个题、依据哪些热点和账号数据、来源链接；会显示在待审核页，不写入公众号正文' },
-        cover: { type: 'string', description: '可选：已上传到公众号素材库的封面 media_id；不填则使用默认封面' },
-      },
-      required: ['title', 'content'],
-      additionalProperties: false,
-    },
-    handler: async (args, { request }) => {
-      const result = await request('POST', '/api/wechat/submissions', {
-        title: String(args.title ?? ''),
-        content: String(args.content ?? ''),
-        author: String(args.author ?? ''),
-        digest: String(args.digest ?? ''),
-        rationale: String(args.rationale ?? ''),
-        cover: String(args.cover ?? ''),
-      });
+    name: 'wechat_list_covers',
+    description: '列出本软件封面库：可复用的封面 id / localId / mediaId、名称、是否已同步微信。提交待审核前可先查看；写入草稿箱时投稿必须绑定封面。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: async (_args, { request }) => {
+      const result = await request('GET', '/api/wechat/covers');
       return okText({
-        submissionId: result.submissionId,
-        status: result.status,
-        title: result.submission?.article?.title ?? String(args.title ?? ''),
-        warnings: result.warnings ?? [],
-        reviewUrl: result.reviewUrl,
-        message: '已提交到网页待审核队列；用户通过后才会写入公众号草稿箱。',
+        items: result.items ?? [],
+        defaultMediaId: result.defaultMediaId ?? '',
+        configured: result.configured,
+        ready: result.ready,
       });
     },
   },
   {
+    name: 'wechat_upload_cover',
+    description: '由 Agent 上传封面到本软件封面库（PNG/JPEG）。提供 imageUrl（https）或 imageBase64（可含 data:image/...;base64, 前缀）之一。返回 coverId / mediaId / localId，随后在 wechat_submit_draft 的 cover 字段填入其中任一 ID。用户审核通过写入草稿箱时会同步到微信永久素材。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        imageUrl: { type: 'string', description: '公开 https 图片地址（PNG/JPEG，≤8MB）' },
+        imageBase64: { type: 'string', description: 'PNG/JPEG 的 base64；也可传 data URL' },
+        name: { type: 'string', description: '封面名称，可省略' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { request }) => {
+      const result = await request('POST', '/api/wechat/covers/import', {
+        imageUrl: args.imageUrl ? String(args.imageUrl) : undefined,
+        imageBase64: args.imageBase64 ? String(args.imageBase64) : undefined,
+        name: String(args.name ?? '封面').slice(0, 100),
+      });
+      return okText({
+        coverId: result.coverId || result.id,
+        id: result.id,
+        localId: result.localId,
+        mediaId: result.mediaId,
+        url: result.localUrl || result.url,
+        name: result.name,
+        warning: result.warning || '',
+        message: '封面已上传到本软件；请把 coverId 或 mediaId 填入 wechat_submit_draft.cover。',
+      });
+    },
+  },
+  {
+    name: 'wechat_upload_image',
+    description: '由 Agent 上传正文插图到本软件素材库。提供 imageUrl 或 imageBase64 之一。返回 url 与 markdown，可直接插入文章 content；用户通过审核写入草稿箱时会自动转到微信图床。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        imageUrl: { type: 'string', description: '公开 https 图片地址（PNG/JPEG，≤8MB）' },
+        imageBase64: { type: 'string', description: 'PNG/JPEG 的 base64；也可传 data URL' },
+        name: { type: 'string', description: '图片名称' },
+        caption: { type: 'string', description: '可选说明文字' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { request }) => {
+      const result = await request('POST', '/api/media/import', {
+        imageUrl: args.imageUrl ? String(args.imageUrl) : undefined,
+        imageBase64: args.imageBase64 ? String(args.imageBase64) : undefined,
+        name: String(args.name ?? '图片').slice(0, 100),
+        caption: String(args.caption ?? '').slice(0, 300),
+      });
+      return okText({
+        id: result.id,
+        url: result.url,
+        markdown: result.markdown,
+        name: result.name,
+        message: '图片已上传；把 markdown 插入正文，或用 url 自行拼 Markdown。',
+      });
+    },
+  },
+  {
+    name: 'wechat_submit_draft',
+    description: '把生成好的文章提交到「待审核」队列，不会直接写入公众号草稿箱。正文使用 Markdown；外链图片会被跳过。封面必填其一：cover（已有封面 ID，来自 wechat_upload_cover / wechat_list_covers），或 coverImageUrl / coverImageBase64（提交时自动上传封面）。可附 rationale。用户在网页「待审核」通过后才会写入公众号草稿箱。返回 submissionId 和 reviewUrl，不要重复提交同一篇。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '文章标题，1-64 字' },
+        content: { type: 'string', description: 'Markdown 正文，不能为空；最多 100000 字符；正文插图请先 wechat_upload_image' },
+        author: { type: 'string', description: '作者名，可省略' },
+        digest: { type: 'string', description: '摘要，最多 120 字' },
+        rationale: { type: 'string', description: '可选：选题说明（Markdown），解释为什么选这个题、依据哪些热点和账号数据、来源链接；会显示在待审核页，不写入公众号正文' },
+        cover: { type: 'string', description: '已有封面 ID（coverId / localId / mediaId）。与 coverImageUrl、coverImageBase64 三选一' },
+        coverImageUrl: { type: 'string', description: '提交时自动上传为封面的 https 图片地址' },
+        coverImageBase64: { type: 'string', description: '提交时自动上传为封面的 PNG/JPEG base64' },
+      },
+      required: ['title', 'content'],
+      additionalProperties: false,
+    },
+    handler: submitDraftForReview,
+  },
+  {
     name: 'wechat_upload_draft',
-    description: '兼容旧名称：行为已改为提交到「待审核」队列，不再直接写入公众号草稿箱。新调用请优先使用 wechat_submit_draft。',
+    description: '兼容旧名称：行为已改为提交到「待审核」队列，不再直接写入公众号草稿箱。新调用请优先使用 wechat_submit_draft。封面规则与 wechat_submit_draft 相同。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -171,30 +265,15 @@ export const mcpTools = [
         content: { type: 'string', description: 'Markdown 正文，不能为空；最多 100000 字符' },
         author: { type: 'string', description: '作者名，可省略' },
         digest: { type: 'string', description: '摘要，最多 120 字' },
-        rationale: { type: 'string', description: '可选：选题说明（Markdown），解释为什么选这个题、依据哪些热点和账号数据、来源链接；会显示在待审核页，不写入公众号正文' },
-        cover: { type: 'string', description: '可选：已上传到公众号素材库的封面 media_id；不填则使用默认封面' },
+        rationale: { type: 'string', description: '可选：选题说明（Markdown）' },
+        cover: { type: 'string', description: '已有封面 ID。与 coverImageUrl、coverImageBase64 三选一' },
+        coverImageUrl: { type: 'string', description: '提交时自动上传为封面的 https 图片地址' },
+        coverImageBase64: { type: 'string', description: '提交时自动上传为封面的 PNG/JPEG base64' },
       },
       required: ['title', 'content'],
       additionalProperties: false,
     },
-    handler: async (args, { request }) => {
-      const result = await request('POST', '/api/wechat/submissions', {
-        title: String(args.title ?? ''),
-        content: String(args.content ?? ''),
-        author: String(args.author ?? ''),
-        digest: String(args.digest ?? ''),
-        rationale: String(args.rationale ?? ''),
-        cover: String(args.cover ?? ''),
-      });
-      return okText({
-        submissionId: result.submissionId,
-        status: result.status,
-        title: result.submission?.article?.title ?? String(args.title ?? ''),
-        warnings: result.warnings ?? [],
-        reviewUrl: result.reviewUrl,
-        message: '已提交到网页待审核队列；用户通过后才会写入公众号草稿箱。',
-      });
-    },
+    handler: submitDraftForReview,
   },
   {
     name: 'wechat_list_submissions',

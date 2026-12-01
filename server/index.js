@@ -21,6 +21,7 @@ import { exportMigrationPackage, importMigrationPackage } from './migration.js';
 import { loadWechatCredentials, saveWechatCredentials } from './wechat-credentials.js';
 import { deleteMedia, listMedia, mediaMarkdown, readMedia, saveMedia } from './article-media.js';
 import { createLocalCover, listWechatCovers, removeWechatCover, saveWechatCovers } from './wechat-covers.js';
+import { resolveImageBuffer } from './image-source.js';
 import { parseWechatSpreadsheet } from './wechat/csv.mjs';
 import { hasExistingWechatContent, resolveCollectionDays } from './wechat/collection.mjs';
 import { createUpdateService } from './app-update.js';
@@ -136,6 +137,32 @@ app.post('/api/media', express.raw({ type: ['image/png', 'image/jpeg', 'applicat
     return response.status(201).json({ ...item, markdown: mediaMarkdown(item) });
   } catch (error) {
     return response.status(400).json({ error: error.message || '图片上传失败' });
+  }
+});
+
+// Agent / JSON 客户端：用 base64 或 https URL 导入正文图片。
+app.post('/api/media/import', express.json({ limit: '12mb' }), async (request, response) => {
+  try {
+    const buffer = await resolveImageBuffer({
+      imageBase64: request.body?.imageBase64,
+      imageUrl: request.body?.imageUrl,
+    });
+    const item = saveMedia(buffer, {
+      name: String(request.body?.name ?? '图片').slice(0, 100),
+      caption: String(request.body?.caption ?? '').slice(0, 300),
+      source: request.body?.imageUrl ? 'MCP链接导入' : 'MCP上传',
+    });
+    store.addAudit({
+      id: randomUUID(),
+      action: 'media.uploaded',
+      actor: 'agent',
+      targetId: item.id,
+      detail: item.name,
+      createdAt: item.createdAt,
+    });
+    return response.status(201).json({ ...item, markdown: mediaMarkdown(item) });
+  } catch (error) {
+    return response.status(400).json({ error: error.message || '图片导入失败' });
   }
 });
 
@@ -334,6 +361,38 @@ app.post('/api/wechat/cover', express.raw({ type: ['image/png', 'image/jpeg', 'a
     });
   } catch (error) {
     return response.status(400).json({ error: error.message || '封面上传失败' });
+  }
+});
+
+// Agent / JSON 客户端：用 base64 或 https URL 导入封面，并进入封面库。
+app.post('/api/wechat/covers/import', express.json({ limit: '12mb' }), async (request, response) => {
+  try {
+    const buffer = await resolveImageBuffer({
+      imageBase64: request.body?.imageBase64,
+      imageUrl: request.body?.imageUrl,
+    });
+    const result = await createLocalCover({
+      store,
+      publisher: wechatPublisher,
+      buffer,
+      name: String(request.body?.name ?? '封面').slice(0, 100),
+    });
+    store.addAudit({
+      id: randomUUID(),
+      action: 'wechat.cover_uploaded',
+      actor: 'agent',
+      targetId: result.cover.mediaId || result.cover.localId,
+      detail: `${result.cover.name}${result.syncError ? ` · 微信同步待写入草稿时重试：${result.syncError}` : ''}`,
+      createdAt: result.cover.createdAt,
+    });
+    return response.status(201).json({
+      ...result.cover,
+      coverId: result.cover.id,
+      mediaId: result.cover.mediaId || result.cover.localId,
+      warning: result.syncError ? `已保存到本软件；写入草稿时再同步微信：${result.syncError}` : '',
+    });
+  } catch (error) {
+    return response.status(400).json({ error: error.message || '封面导入失败' });
   }
 });
 
