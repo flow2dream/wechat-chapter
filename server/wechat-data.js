@@ -69,14 +69,20 @@ function metricSummary(records, field, label) {
   return { field, label, value: sum(values), coverage: values.length };
 }
 
+const timeValue = value => {
+  const time = Date.parse(value ?? '');
+  return Number.isFinite(time) ? time : Number.NEGATIVE_INFINITY;
+};
+
 const sorters = {
   reads: (left, right) => (right.reads ?? right.readers ?? -1) - (left.reads ?? left.readers ?? -1),
   title: (left, right) => String(left.title).localeCompare(String(right.title), 'zh-CN'),
-  published: (left, right) => String(right.publishedAt ?? '').localeCompare(String(left.publishedAt ?? '')),
-  captured: (left, right) => String(right.lastSeenAt ?? '').localeCompare(String(left.lastSeenAt ?? '')),
+  // 无发布时间的沉底，避免「今天」未解析时顶到列表最前。
+  published: (left, right) => timeValue(right.publishedAt) - timeValue(left.publishedAt),
+  captured: (left, right) => timeValue(right.lastSeenAt) - timeValue(left.lastSeenAt),
 };
 
-export function listWechatArticles(store, { query = '', pageType = '', accountId = '', sort = 'captured', minReads = 0, limit = 20, offset = 0 } = {}) {
+export function listWechatArticles(store, { query = '', pageType = '', accountId = '', sort = 'published', minReads = 0, limit = 20, offset = 0 } = {}) {
   const records = store.wechatContentRecords({
     accountId: String(accountId ?? '').slice(0, 128),
     pageType: ['published', 'drafts', 'analytics'].includes(pageType) ? pageType : '',
@@ -86,7 +92,7 @@ export function listWechatArticles(store, { query = '', pageType = '', accountId
   const visible = minReads > 0 ? all.filter(item => (item.reads ?? item.readers ?? 0) >= minReads) : all;
   const visibleIds = new Set(visible.map(item => item.id));
   const filtered = records.filter(record => visibleIds.has(record.id));
-  const sorter = sorters[sort] ?? sorters.captured;
+  const sorter = sorters[sort] ?? sorters.published;
   const sorted = [...visible].sort((left, right) => sorter(left, right) || String(right.id).localeCompare(String(left.id)));
   const safeLimit = Math.max(1, Math.min(200, Number(limit) || 20));
   const safeOffset = Math.max(0, Number(offset) || 0);
@@ -95,7 +101,7 @@ export function listWechatArticles(store, { query = '', pageType = '', accountId
     total: filtered.length,
     limit: safeLimit,
     offset: safeOffset,
-    sort: sorters[sort] ? sort : 'captured',
+    sort: sorters[sort] ? sort : 'published',
     summary: {
       articles: filtered.length,
       publishedArticles: published.length,

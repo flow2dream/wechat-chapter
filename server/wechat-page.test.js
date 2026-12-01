@@ -22,19 +22,29 @@ test('WeChat page detection ignores generic navigation text and uses page headin
 
 test('published card lines keep the article title and infer the latest past year for a short date', () => {
   const lines = ['09月23日', '已发表', '月饼卖不动，卖不动的到底是什么', '4', '2'];
-  const reference = new Date(2026, 10, 30, 12);
+  const reference = new Date('2026-11-30T04:00:00.000Z'); // 上海 12:00
   assert.equal(isWechatDateLabel(lines[0]), true);
   assert.equal(extractWechatDateLabel(lines), '09月23日');
-  assert.equal(parseWechatArticleDate('09月23日', reference), new Date(2026, 8, 23).toISOString());
-  assert.equal(parseWechatArticleDate('12月30日', reference), new Date(2025, 11, 30).toISOString());
-  assert.equal(parseWechatArticleDate('09月23日', new Date(2026, 0, 2, 12)), new Date(2025, 8, 23).toISOString());
+  // 日历日按 Asia/Shanghai 墙钟解析，避免容器 UTC 把「今天 18:50」解错。
+  assert.equal(parseWechatArticleDate('09月23日', reference), '2026-09-22T16:00:00.000Z');
+  assert.equal(parseWechatArticleDate('12月30日', reference), '2025-12-29T16:00:00.000Z');
+  assert.equal(parseWechatArticleDate('09月23日', new Date('2026-01-02T04:00:00.000Z')), '2025-09-22T16:00:00.000Z');
   assert.equal(extractWechatArticleTitle(lines), '月饼卖不动，卖不动的到底是什么');
-  assert.equal(parseWechatArticleDate('2026年09月23日'), new Date(2026, 8, 23).toISOString());
+  assert.equal(parseWechatArticleDate('2026年09月23日'), '2026-09-22T16:00:00.000Z');
   assert.equal(extractWechatArticleTitle(['2026-09-23 12:30:00', '已发表', '标题正文说明']), '标题正文说明');
   assert.equal(extractWechatArticleTitle(['09月23日', '已发表', '短标题']), '短标题');
   assert.equal(extractWechatArticleTitle(['09月23日', '已发表', '内容管理']), '');
   assert.equal(extractWechatArticleTitle(['09月23日', '已发表', '收起']), '');
   assert.equal(extractWechatArticleTitle(['Copyright © 2012-2026 Tencent. All Rights Reserved.', '已发表']), '');
+});
+
+test('published cards parse 今天/昨天 with Shanghai wall-clock time', () => {
+  const reference = new Date('2026-12-01T10:58:00.000Z'); // 上海 18:58
+  assert.equal(isWechatDateLabel('今天 18:50'), true);
+  assert.equal(extractWechatDateLabel(['今天 18:50', '已发表', 'MCP不再只是插头']), '今天 18:50');
+  assert.equal(parseWechatArticleDate('今天 18:50', reference), '2026-12-01T10:50:00.000Z');
+  assert.equal(parseWechatArticleDate('昨天 09:05', reference), '2026-11-30T01:05:00.000Z');
+  assert.equal(extractWechatArticleTitle(['今天 18:50', '已发表', 'MCP不再只是插头：它开始发技能']), 'MCP不再只是插头：它开始发技能');
 });
 
 test('WeChat metric names are inferred only from explicit semantic labels', () => {
