@@ -1334,15 +1334,13 @@ function SkillGuideSection({ notify }) {
   };
 
   const guide = detail?.guide;
-  const downloads = detail?.downloads || guide?.downloads || {};
-  const bundleUrl = downloads.bundleUrl || '';
-  const installHint = guide?.installHint || '解压后放到 Agent 可读取的 skills 目录（保留 SKILL.md 与 references/）';
+  const prompt = guide?.prompt || '';
 
   return <section className="settings-section skill-guide-section">
     <div className="settings-heading">
       <div>
         <h2>写稿 Skill</h2>
-        <p>下载并安装到你的 Agent 环境</p>
+        <p>复制提示词发给 Agent</p>
       </div>
       <BookOpenText size={17} />
     </div>
@@ -1350,15 +1348,12 @@ function SkillGuideSection({ notify }) {
     {error ? <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div> : null}
     {!loading && !skills.length ? <p className="settings-data-note">未找到 skills/ 目录。</p> : null}
     {skills.length > 1 ? <label className="skill-guide-select"><span>选用 Skill</span><select value={selectedId} onChange={event => setSelectedId(event.target.value)}>{skills.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}</select></label> : null}
-    {guide ? <div className="skill-download-block" aria-label="Skill 下载与安装">
-      <div className="mcp-endpoint-row skill-download-row">
-        <div><span className="mcp-endpoint-label">下载地址</span><code>{bundleUrl || '—'}</code></div>
-        <div className="skill-download-row-actions">
-          {bundleUrl ? <a className="button secondary-button" href={bundleUrl} download={`${selectedId || 'skill'}-skill.zip`}><Download size={14} />下载</a> : null}
-          {bundleUrl ? <button type="button" className="button secondary-button" onClick={() => copy(bundleUrl, '下载地址')}><Copy size={14} />复制</button> : null}
-        </div>
+    {guide ? <div className="mcp-config-block skill-guide-prompt">
+      <div className="mcp-config-head">
+        <span>提示词</span>
+        <button type="button" className="button secondary-button" onClick={() => copy(prompt, '提示词')} disabled={!prompt}><Copy size={14} />复制</button>
       </div>
-      <p className="settings-data-note">安装：{installHint}</p>
+      <pre>{prompt}</pre>
     </div> : null}
   </section>;
 }
