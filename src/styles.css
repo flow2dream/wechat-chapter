@@ -2257,7 +2257,25 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .cover-manager-meta strong, .media-library-meta strong { color: #2d4a39; font-size: 13px; }
 .cover-manager-meta span, .media-library-meta span { color: #8b9890; font-size: 11px; line-height: 1.5; }
 .cover-manager-actions, .media-library-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-@media (max-width: 900px) { .cover-manager-grid, .media-library-grid { grid-template-columns: 1fr; } }
+.media-page-layout { display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.media-page-list, .media-page-detail { margin: 0; }
+.media-page-items { display: grid; gap: 8px; max-height: min(70vh, 720px); overflow: auto; }
+.media-page-item { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 10px; align-items: center; width: 100%; padding: 8px; border: 1px solid var(--line); border-radius: 9px; background: #fff; text-align: left; cursor: pointer; }
+.media-page-item.is-selected { border-color: #4f8a63; box-shadow: 0 0 0 2px #e3f0e7; }
+.media-page-item-thumb { aspect-ratio: 1.4; overflow: hidden; border-radius: 6px; background: #eef2ef; }
+.media-page-item-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.media-page-item-copy { display: grid; gap: 3px; min-width: 0; }
+.media-page-item-copy strong { color: #2d4a39; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.media-page-item-copy small { color: #8b9890; font-size: 11px; }
+.media-page-preview { overflow: hidden; border-radius: 10px; background: #eef2ef; min-height: 220px; display: grid; place-items: center; }
+.media-page-preview img { width: 100%; max-height: min(52vh, 480px); object-fit: contain; display: block; }
+.media-page-fields { display: grid; gap: 12px; margin: 14px 0; }
+.media-page-fields label { display: grid; gap: 6px; color: #6e7b73; font-size: 12px; font-weight: 600; }
+.media-page-fields input, .media-page-fields textarea { width: 100%; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: #fff; color: #2d4a39; font: inherit; font-weight: 400; resize: vertical; }
+@media (max-width: 900px) {
+  .cover-manager-grid, .media-library-grid { grid-template-columns: 1fr; }
+  .media-page-layout { grid-template-columns: 1fr; }
+}
 @media (max-width: 700px) { .review-cover-editor .draft-cover-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } .review-editor { padding: 14px 15px 0; } .review-editor .review-actions { margin-left: -15px; margin-right: -15px; } }
 
 /* UI cleanup: collection bar, settings declutter, status chip */

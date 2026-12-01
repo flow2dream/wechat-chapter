@@ -137,7 +137,15 @@ async function withServer(work) {
   const port = freePort();
   const child = spawn(process.execPath, ['server/index.js'], {
     cwd: projectRoot,
-    env: { ...process.env, DATA_DIR: dataDir, PORT: String(port), WECHAT_DESKTOP_BRIDGE_TOKEN: 'bridge-token', SCHEDULER_DISABLED: '1' },
+    env: {
+      ...process.env,
+      DATA_DIR: dataDir,
+      PORT: String(port),
+      WECHAT_DESKTOP_BRIDGE_TOKEN: 'bridge-token',
+      SCHEDULER_DISABLED: '1',
+      WECHAT_BROWSER_PROBE_ON_START: 'false',
+      WECHAT_COLLECT_INTERVAL_MINUTES: '0',
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const base = `http://127.0.0.1:${port}`;

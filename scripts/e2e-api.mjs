@@ -22,6 +22,7 @@ const child = spawn(process.execPath, ['--env-file-if-exists=.env', 'server/inde
     DATA_DIR: dataDir,
     WECHAT_COLLECT_INTERVAL_MINUTES: '0',
     WECHAT_COLLECT_RUN_ON_START: 'false',
+    WECHAT_BROWSER_PROBE_ON_START: 'false',
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });

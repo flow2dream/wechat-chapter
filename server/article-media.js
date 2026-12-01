@@ -24,6 +24,21 @@ export function deleteMedia(id){
  if(existsSync(meta))unlinkSync(meta);
  return item;
 }
+/** 只改元数据：名称与图注；不重写图片二进制。 */
+export function updateMedia(id,{name,caption}={}){
+ if(!mediaIdPattern.test(String(id??'')))throw new Error('素材 ID 无效');
+ const meta=resolve(root(),`${id}.json`);
+ if(!existsSync(meta))throw new Error('素材不存在');
+ const item=JSON.parse(readFileSync(meta,'utf8'));
+ const next={
+  ...item,
+  name:name===undefined?item.name:String(name).slice(0,100),
+  caption:caption===undefined?item.caption:String(caption).slice(0,300),
+  updatedAt:new Date().toISOString(),
+ };
+ writeFileSync(meta,JSON.stringify(next));
+ return next;
+}
 /** 从封面引用或正文路径里抽出本机素材 ID。 */
 export function extractLocalMediaId(value=''){
  const text=String(value??'').trim();

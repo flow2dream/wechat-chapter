@@ -181,7 +181,7 @@ MCP 读取本机数据 API，服务需要先运行。对外部署时把 `PUBLIC_
 | POST | `/api/wechat/browser/reload` | 重新加载登录页、刷新二维码 |
 | POST | `/api/wechat/browser/close` | 关闭 Chromium，保留登录态 |
 | POST | `/api/wechat/browser/signout` | 删除浏览器配置目录并退出登录 |
-| GET | `/api/wechat/browser/status` | 登录状态、采集任务进度、定时采集状态 |
+| GET | `/api/wechat/browser/status` | 登录状态、采集任务进度、定时采集状态；`?ensure=1` 时未打开则自动启动会话并探测 |
 | GET | `/api/wechat/browser/qr` | 当前登录二维码 PNG |
 | GET | `/api/wechat/collect/schedule` | 定时采集开关、间隔、下次运行时间与最近结果 |
 | PUT | `/api/wechat/collect/schedule` | 修改定时采集间隔，body：`intervalMinutes`（5–10080） |
@@ -223,6 +223,7 @@ MCP 读取本机数据 API，服务需要先运行。对外部署时把 `PUBLIC_
 | `WECHAT_COLLECT_INTERVAL_MINUTES` | `60` | 首次启动的默认采集间隔（分钟）；页面保存后以页面值为准，`0` 仅首次关闭 |
 | `WECHAT_COLLECT_PAGE_TYPE` | `published` | 定时采集页面：`published` / `drafts` / `analytics` |
 | `WECHAT_COLLECT_RUN_ON_START` | `false` | 服务启动后是否立刻跑一次定时采集 |
+| `WECHAT_BROWSER_PROBE_ON_START` | `true` | 服务启动后是否自动打开公众号后台并探测登录态；测试可设 `false` |
 | `WECHAT_APP_ID` | 空 | 公众号 AppID 兜底值；设置页保存的值优先 |
 | `WECHAT_APP_SECRET` | 空 | 公众号 AppSecret 兜底值；设置页保存的值优先 |
 | `WECHAT_THUMB_MEDIA_ID` | 空 | 默认封面素材 ID；也可上传封面后自动保存 |

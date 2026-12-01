@@ -12,18 +12,19 @@ import WechatAnalytics from './WechatAnalytics.jsx';
 
 const sanitizeHtml = html => DOMPurify.sanitize(html, { ADD_ATTR: ['target'], ADD_TAGS: ['img'], ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|\/api\/media\/|data:image\/)/i });
 
-const pageIds = ['overview', 'articles', 'review', 'sync', 'settings', 'logs', 'admin'];
+const pageIds = ['overview', 'articles', 'review', 'sync', 'media', 'settings', 'logs', 'admin'];
 const initialPage = () => {
   const id = window.location.hash.slice(1);
   if (id === 'draft') return 'review';
   return pageIds.includes(id) ? id : 'overview';
 };
-const pageTitles = { overview: '数据概览', articles: '文章数据', review: '待审核', sync: '采集记录', settings: '设置与 MCP', logs: '运行日志', admin: '公众号后台' };
+const pageTitles = { overview: '数据概览', articles: '文章数据', review: '待审核', sync: '采集记录', media: '图片素材', settings: '设置与 MCP', logs: '运行日志', admin: '公众号后台' };
 const navItems = [
   { id: 'overview', label: '数据概览', icon: Gauge },
   { id: 'articles', label: '文章数据', icon: BookOpenText },
   { id: 'review', label: '待审核', icon: Inbox },
   { id: 'sync', label: '采集记录', icon: Activity },
+  { id: 'media', label: '图片素材', icon: ImageIcon },
 ];
 const isApplePlatform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
 const searchShortcut = isApplePlatform ? '⌘ K' : 'Ctrl K';
@@ -59,16 +60,34 @@ function App() {
   const [wechatError, setWechatError] = useState('');
   const [wechatProgress, setWechatProgress] = useState(null);
   const collectionSnapshotRef = useRef({ running: false, scheduled: false, status: 'idle' });
+  const sessionEnsureRef = useRef({ started: false, promise: null });
 
-  const refreshWechatStatus = async () => {
+  const refreshWechatStatus = async ({ ensure = false } = {}) => {
     try {
-      const state = await api('/wechat/browser/status');
+      const state = await api(`/wechat/browser/status${ensure ? '?ensure=1' : ''}`);
       setWechatStatus(state);
       return state;
     } catch (error) {
       setWechatError(error.message);
       throw error;
     }
+  };
+
+  const ensureWechatSession = async () => {
+    if (sessionEnsureRef.current.promise) return sessionEnsureRef.current.promise;
+    sessionEnsureRef.current.started = true;
+    sessionEnsureRef.current.promise = (async () => {
+      setWechatBusy(true);
+      setWechatError('');
+      setWechatStatus(current => (current.open ? current : { ...current, open: true, status: 'opening', error: '' }));
+      try {
+        return await refreshWechatStatus({ ensure: true });
+      } finally {
+        setWechatBusy(false);
+        sessionEnsureRef.current.promise = null;
+      }
+    })();
+    return sessionEnsureRef.current.promise;
   };
 
   const refresh = async () => {
@@ -92,7 +111,11 @@ function App() {
     if (browser) setWechatStatus(browser);
   };
 
-  useEffect(() => { refresh().catch(error => setToast(error.message, 'error')); }, []);
+  useEffect(() => {
+    refresh()
+      .then(() => ensureWechatSession().catch(() => {}))
+      .catch(error => setToast(error.message, 'error'));
+  }, []);
   // 采集状态轮询：概览 / 文章 / 采集记录页都能感知定时任务结束并刷新数据。
   useEffect(() => {
     if (!['overview', 'articles', 'sync'].includes(page)) return undefined;
@@ -233,7 +256,7 @@ function App() {
 
   useEffect(() => {
     if (page !== 'admin') return undefined;
-    refreshWechatStatus().catch(() => {});
+    ensureWechatSession().catch(() => {});
     const timer = window.setInterval(() => refreshWechatStatus().catch(() => {}), 2000);
     return () => window.clearInterval(timer);
   }, [page]);
@@ -258,8 +281,9 @@ function App() {
         {page === 'overview' && <OverviewPage overview={overview} account={account} topArticles={topArticles} analyticsItems={analyticsItems} status={wechatStatus} onOpenArticle={setSelectedArticleId} onNavigate={choosePage} runs={syncRuns} />}
         {page === 'articles' && <ArticlesPage externalQuery={query} onQueryChange={setQuery} status={wechatStatus} progress={wechatProgress} busy={wechatBusy} error={wechatError} refreshKey={`${overview?.latestCapturedAt ?? ''}:${overview?.snapshots ?? ''}`} onOpenAdmin={() => choosePage('admin')} onSync={syncWechatPage} onImportCsv={importWechatCsv} onOpenArticle={setSelectedArticleId} onRefreshApp={() => refresh().then(() => setToast('文章数据已刷新')).catch(error => setToast(error.message, 'error'))} />}
         {page === 'sync' && <SyncPage runs={syncRuns} status={wechatStatus} onRefresh={() => refresh().then(() => setToast('采集记录已刷新')).catch(error => setToast(error.message, 'error'))} onCollect={() => choosePage('articles')} onSaveSchedule={saveCollectSchedule} notify={setToast} />}
+        {page === 'media' && <MediaPage notify={setToast} />}
         {page === 'review' && <ReviewPage notify={setToast} onOpenSettings={() => choosePage('settings')} />}
-        {page === 'settings' && <SettingsPage mcpInfo={mcpInfo} notify={setToast} onOpenLogs={() => choosePage('logs')} />}
+        {page === 'settings' && <SettingsPage mcpInfo={mcpInfo} notify={setToast} onOpenLogs={() => choosePage('logs')} onOpenMedia={() => choosePage('media')} />}
         {page === 'logs' && <LogsPage />}
         {page === 'admin' && <WechatAdminPage status={wechatStatus} error={wechatError} busy={wechatBusy} onOpen={openWechatLogin} onReload={reloadWechatLogin} onClose={closeWechat} onSignOut={signOutWechat} />}
       </div>
@@ -996,16 +1020,33 @@ function CoverManagerSection({ notify }) {
   </section>;
 }
 
-function MediaLibrarySection({ notify }) {
+function formatBytes(size) {
+  const bytes = Number(size) || 0;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function MediaPage({ notify }) {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [selectedId, setSelectedId] = useState('');
+  const [draft, setDraft] = useState({ name: '', caption: '' });
+  const selected = items.find(item => item.id === selectedId) || null;
+
   const refresh = async () => {
     const data = await api('/media');
-    setItems(data.items ?? []);
-    return data;
+    const next = data.items ?? [];
+    setItems(next);
+    setSelectedId(current => {
+      if (current && next.some(item => item.id === current)) return current;
+      return next[0]?.id || '';
+    });
+    return next;
   };
+
   useEffect(() => {
     let stopped = false;
     setLoading(true);
@@ -1014,6 +1055,15 @@ function MediaLibrarySection({ notify }) {
       .finally(() => { if (!stopped) setLoading(false); });
     return () => { stopped = true; };
   }, []);
+
+  useEffect(() => {
+    if (!selected) {
+      setDraft({ name: '', caption: '' });
+      return;
+    }
+    setDraft({ name: selected.name || '', caption: selected.caption || '' });
+  }, [selectedId, selected?.name, selected?.caption, selected?.updatedAt]);
+
   const upload = async event => {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -1027,6 +1077,7 @@ function MediaLibrarySection({ notify }) {
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || '图片上传失败');
       await refresh();
+      setSelectedId(result.id);
       notify?.('图片已上传到本软件素材库');
     } catch (err) {
       setError(err.message);
@@ -1036,19 +1087,39 @@ function MediaLibrarySection({ notify }) {
       event.target.value = '';
     }
   };
-  const remove = async item => {
-    setBusy(item.id); setError('');
+
+  const saveMeta = async () => {
+    if (!selected) return;
+    setBusy('save'); setError('');
     try {
-      await api(`/media/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-      setItems(current => current.filter(row => row.id !== item.id));
+      const updated = await api(`/media/${encodeURIComponent(selected.id)}`, {
+        method: 'PATCH',
+        body: { name: draft.name, caption: draft.caption },
+      });
+      setItems(current => current.map(item => (item.id === updated.id ? { ...item, ...updated } : item)));
+      notify?.('素材信息已保存');
+    } catch (err) {
+      setError(err.message);
+      notify?.(err.message, 'error');
+    } finally { setBusy(''); }
+  };
+
+  const remove = async () => {
+    if (!selected) return;
+    setBusy('delete'); setError('');
+    try {
+      await api(`/media/${encodeURIComponent(selected.id)}`, { method: 'DELETE' });
+      setItems(current => current.filter(row => row.id !== selected.id));
       notify?.('素材已删除');
     } catch (err) {
       setError(err.message);
       notify?.(err.message, 'error');
     } finally { setBusy(''); }
   };
-  const copyMarkdown = async item => {
-    const text = `![${item.caption || item.name || '图片'}](${item.url})`;
+
+  const copyMarkdown = async () => {
+    if (!selected) return;
+    const text = `![${draft.caption || draft.name || selected.name || '图片'}](${selected.url})`;
     try {
       await navigator.clipboard.writeText(text);
       notify?.('Markdown 已复制，可粘贴到待审核正文');
@@ -1056,27 +1127,49 @@ function MediaLibrarySection({ notify }) {
       notify?.('复制失败，请手动复制地址', 'error');
     }
   };
-  return <section className="settings-section media-library-section">
-    <div className="settings-heading">
-      <div><h2>图片素材</h2><p>上传到本软件后，可在待审核编辑里插入；写入公众号草稿箱时自动转到微信图床。</p></div>
-      <label className={`button secondary-button cover-upload-button ${busy === 'upload' ? 'is-busy' : ''}`}>
+
+  const dirty = selected && (draft.name !== (selected.name || '') || draft.caption !== (selected.caption || ''));
+
+  return <div className="wechat-page media-page">
+    <SectionTitle
+      title="图片素材"
+      subtitle="上传、预览并编辑名称与图注；写入公众号草稿箱时会转到微信图床"
+      action={<label className={`button primary-button cover-upload-button ${busy === 'upload' ? 'is-busy' : ''}`}>
         {busy === 'upload' ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}
         {busy === 'upload' ? '上传中…' : '上传图片'}
         <input type="file" accept="image/png,image/jpeg" hidden disabled={Boolean(busy)} onChange={upload} />
-      </label>
-    </div>
+      </label>}
+    />
     {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
     {loading ? <div className="empty-small"><LoaderCircle size={16} className="spin" />正在读取素材…</div>
-      : items.length ? <div className="media-library-grid">{items.map(item => <article className="media-library-card" key={item.id}>
-        <div className="media-library-thumb"><img src={item.url} alt={item.name || '图片'} /></div>
-        <div className="media-library-meta"><strong>{item.name || '未命名图片'}</strong><span>{Math.round((item.size || 0) / 1024)} KB · {item.source || '本机'}</span></div>
-        <div className="media-library-actions">
-          <button type="button" className="button secondary-button" onClick={() => copyMarkdown(item)}><Copy size={14} />复制 Markdown</button>
-          <button type="button" className="button secondary-button danger-quiet" disabled={busy === item.id} onClick={() => remove(item)}>{busy === item.id ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}删除</button>
-        </div>
-      </article>)}</div>
-      : <div className="empty-small">还没有图片素材。可在这里上传，或在待审核编辑页直接插入。</div>}
-  </section>;
+      : items.length ? <div className="media-page-layout">
+        <section className="settings-section media-page-list" aria-label="素材列表">
+          <div className="settings-heading"><div><h2>全部素材</h2><p>共 {items.length} 张</p></div><span className="count-label">{items.length}</span></div>
+          <div className="media-page-items">{items.map(item => (
+            <button type="button" key={item.id} className={`media-page-item ${selectedId === item.id ? 'is-selected' : ''}`} onClick={() => setSelectedId(item.id)}>
+              <span className="media-page-item-thumb"><img src={item.url} alt="" /></span>
+              <span className="media-page-item-copy"><strong>{item.name || '未命名图片'}</strong><small>{formatBytes(item.size)} · {item.source || '本机'}</small></span>
+            </button>
+          ))}</div>
+        </section>
+        <section className="settings-section media-page-detail" aria-label="素材详情">
+          {selected ? <>
+            <div className="media-page-preview"><img src={selected.url} alt={selected.name || '图片预览'} /></div>
+            <div className="media-page-fields">
+              <label><span>名称</span><input value={draft.name} maxLength={100} onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} placeholder="素材名称" /></label>
+              <label><span>图注</span><textarea value={draft.caption} maxLength={300} rows={3} onChange={event => setDraft(current => ({ ...current, caption: event.target.value }))} placeholder="写入正文时可用的说明，不要写 AI 生成等制作信息" /></label>
+              <p className="settings-data-note">地址：<code>{selected.url}</code> · {selected.mime || 'image'} · {formatBytes(selected.size)}</p>
+            </div>
+            <div className="media-library-actions">
+              <button type="button" className="button primary-button" disabled={!dirty || Boolean(busy)} onClick={saveMeta}>{busy === 'save' ? <LoaderCircle size={14} className="spin" /> : <Save size={14} />}保存修改</button>
+              <button type="button" className="button secondary-button" disabled={Boolean(busy)} onClick={copyMarkdown}><Copy size={14} />复制 Markdown</button>
+              <button type="button" className="button secondary-button danger-quiet" disabled={Boolean(busy)} onClick={remove}>{busy === 'delete' ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}删除</button>
+            </div>
+          </> : <div className="empty-small">选择左侧一张图片进行预览和编辑。</div>}
+        </section>
+      </div>
+        : <div className="empty-state"><div className="empty-icon"><ImageIcon size={22} /></div><strong>还没有图片素材</strong><span>上传 PNG/JPEG 后可在待审核正文中插入；通过审核写入草稿箱时会同步到微信。</span></div>}
+  </div>;
 }
 
 function UpdateSection({ notify }) {
@@ -1227,7 +1320,7 @@ function MigrationSection({ notify }) {
   </section>;
 }
 
-function SettingsPage({ mcpInfo, notify, onOpenLogs }) {
+function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenMedia }) {
   const stdio = mcpInfo?.transports?.stdio;
   const httpUrl = useMemo(() => {
     const raw = String(mcpInfo?.transports?.http?.url ?? '').trim();
@@ -1251,7 +1344,7 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs }) {
   };
   const tools = mcpInfo?.tools ?? [];
   return <>
-    <SectionTitle title="设置与 MCP" subtitle="公众号接口、图片素材与封面、软件更新、数据迁移，以及 Agent MCP 接入" />
+    <SectionTitle title="设置与 MCP" subtitle="公众号接口、封面、软件更新、数据迁移，以及 Agent MCP 接入" />
     <div className="settings-layout">
       <div className="settings-main">
         <WechatCredentialSection notify={notify} />
@@ -1260,12 +1353,17 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs }) {
           <div className="settings-group-head" id="settings-media-group">
             <ImageIcon size={16} />
             <div>
-              <strong>图片素材</strong>
-              <span>封面与正文图片先存在本软件；通过审核写入草稿箱时再同步到微信。</span>
+              <strong>封面与图片</strong>
+              <span>封面在此管理；正文图片素材已移到独立「图片素材」页。</span>
             </div>
           </div>
           <CoverManagerSection notify={notify} />
-          <MediaLibrarySection notify={notify} />
+          <section className="settings-section media-library-section">
+            <div className="settings-heading">
+              <div><h2>图片素材库</h2><p>上传、预览、改名称与图注，请到「图片素材」页。</p></div>
+              <button type="button" className="button secondary-button" onClick={() => onOpenMedia?.()}><ImageIcon size={14} />打开素材页</button>
+            </div>
+          </section>
         </div>
         <UpdateSection notify={notify} />
         <MigrationSection notify={notify} />
@@ -1442,18 +1540,18 @@ function WechatAdminPage({ status, error, busy, onOpen, onReload, onClose, onSig
   const qrSrc = `/api/wechat/browser/qr?ts=${qrStamp}`;
   const statusLabel = loggedIn ? '已登录' : loginRequired ? '等待扫码' : loading ? '正在加载' : status.status === 'load_failed' ? '加载失败' : open ? '后台已打开' : '未打开';
   return <div className="wechat-admin-page">
-    <SectionTitle title="公众号后台" subtitle="在服务端 Chromium 中扫码登录；会话保存在本机数据目录" action={<div className="wechat-admin-actions">
+    <SectionTitle title="公众号后台" subtitle="进入本页或启动服务后会自动探测登录态；会话保存在本机数据目录" action={<div className="wechat-admin-actions">
       {open && !loggedIn && <button className="button primary-button" onClick={onReload} disabled={busy}>{busy ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}刷新二维码</button>}
       {open && !loggedIn && <button className="button secondary-button" onClick={onClose} disabled={busy || collecting}><X size={14} />关闭后台</button>}
       {loggedIn && <button className="button secondary-button" onClick={onSignOut} disabled={busy || collecting}><LogOut size={14} />退出登录</button>}
     </div>} />
     {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
-    <section className="wechat-admin-status"><span className={`wechat-admin-status-dot ${loggedIn ? 'online' : loading ? 'loading' : status.status === 'load_failed' ? 'failed' : ''}`} /><div><strong>{statusLabel}</strong><span>{loggedIn ? '采集会话有效，可以去文章数据开始采集。' : loading ? '正在启动无头浏览器并打开登录页。' : loginRequired ? '用微信扫描下方二维码；登录成功后页面会自动更新。' : status.error || '打开登录页后，二维码会显示在这里。'}</span></div>{status.title && <small>{status.title}</small>}</section>
+    <section className="wechat-admin-status"><span className={`wechat-admin-status-dot ${loggedIn ? 'online' : loading ? 'loading' : status.status === 'load_failed' ? 'failed' : ''}`} /><div><strong>{statusLabel}</strong><span>{loggedIn ? '采集会话有效，可以去文章数据开始采集。' : loading ? '正在自动打开公众号后台并探测登录态。' : loginRequired ? '用微信扫描下方二维码；登录成功后页面会自动更新。' : status.error || '正在准备登录页；若长时间无反应，可手动重试。'}</span></div>{status.title && <small>{status.title}</small>}</section>
     {collecting && <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{collection.phase === 'reading' ? `正在读取第 ${collection.page ?? 0} 屏` : collection.phase === 'saving' ? '正在保存文章' : '正在准备公众号页面'}</strong><span>已发现 {collection.items ?? 0} 篇</span></div><div className="wechat-progress-track"><i /></div></section>}
     <section className="wechat-login-card">
-      {loggedIn ? <div className="wechat-login-success"><span className="wechat-login-success-icon"><Check size={24} /></span><strong>公众号后台已登录</strong><span>服务端会话已保存。关闭页面不会退出登录，下次启动会复用。</span><button className="button primary-button" onClick={() => window.location.hash = 'articles'}><Download size={14} />去采集文章</button></div>
+      {loggedIn ? <div className="wechat-login-success"><span className="wechat-login-success-icon"><Check size={24} /></span><strong>公众号后台已登录</strong><span>服务端会话已保存。关闭页面不会退出登录，下次启动会自动复用。</span><button className="button primary-button" onClick={() => window.location.hash = 'articles'}><Download size={14} />去采集文章</button></div>
         : loginRequired ? <div className="wechat-qr-panel">{qrFailed ? <div className="wechat-qr-fallback"><CircleHelp size={22} /><strong>二维码加载失败</strong><span>点击「刷新二维码」重新生成。</span></div> : <img className="wechat-qr-image" src={qrSrc} alt="公众号登录二维码" onError={() => setQrFailed(true)} />}<div className="wechat-qr-copy"><strong>微信扫码登录</strong><span>打开微信「扫一扫」，扫描二维码并在手机上确认。</span><small>二维码由服务端 Chromium 生成，不会上传账号密码。</small></div></div>
-          : <div className="wechat-login-empty"><Globe2 size={26} /><strong>{loading ? '正在打开公众号后台' : '公众号后台未打开'}</strong><span>{loading ? '首次加载可能需要几秒。' : '打开登录页后，二维码会显示在这里。'}</span>{!open && !loading && <button className="button primary-button" onClick={onOpen} disabled={busy}><ArrowUpRightFromSquare size={14} />打开登录页</button>}{open && !loading && <button className="button secondary-button" onClick={onReload} disabled={busy}><RefreshCw size={14} />刷新二维码</button>}</div>}
+          : <div className="wechat-login-empty"><Globe2 size={26} /><strong>{loading || busy ? '正在打开公众号后台' : '登录态探测未完成'}</strong><span>{loading || busy ? '会复用本机已保存的扫码会话，首次可能需要几秒。' : '可手动再试一次；成功后会自动显示二维码或登录结果。'}</span>{!loading && <button className="button primary-button" onClick={onOpen} disabled={busy}><ArrowUpRightFromSquare size={14} />重新探测登录</button>}{open && !loading && <button className="button secondary-button" onClick={onReload} disabled={busy}><RefreshCw size={14} />刷新二维码</button>}</div>}
     </section>
     <footer className="wechat-admin-footer"><span>登录会话保存在 DATA_DIR</span><span>二维码只在登录页可见</span></footer>
   </div>;
