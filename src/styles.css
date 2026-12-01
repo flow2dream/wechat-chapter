@@ -2017,6 +2017,12 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .skill-guide-full { margin: 12px 0 0; max-height: 360px; padding: 13px; overflow: auto; border: 1px solid #e4ebe6; border-radius: 7px; background: #fbfcfb; color: #3f5447; font-family: 'SFMono-Regular', Menlo, monospace; font-size: 11px; line-height: 1.65; white-space: pre-wrap; }
 .skill-guide-select { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; color: #7c8880; font-size: 12px; }
 .skill-guide-select select { height: 36px; padding: 0 10px; border: 1px solid #dbe3dd; border-radius: 8px; background: white; color: #314339; }
+.skill-download-block { display: flex; flex-direction: column; gap: 8px; margin: 0 0 14px; padding: 12px; border: 1px solid #e4ebe6; border-radius: 10px; background: #f7faf8; }
+.skill-download-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
+.skill-download-head strong { color: #314339; font-size: 13px; }
+.skill-download-head span { color: #8a968d; font-size: 11px; }
+.skill-download-row { background: white; }
+.skill-download-row-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .article-detail-drawer { width: min(720px, 100%); padding: 0 0 26px; }
 .article-detail-drawer > .empty-state, .article-detail-drawer > .wechat-error { margin: 18px 20px; }
 .article-detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 14px 20px 0; color: #94a098; font-size: 12px; }

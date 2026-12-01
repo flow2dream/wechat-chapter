@@ -25,7 +25,7 @@ import { resolveImageBuffer } from './image-source.js';
 import { parseWechatSpreadsheet } from './wechat/csv.mjs';
 import { hasExistingWechatContent, resolveCollectionDays } from './wechat/collection.mjs';
 import { createUpdateService } from './app-update.js';
-import { getSkill, listSkills } from './skills.js';
+import { buildSkillBundleZip, getSkill, isPublicSkillRequest, listSkills, readSkillFile } from './skills.js';
 
 const app = express();
 const logger = createLogger({ store });
@@ -87,9 +87,10 @@ const updateService = createUpdateService({
 });
 
 app.use(express.json({ limit: '2mb' }));
-// 可选 Basic Auth：设置 APP_PASSWORD 后，除健康检查外的页面、API 与 MCP 都需要认证。
+// 可选 Basic Auth：设置 APP_PASSWORD 后，除健康检查与写稿 Skill 下载外，页面 / API / MCP 都需要认证。
+// Skill 文本对跨电脑 Agent 公开可读，不含密钥。
 app.use((request, response, next) => {
-  if (!appPassword || request.path === '/api/health') return next();
+  if (!appPassword || request.path === '/api/health' || isPublicSkillRequest(request)) return next();
   const provided = String(request.get('authorization') ?? '');
   const expected = authHeader;
   if (provided.length === expected.length && timingSafeEqual(Buffer.from(provided), Buffer.from(expected))) return next();
@@ -771,18 +772,58 @@ app.get('/api/backup', (_request, response) => {
   return response.send(backup.buffer).once('finish', () => { backup.cleanup?.(); }).once('close', () => { backup.cleanup?.(); });
 });
 
-// 写稿 Skill：设置页引导 Agent 按仓库 skills/ 包执行。
+// 写稿 Skill：设置页引导 Agent 按仓库 skills/ 包执行；提供可跨电脑下载的公开地址。
 app.get('/api/skills', (_request, response) => {
   try {
-    return response.json({ items: listSkills(rootDir) });
+    return response.json({ items: listSkills(rootDir, { publicBase }) });
   } catch (error) {
     return response.status(500).json({ error: `读取 Skill 失败：${error.message}` });
   }
 });
 
+app.get('/api/skills/:id/download/bundle.zip', (request, response) => {
+  let bundle;
+  try {
+    bundle = buildSkillBundleZip(rootDir, request.params.id);
+    if (!bundle) return response.status(404).json({ error: '未找到该 Skill' });
+    response.set('Content-Type', bundle.contentType);
+    response.set('Content-Disposition', `attachment; filename="${bundle.filename}"`);
+    response.set('Content-Length', String(bundle.buffer.length));
+    return response.send(bundle.buffer);
+  } catch (error) {
+    return response.status(500).json({ error: `打包 Skill 失败：${error.message}` });
+  } finally {
+    bundle?.cleanup?.();
+  }
+});
+
+app.get('/api/skills/:id/download/SKILL.md', (request, response) => {
+  try {
+    const file = readSkillFile(rootDir, request.params.id, 'SKILL.md');
+    if (!file) return response.status(404).json({ error: '未找到该 Skill' });
+    response.set('Content-Type', file.contentType);
+    response.set('Content-Disposition', `attachment; filename="${file.filename}"`);
+    return response.send(file.buffer);
+  } catch (error) {
+    return response.status(500).json({ error: `下载 Skill 失败：${error.message}` });
+  }
+});
+
+app.get('/api/skills/:id/download/references/:name', (request, response) => {
+  try {
+    const file = readSkillFile(rootDir, request.params.id, `references/${request.params.name}`);
+    if (!file) return response.status(404).json({ error: '未找到该文件' });
+    response.set('Content-Type', file.contentType);
+    response.set('Content-Disposition', `attachment; filename="${file.filename}"`);
+    return response.send(file.buffer);
+  } catch (error) {
+    return response.status(500).json({ error: `下载 Skill 文件失败：${error.message}` });
+  }
+});
+
 app.get('/api/skills/:id', (request, response) => {
   try {
-    const skill = getSkill(rootDir, request.params.id);
+    const skill = getSkill(rootDir, request.params.id, { publicBase });
     if (!skill) return response.status(404).json({ error: '未找到该 Skill' });
     return response.json(skill);
   } catch (error) {
