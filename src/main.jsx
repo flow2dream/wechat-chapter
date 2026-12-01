@@ -812,20 +812,35 @@ function SettingsPage({ mcpInfo, account, onAccountSaved, notify, onOpenLogs }) 
   const tools = mcpInfo?.tools ?? [];
   return <>
     <SectionTitle title="设置与 MCP" subtitle="账号、公众号接口、数据迁移，以及 Agent 读取数据、提交待审核的接入方式" />
-    <div className="settings-layout"><div className="settings-main">
-      <AccountSection account={account} onSaved={onAccountSaved} notify={notify} />
-      <WechatCredentialSection notify={notify} />
-      <MigrationSection notify={notify} />
-      <section className="settings-section"><div className="settings-heading"><div><h2>高级备份</h2><p>需要单独拿走 JSON 或 SQLite 时再用；换机器优先用上方迁移包。</p></div><DatabaseBackup size={17} /></div>
-        <details className="settings-advanced"><summary><span>导出 JSON / 备份 SQLite</span><ChevronDown size={15} /></summary><div className="settings-data-actions"><a className="button secondary-button" href="/api/export" download><Download size={14} />导出 JSON</a><a className="button secondary-button" href="/api/backup" download><DatabaseBackup size={14} />备份 SQLite</a></div><p className="settings-data-note">导出包含文章、快照、采集记录与设置；不包含密钥与登录态。</p></details>
-      </section>
-      <section className="settings-section mcp-section"><div className="settings-heading"><div><h2>MCP 接入</h2><p>Agent 可读取本机数据并提交到「待审核」；你确认后才写入草稿箱。</p></div><Plug size={17} /></div>
-        <div className="mcp-endpoint-row"><div><span className="mcp-endpoint-label">Streamable HTTP</span><code>{httpUrl}</code></div><button className="button secondary-button" onClick={() => copy(httpUrl, 'HTTP 地址')}><Copy size={14} />复制地址</button></div>
-        <div className="mcp-config-block"><div className="mcp-config-head"><span>stdio 客户端配置</span><button className="button secondary-button" onClick={() => copy(configText, 'MCP 配置')}><Copy size={14} />复制配置</button></div><pre>{configText}</pre></div>
-        <details className="mcp-tool-disclosure"><summary><span>可用工具 · {tools.length} 个</span><ChevronDown size={15} /></summary><div className="mcp-tool-list">{tools.map(tool => <div className="mcp-tool-row" key={tool.name}><code>{tool.name}</code><span>{tool.description}</span></div>)}</div></details>
-        <p className="settings-data-note">服务需先启动。MCP 只走本机 API，不能发布或群发。</p>
-      </section>
-    </div><aside className="settings-side"><div className="policy-header"><div className="policy-icon"><ShieldCheck size={18} /></div><div><strong>数据边界</strong><span>本机保存 · 草稿可写</span></div></div><div className="policy-item"><div><strong>采集</strong><span>扫码登录后台读取，或导入导出文件</span></div></div><div className="policy-item"><div><strong>写入</strong><span>文章与指标进 SQLite；登录 Cookie 只在 DATA_DIR</span></div></div><div className="policy-item"><div><strong>Agent</strong><span>可查询、可投稿待审核；不能发布</span></div></div>{onOpenLogs && <button type="button" className="button secondary-button settings-side-logs" onClick={onOpenLogs}><Terminal size={14} />查看运行日志</button>}<div className="policy-foot"><ShieldCheck size={14} />通过审核后才写草稿</div></aside></div>
+    <div className="settings-layout">
+      <div className="settings-main">
+        <AccountSection account={account} onSaved={onAccountSaved} notify={notify} />
+        <WechatCredentialSection notify={notify} />
+        <MigrationSection notify={notify} />
+        <section className="settings-section">
+          <div className="settings-heading"><div><h2>高级备份</h2><p>需要单独拿走 JSON 或 SQLite 时再用；换机器优先用上方迁移包。</p></div><DatabaseBackup size={17} /></div>
+          <details className="settings-advanced"><summary><span>导出 JSON / 备份 SQLite</span><ChevronDown size={15} /></summary><div className="settings-data-actions"><a className="button secondary-button" href="/api/export" download><Download size={14} />导出 JSON</a><a className="button secondary-button" href="/api/backup" download><DatabaseBackup size={14} />备份 SQLite</a></div><p className="settings-data-note">导出包含文章、快照、采集记录与设置；不包含密钥与登录态。</p></details>
+        </section>
+      </div>
+      <aside className="settings-side">
+        <section className="settings-section mcp-section">
+          <div className="settings-heading"><div><h2>MCP 接入</h2><p>Agent 可读取本机数据并提交到「待审核」；你确认后才写入草稿箱。</p></div><Plug size={17} /></div>
+          <div className="mcp-endpoint-row"><div><span className="mcp-endpoint-label">Streamable HTTP</span><code>{httpUrl}</code></div><button className="button secondary-button" onClick={() => copy(httpUrl, 'HTTP 地址')}><Copy size={14} />复制地址</button></div>
+          <div className="mcp-config-block"><div className="mcp-config-head"><span>stdio 客户端配置</span><button className="button secondary-button" onClick={() => copy(configText, 'MCP 配置')}><Copy size={14} />复制配置</button></div><pre>{configText}</pre></div>
+          <details className="mcp-tool-disclosure"><summary><span>可用工具 · {tools.length} 个</span><ChevronDown size={15} /></summary><div className="mcp-tool-list">{tools.map(tool => <div className="mcp-tool-row" key={tool.name}><code>{tool.name}</code><span>{tool.description}</span></div>)}</div></details>
+          <p className="settings-data-note">服务需先启动。MCP 只走本机 API，不能发布或群发。</p>
+        </section>
+        <section className="settings-section settings-policy">
+          <div className="policy-header"><div className="policy-icon"><ShieldCheck size={18} /></div><div><strong>数据边界</strong><span>本机保存 · 草稿可写 · 审核后才写草稿</span></div></div>
+          <div className="policy-grid">
+            <div className="policy-item"><strong>采集</strong><span>扫码登录后台读取，或导入导出文件</span></div>
+            <div className="policy-item"><strong>写入</strong><span>文章与指标进 SQLite；登录 Cookie 只在 DATA_DIR</span></div>
+            <div className="policy-item"><strong>Agent</strong><span>可查询、可投稿待审核；不能发布或群发</span></div>
+          </div>
+          {onOpenLogs && <button type="button" className="button secondary-button settings-side-logs" onClick={onOpenLogs}><Terminal size={14} />查看运行日志</button>}
+        </section>
+      </aside>
+    </div>
   </>;
 }
 
