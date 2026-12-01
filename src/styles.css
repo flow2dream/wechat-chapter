@@ -405,14 +405,6 @@ kbd { flex-shrink: 0; padding: 2px 4px; border: 1px solid #e4e9e5; border-radius
 .settings-heading { display: flex; align-items: start; justify-content: space-between; gap: 13px; margin-bottom: 17px; }
 .settings-heading h2 { margin: 0 0 5px; font-size: 14px; font-weight: 650; }
 .settings-heading p { margin: 0; color: #89958d; font-size: 12px; }
-.account-preview { display: flex; align-items: center; gap: 12px; margin: 0 0 16px; padding: 12px 14px; border: 1px dashed #d7e1d9; border-radius: 10px; background: #f7faf7; }
-.account-preview-label { flex: 0 0 auto; color: #8a968d; font-size: 11px; font-weight: 600; letter-spacing: .04em; }
-.account-preview-chip { min-width: 0; display: inline-flex; align-items: center; gap: 10px; padding: 8px 12px 8px 8px; border: 1px solid #e2ebe4; border-radius: 10px; background: #fff; }
-.account-preview-chip .workspace-avatar { width: 28px; height: 28px; font-size: 12px; }
-.account-preview-chip .workspace-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.account-preview-chip .workspace-copy strong { font-size: 13px; color: #2f3f35; }
-.account-preview-chip .workspace-copy small { color: #8a968d; font-size: 11px; }
-.form-field small { color: #8a968d; font-size: 11px; font-weight: 400; line-height: 1.5; }
 .account-state { display: inline-flex; align-items: center; gap: 6px; padding: 5px 7px; color: #8c7959; background: #fbf5eb; border-radius: 5px; font-size: 11px; white-space: nowrap; }
 .account-state i { width: 5px; height: 5px; background: #d29a52; }
 .account-state.is-connected { color: #4e805a; background: #edf6ef; }.account-state.is-connected i { background: #4c9b63; }
