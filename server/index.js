@@ -298,6 +298,8 @@ app.get('/api/wechat/publisher', (_request, response) => response.json({
   appIdHint: wechatPublisher.appId ? `****${String(wechatPublisher.appId).slice(-4)}` : '',
   credentialSource: wechatCredentialSource,
   thumbMediaIdConfigured: Boolean(wechatPublisher.thumbMediaId),
+  thumbMediaId: wechatPublisher.thumbMediaId || '',
+  defaultMediaId: wechatPublisher.thumbMediaId || '',
   covers: listWechatCovers(store),
   drafts: store.wechatDrafts({ limit: 50 }),
 }));

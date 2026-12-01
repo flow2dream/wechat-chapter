@@ -51,12 +51,13 @@ export async function uploadWechatDraft({ publisher, store, input, actor = 'work
   const result = await publisher.execute('createDraft', { article: prepared.article });
   const mediaId = String(result.draftId ?? '').trim();
   if (!mediaId) throw new Error('公众号接口没有返回草稿 media_id');
+  const resolvedCover = String(result.thumbMediaId ?? prepared.article.cover ?? '').trim();
   const draft = {
     mediaId,
     title: prepared.article.title,
     author: prepared.article.author,
     digest: prepared.article.digest,
-    cover: prepared.article.cover,
+    cover: resolvedCover,
     content: prepared.article.content,
     contentLength: prepared.article.content.length,
     warnings: prepared.warnings,
@@ -74,5 +75,5 @@ export async function uploadWechatDraft({ publisher, store, input, actor = 'work
     detail: `${prepared.article.title} · ${prepared.article.content.length} 字符${prepared.strippedImageCount ? ` · 跳过 ${prepared.strippedImageCount} 张外链图片` : ''}`,
     createdAt: draft.createdAt,
   });
-  return { mediaId, draft, warnings: prepared.warnings, mode: result.mode ?? 'live' };
+  return { mediaId, draft, warnings: prepared.warnings, mode: result.mode ?? 'live', thumbMediaId: resolvedCover };
 }

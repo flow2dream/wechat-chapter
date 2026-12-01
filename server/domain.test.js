@@ -98,14 +98,14 @@ test('WeChat publisher creates a real draft through the official API', async () 
   const result = await publisher.execute('createDraft', { article: {
     title: '文章标题', author: '作者', digest: '摘要', content: '# 文章标题\n\n## 正文\n\n**重点** [来源](https://example.test/source) `code` <script>alert(1)</script>',
   } });
-  assert.deepEqual(result, { draftId: 'draft-media', mode: 'live' });
+  assert.deepEqual(result, { draftId: 'draft-media', thumbMediaId: 'cover-media', mode: 'live' });
   assert.equal(requests[1].url.pathname, '/cgi-bin/draft/add');
   const body = JSON.parse(requests[1].options.body);
   assert.equal(body.articles[0].thumb_media_id, 'cover-media');
   assert.doesNotMatch(body.articles[0].content, /<script|alert\(1\)/);
-  assert.match(body.articles[0].content, /<strong>重点<\/strong>/);
-  assert.match(body.articles[0].content, /<a href="https:\/\/example.test\/source">来源<\/a>/);
-  assert.match(body.articles[0].content, /<code>code<\/code>/);
+  assert.match(body.articles[0].content, /<strong[^>]*>重点<\/strong>/);
+  assert.match(body.articles[0].content, /<a href="https:\/\/example.test\/source"[^>]*>来源<\/a>/);
+  assert.match(body.articles[0].content, /<code[^>]*>code<\/code>/);
   const html = markdownToWechatHtml([
     '# Article title',
     '',

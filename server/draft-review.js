@@ -143,8 +143,13 @@ export async function approveWechatSubmission({ store, publisher, id, actor = 'w
     approvalsInFlight.delete(submission.id);
   }
   const now = new Date().toISOString();
+  const resolvedCover = String(result.thumbMediaId || result.draft?.cover || submission.article?.cover || '').trim();
   const updated = store.saveWechatSubmission({
     ...submission,
+    article: {
+      ...submission.article,
+      cover: resolvedCover || submission.article?.cover || '',
+    },
     status: 'uploaded',
     mediaId: result.mediaId,
     warnings: result.warnings ?? submission.warnings,

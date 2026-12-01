@@ -2201,11 +2201,25 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .review-preview-headrow .review-preview-meta { margin-bottom: 0; }
 .review-editor { padding: 18px 22px 0; }
 .review-content-input { min-height: 300px; }
+.review-cover-preview { margin: 14px 22px 0; padding: 13px 14px; border: 1px solid #e5ede7; border-radius: 10px; background: #fbfdfb; }
+.review-cover-preview-head { display: flex; align-items: start; justify-content: space-between; gap: 12px; color: #477a5a; }
+.review-cover-preview-head strong { display: block; color: #2d4a39; font-size: 13px; }
+.review-cover-preview-head span { display: block; margin-top: 3px; color: #8b9890; font-size: 11px; line-height: 1.55; }
+.review-cover-preview-card { margin-top: 11px; display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 12px; align-items: center; }
+.review-cover-preview-card img, .review-cover-preview-fallback { width: 132px; height: 84px; border-radius: 7px; object-fit: cover; background: #eef2ef; }
+.review-cover-preview-fallback { display: grid; place-items: center; color: #7f8c83; }
+.review-cover-preview-card strong { display: block; color: #2d4a39; font-size: 13px; }
+.review-cover-preview-card span { display: block; margin-top: 4px; color: #8b9890; font-size: 11px; line-height: 1.5; }
 .review-cover-editor { margin-top: 14px; padding: 13px; border: 1px solid #e5ede7; border-radius: 8px; background: #fbfdfb; }
 .review-cover-head { display: flex; align-items: start; justify-content: space-between; gap: 12px; color: #477a5a; }
 .review-cover-head > div { display: flex; flex-direction: column; gap: 4px; }
 .review-cover-head strong { color: #2d4a39; font-size: 13px; }
 .review-cover-head span { color: #8b9890; font-size: 11px; line-height: 1.6; }
+@media (max-width: 560px) {
+  .review-cover-preview { margin: 12px 15px 0; }
+  .review-cover-preview-card { grid-template-columns: 104px minmax(0, 1fr); }
+  .review-cover-preview-card img, .review-cover-preview-fallback { width: 104px; height: 68px; }
+}
 .review-cover-editor .draft-cover-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .review-cover-editor .draft-cover-upload { margin-top: 10px; }
 .review-media-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 12px; }

@@ -17,7 +17,7 @@ export function renderArticle(article,{resolveImage=url=>url,preview=false}={}) 
    const clean={};if(tag==='a'){clean.href=attrs.href;clean.rel='noreferrer';}
    if(tag==='img'){
     const url=attrs.src||'';
-    if(!/^\/api\/media\/[a-f0-9-]+\/file$/.test(url)&&!/^https:\/\/(?:[a-z0-9-]+\.)*qpic\.cn\//i.test(url))return {tagName:'p',attribs:{},text:'[图片尚未导入素材库]'};
+    if(!/^\/api\/media\/[a-f0-9-]+(?:\/file)?(?:\?.*)?$/i.test(url)&&!/^https:\/\/(?:[a-z0-9-]+\.)*qpic\.cn\//i.test(url))return {tagName:'p',attribs:{},text:'[图片尚未导入素材库]'};
     clean.src=resolveImage(url);clean.alt=attrs.alt||'';if(attrs.title)clean.title=attrs.title;
    }
    if(styles[tag])clean.style=styles[tag];return {tagName:tag,attribs:clean};
