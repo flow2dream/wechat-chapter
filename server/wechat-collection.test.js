@@ -1,12 +1,35 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { filterWechatItemsByDays, normalizeCollectionDays, uniqueWechatMetrics } from './wechat/collection.mjs';
+import { filterWechatItemsByDays, hasExistingWechatContent, normalizeCollectionDays, resolveCollectionDays, uniqueWechatMetrics } from './wechat/collection.mjs';
 
 test('collection days support all history and bounded recent ranges', () => {
   assert.equal(normalizeCollectionDays(null), null);
   assert.equal(normalizeCollectionDays('30'), 30);
   assert.throws(() => normalizeCollectionDays(0), /1 到 3650/);
   assert.throws(() => normalizeCollectionDays(3651), /1 到 3650/);
+});
+
+test('first collection always resolves to full history even if days were requested', () => {
+  assert.equal(resolveCollectionDays(180, { hasExistingContent: false }), null);
+  assert.equal(resolveCollectionDays('90', { hasExistingContent: false }), null);
+  assert.equal(resolveCollectionDays(30, { hasExistingContent: true }), 30);
+  assert.equal(resolveCollectionDays('all', { hasExistingContent: true }), null);
+});
+
+test('hasExistingWechatContent checks local store by page type', () => {
+  const store = {
+    wechatContents({ pageType = '', limit = 1 } = {}) {
+      const rows = [
+        { title: '已发表', pageType: 'published' },
+        { title: '草稿', pageType: 'drafts' },
+      ];
+      return rows.filter(row => !pageType || row.pageType === pageType).slice(0, limit);
+    },
+  };
+  assert.equal(hasExistingWechatContent(store, 'published'), true);
+  assert.equal(hasExistingWechatContent(store, 'analytics'), false);
+  assert.equal(hasExistingWechatContent(store, ''), true);
+  assert.equal(hasExistingWechatContent(null, 'published'), false);
 });
 
 test('recent collection filters old dated articles and retains undated items explicitly', () => {

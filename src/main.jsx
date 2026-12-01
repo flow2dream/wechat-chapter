@@ -192,7 +192,8 @@ function App() {
       const result = state.collection?.result;
       if (!result) throw new Error('采集结束但没有返回结果');
       await refresh();
-      const scopeLabel = days ? `最近 ${days} 天` : '全部历史';
+      const effectiveDays = state.collection?.days ?? days;
+      const scopeLabel = effectiveDays ? `最近 ${effectiveDays} 天` : '全部历史';
       const caveat = [result.filteredOutCount ? `范围外 ${result.filteredOutCount} 篇` : '', result.undatedCount ? `${result.undatedCount} 条日期未知` : '', result.capped ? '已达到采集保护上限' : ''].filter(Boolean).join('；');
       setToast(`已保存${scopeLabel}采集：${result.itemCount ?? 0} 篇，${result.pageCount ?? 1} 屏，新增 ${result.insertedCount ?? 0}，更新 ${result.updatedCount ?? 0}${caveat ? `；${caveat}` : ''}`);
     } catch (error) { setWechatError(error.message); }
@@ -320,8 +321,9 @@ function ArticlesPage({ externalQuery, onQueryChange, status, progress, busy, er
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [pageTypeOption, setPageTypeOption] = useState('published');
-  const [rangeMode, setRangeMode] = useState('recent');
+  const [rangeMode, setRangeMode] = useState('all');
   const [days, setDays] = useState(90);
+  const [rangeInitialized, setRangeInitialized] = useState(false);
   const importInputRef = useRef(null);
 
   useEffect(() => { setKeyword(externalQuery ?? ''); }, [externalQuery]);
@@ -347,6 +349,12 @@ function ArticlesPage({ externalQuery, onQueryChange, status, progress, busy, er
       .finally(() => { if (!stopped) setLoading(false); });
     return () => { stopped = true; };
   }, [applied, pageType, sort, page]);
+  // 尚无本地文章时默认「全部」；已有数据后改为「最近」，方便日常增量更新。
+  useEffect(() => {
+    if (loading || rangeInitialized || applied || pageType) return;
+    if (result.total > 0) setRangeMode('recent');
+    setRangeInitialized(true);
+  }, [loading, rangeInitialized, applied, pageType, result.total]);
 
   const totalPages = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
@@ -356,7 +364,8 @@ function ArticlesPage({ externalQuery, onQueryChange, status, progress, busy, er
     connecting: '正在连接已登录的公众号会话', navigating: '正在后台定位文章列表', loading_list: '正在等待文章列表加载',
     reading: `正在读取第 ${progress?.page ?? 0} 屏`, saving: `正在保存 ${progress?.saved ?? 0} / ${progress?.items ?? 0} 篇`, complete: '采集完成，正在刷新数据',
   }[progress?.phase] || '正在启动采集';
-  const selectedDays = rangeMode === 'recent' ? Number(days) : null;
+  const isFirstCollection = !loading && rangeInitialized && result.total === 0 && !applied && !pageType;
+  const selectedDays = isFirstCollection || rangeMode === 'all' ? null : Number(days);
   const summary = result.summary;
   const loggedIn = Boolean(status?.loggedIn);
 
@@ -365,15 +374,16 @@ function ArticlesPage({ externalQuery, onQueryChange, status, progress, busy, er
       <div className="wechat-toolbar-actions collection-toolbar">
         <button className="button secondary-button" onClick={() => importInputRef.current?.click()} disabled={busy}><Upload size={14} />导入文件</button>
         <input ref={importInputRef} type="file" accept=".csv,.xlsx,.xls" hidden onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) onImportCsv(file, pageTypeOption, selectedDays); }} />
-        <button className="button primary-button" onClick={() => onSync(pageTypeOption, selectedDays)} disabled={!status.supported || busy || !loggedIn || (rangeMode === 'recent' && (!Number.isInteger(selectedDays) || selectedDays < 1))}>{busy ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}{result.total ? '更新数据' : '开始采集'}</button>
+        <button className="button primary-button" onClick={() => onSync(pageTypeOption, selectedDays)} disabled={!status.supported || busy || !loggedIn || (rangeMode === 'recent' && !isFirstCollection && (!Number.isInteger(selectedDays) || selectedDays < 1))}>{busy ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}{result.total ? '更新数据' : '开始采集'}</button>
       </div>
     } />
     <div className="collection-bar" aria-label="采集范围">
       <label className="collection-bar-field"><span>内容类型</span><select className="wechat-page-type" aria-label="读取或导入类型" value={pageTypeOption} onChange={event => setPageTypeOption(event.target.value)} disabled={!status.supported || busy}><option value="published">已发表文章</option><option value="drafts">草稿箱</option><option value="analytics">数据分析</option><option value="">自动识别</option></select></label>
-      <div className="collection-bar-field"><span>时间范围</span><div className="wechat-range-control" role="group" aria-label="采集时间范围"><button type="button" className={rangeMode === 'all' ? 'selected' : ''} onClick={() => setRangeMode('all')} aria-pressed={rangeMode === 'all'} disabled={busy}>全部</button><button type="button" className={rangeMode === 'recent' ? 'selected' : ''} onClick={() => setRangeMode('recent')} aria-pressed={rangeMode === 'recent'} disabled={busy}>最近</button>{rangeMode === 'recent' && <><input aria-label="最近天数" type="number" min="1" max="3650" step="1" value={days} onChange={event => setDays(Math.max(1, Math.min(3650, Number(event.target.value) || 1)))} disabled={busy} /><span>天</span></>}</div></div>
+      <div className="collection-bar-field"><span>时间范围</span><div className="wechat-range-control" role="group" aria-label="采集时间范围"><button type="button" className={(isFirstCollection || rangeMode === 'all') ? 'selected' : ''} onClick={() => setRangeMode('all')} aria-pressed={isFirstCollection || rangeMode === 'all'} disabled={busy || isFirstCollection}>全部</button><button type="button" className={!isFirstCollection && rangeMode === 'recent' ? 'selected' : ''} onClick={() => setRangeMode('recent')} aria-pressed={!isFirstCollection && rangeMode === 'recent'} disabled={busy || isFirstCollection}>最近</button>{!isFirstCollection && rangeMode === 'recent' && <><input aria-label="最近天数" type="number" min="1" max="3650" step="1" value={days} onChange={event => setDays(Math.max(1, Math.min(3650, Number(event.target.value) || 1)))} disabled={busy} /><span>天</span></>}</div></div>
+      {isFirstCollection ? <div className="collection-login-hint"><CircleHelp size={14} /><span>首次采集将自动获取公众号后台的全部历史文章，之后可改用「最近」做增量更新。</span></div> : null}
       {!loggedIn && <div className="collection-login-hint"><CircleHelp size={14} /><span>采集前需要先登录公众号后台</span><button type="button" className="text-action" onClick={onOpenAdmin}>去登录<ChevronRight size={14} /></button></div>}
     </div>
-    {busy && <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{progressLabel}</strong><span>已发现 {progress?.items ?? 0} 篇</span><span className="wechat-progress-scope">范围：{selectedDays ? `最近 ${selectedDays} 天` : '全部历史'}</span></div><div className="wechat-progress-track"><i /></div></section>}
+    {busy && <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{progressLabel}</strong><span>已发现 {progress?.items ?? 0} 篇</span><span className="wechat-progress-scope">范围：{selectedDays ? `最近 ${selectedDays} 天` : (isFirstCollection ? '首次全量' : '全部历史')}</span></div><div className="wechat-progress-track"><i /></div></section>}
     {error && <div className="wechat-error"><CircleHelp size={15} /><span>{error}</span></div>}
     {summary && summary.articles > 0 && <div className="article-summary-strip"><span>本筛选共 {summary.articles} 篇</span><span>阅读次数 <strong>{summary.reads?.value?.toLocaleString('zh-CN') ?? '—'}</strong></span><span>阅读人数 <strong>{summary.readers?.value?.toLocaleString('zh-CN') ?? '—'}</strong></span><span>点赞 <strong>{summary.likes?.value?.toLocaleString('zh-CN') ?? '—'}</strong></span><span>分享 <strong>{summary.shares?.value?.toLocaleString('zh-CN') ?? '—'}</strong></span></div>}
     <section className="wechat-content-section">
@@ -401,7 +411,7 @@ function ArticlesPage({ externalQuery, onQueryChange, status, progress, busy, er
           </div>
         </div>
         {result.total > PAGE_SIZE && <nav className="content-pagination" aria-label="文章分页"><span aria-live="polite">共 {result.total} 篇 · 第 {currentPage} / {totalPages} 页</span><div className="pagination-controls"><button className="button secondary-button" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>上一页</button>{pageNumbers.map((item, index) => <React.Fragment key={item}>{index > 0 && item - pageNumbers[index - 1] > 1 && <span className="pagination-ellipsis" aria-hidden="true">…</span>}<button className={`button pagination-number ${item === currentPage ? 'is-current' : ''}`} aria-current={item === currentPage ? 'page' : undefined} onClick={() => setPage(item)}>{item}</button></React.Fragment>)}<button className="button secondary-button" disabled={currentPage >= totalPages} onClick={() => setPage(currentPage + 1)}>下一页</button></div></nav>}
-      </> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>{applied || pageType ? '没有匹配的文章' : '还没有采集的文章'}</strong><span>{applied || pageType ? '试试其他关键词或切换内容类型。' : loggedIn ? '选择上方采集范围后点击「开始采集」，或导入 CSV/XLSX。' : '先登录公众号后台，再开始采集；也可以直接导入导出文件。'}</span></div>}
+      </> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>{applied || pageType ? '没有匹配的文章' : '还没有采集的文章'}</strong><span>{applied || pageType ? '试试其他关键词或切换内容类型。' : loggedIn ? '首次点击「开始采集」会自动拉取公众号后台全部历史；也可以导入 CSV/XLSX。' : '先登录公众号后台，再开始采集；也可以直接导入导出文件。'}</span></div>}
     </section>
   </div>;
 }

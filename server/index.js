@@ -21,6 +21,7 @@ import { exportMigrationPackage, importMigrationPackage } from './migration.js';
 import { loadWechatCredentials, saveWechatCredentials } from './wechat-credentials.js';
 import { readMedia } from './article-media.js';
 import { parseWechatSpreadsheet } from './wechat/csv.mjs';
+import { hasExistingWechatContent, resolveCollectionDays } from './wechat/collection.mjs';
 import { createUpdateService } from './app-update.js';
 
 const app = express();
@@ -500,12 +501,19 @@ app.get('/api/wechat/browser/qr', async (_request, response) => {
 app.post('/api/wechat/collect', async (request, response) => {
   try {
     const pageType = String(request.body?.pageType ?? '');
+    const hasExistingContent = hasExistingWechatContent(store, pageType);
+    const days = resolveCollectionDays(request.body?.days ?? null, { hasExistingContent });
     const state = await wechatBrowser.startCollection({
       pageType,
-      days: request.body?.days ?? null,
+      days,
       save: payload => saveWechatCollection(payload),
     });
-    return response.status(202).json({ started: true, ...state });
+    return response.status(202).json({
+      started: true,
+      firstCollection: !hasExistingContent,
+      days,
+      ...state,
+    });
   } catch (error) {
     return response.status(error.code === 'WECHAT_COLLECT_BUSY' || error.code === 'INVALID_PAGE_TYPE' ? 409 : 400).json({ error: error.message || '采集任务启动失败', action: error.action ?? '' });
   }
@@ -519,10 +527,12 @@ app.post('/api/wechat/import', express.raw({
     if (!Buffer.isBuffer(request.body) || !request.body.length) throw new Error('请选择 CSV 或 XLSX 文件');
     const pageType = String(request.query.pageType ?? '');
     const fileName = String(request.query.name ?? 'import.csv').slice(0, 180);
-    const payload = parseWechatSpreadsheet(request.body, { fileName, pageType, days: request.query.days ?? null });
+    const hasExistingContent = hasExistingWechatContent(store, pageType);
+    const days = resolveCollectionDays(request.query.days ?? null, { hasExistingContent });
+    const payload = parseWechatSpreadsheet(request.body, { fileName, pageType, days });
     if (!payload.items.length) throw new Error('文件中没有符合范围的文章');
     const result = saveWechatCollection(payload);
-    return response.status(201).json(result);
+    return response.status(201).json({ ...result, firstCollection: !hasExistingContent, days });
   } catch (error) {
     return response.status(400).json({ error: error.message || '文件导入失败' });
   }

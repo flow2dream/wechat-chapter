@@ -9,6 +9,18 @@ export function normalizeCollectionDays(value) {
   return days;
 }
 
+/** 首次采集（该类型尚无本地文章）时忽略「最近 N 天」，直接拉网站全部历史。 */
+export function resolveCollectionDays(requestedDays, { hasExistingContent = false } = {}) {
+  if (!hasExistingContent) return null;
+  return normalizeCollectionDays(requestedDays);
+}
+
+export function hasExistingWechatContent(store, pageType = '') {
+  if (!store || typeof store.wechatContents !== 'function') return false;
+  const type = ['published', 'drafts', 'analytics'].includes(pageType) ? pageType : '';
+  return store.wechatContents({ pageType: type, limit: 1 }).length > 0;
+}
+
 export function filterWechatItemsByDays(items, days, capturedAt = new Date().toISOString()) {
   const range = normalizeCollectionDays(days);
   if (range === null) return { items, filteredOutCount: 0, undatedCount: 0 };
