@@ -230,7 +230,7 @@ function App() {
   return <div className={`app-shell app-shell-wechat ${page === 'admin' ? 'app-shell-wechat-admin' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
     <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
       <div className="brand-row"><div className="brand-mark"><Layers3 size={19} strokeWidth={2.3} /></div><span className="brand-name">稿序数据台</span><button className="icon-button sidebar-collapse" aria-label={sidebarCollapsed ? '展开侧栏' : '收起侧栏'} onClick={() => setSidebarCollapsed(value => !value)}><PanelLeftClose size={17} /></button></div>
-      <button className="workspace-switch" type="button" title="账号与设置" onClick={() => choosePage('settings')}><span className="workspace-avatar">{(account?.name || '公').slice(0, 1)}</span><span className="workspace-copy"><strong>{account?.name || '我的公众号'}</strong><small>{account?.type || '公众号'} · 本机数据</small></span><Settings2 size={15} /></button>
+      <button className="workspace-switch" type="button" title="设置与 MCP" onClick={() => choosePage('settings')}><span className="workspace-avatar">{(account?.name || '公').slice(0, 1)}</span><span className="workspace-copy"><strong>{account?.name || '我的公众号'}</strong><small>{account?.type || '公众号'} · 本机数据</small></span><Settings2 size={15} /></button>
       <button className="create-task" type="button" aria-label="采集公众号数据" title="采集公众号数据" onClick={() => choosePage('articles')}><Download size={16} /><span className="create-label">采集数据</span></button>
       <nav className="sidebar-nav" aria-label="主导航"><div className="nav-group"><div className="nav-heading">数据</div>{navItems.map(item => {
         const Icon = item.icon;
@@ -246,7 +246,7 @@ function App() {
         {page === 'articles' && <ArticlesPage externalQuery={query} onQueryChange={setQuery} status={wechatStatus} progress={wechatProgress} busy={wechatBusy} error={wechatError} onOpenAdmin={() => choosePage('admin')} onSync={syncWechatPage} onImportCsv={importWechatCsv} onOpenArticle={setSelectedArticleId} />}
         {page === 'sync' && <SyncPage runs={syncRuns} status={wechatStatus} onRefresh={() => refresh().then(() => setToast('采集记录已刷新')).catch(error => setToast(error.message, 'error'))} onCollect={() => choosePage('articles')} onSaveSchedule={saveCollectSchedule} notify={setToast} />}
         {page === 'review' && <ReviewPage notify={setToast} onOpenSettings={() => choosePage('settings')} />}
-        {page === 'settings' && <SettingsPage mcpInfo={mcpInfo} account={account} onAccountSaved={setAccount} notify={setToast} onOpenLogs={() => choosePage('logs')} />}
+        {page === 'settings' && <SettingsPage mcpInfo={mcpInfo} notify={setToast} onOpenLogs={() => choosePage('logs')} />}
         {page === 'logs' && <LogsPage />}
         {page === 'admin' && <WechatAdminPage status={wechatStatus} error={wechatError} busy={wechatBusy} onOpen={openWechatLogin} onReload={reloadWechatLogin} onClose={closeWechat} onSignOut={signOutWechat} />}
       </div>
@@ -676,49 +676,6 @@ function SyncPage({ runs, status, onRefresh, onCollect, onSaveSchedule, notify }
   </>;
 }
 
-function AccountSection({ account, onSaved, notify }) {
-  const [name, setName] = useState(account?.name ?? '我的公众号');
-  const [type, setType] = useState(account?.type ?? '订阅号');
-  const [profile, setProfile] = useState(account?.profile ?? '');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    setName(account?.name ?? '我的公众号');
-    setType(account?.type ?? '订阅号');
-    setProfile(account?.profile ?? '');
-  }, [account?.name, account?.type, account?.profile]);
-  const previewName = name.trim() || '我的公众号';
-  const dirty = name.trim() !== (account?.name ?? '我的公众号')
-    || type !== (account?.type ?? '订阅号')
-    || profile !== (account?.profile ?? '');
-  const save = async () => {
-    setSaving(true); setError('');
-    try {
-      const saved = await api('/settings/account', { method: 'PUT', body: { name, type, profile } });
-      onSaved?.(saved);
-      notify?.('工作区显示名已更新');
-    } catch (err) { setError(err.message); }
-    finally { setSaving(false); }
-  };
-  return <section className="settings-section" id="account-settings">
-    <div className="settings-heading"><div><h2>工作区显示名</h2><p>只改本机侧栏、面包屑和概览标题；不改公众号后台，也不影响采集登录。</p></div></div>
-    {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
-    <div className="account-preview" aria-hidden="true">
-      <span className="account-preview-label">预览</span>
-      <div className="account-preview-chip">
-        <span className="workspace-avatar">{previewName.slice(0, 1)}</span>
-        <span className="workspace-copy"><strong>{previewName}</strong><small>{type} · 本机数据</small></span>
-      </div>
-    </div>
-    <div className="form-grid">
-      <label className="form-field"><span>显示名称</span><input value={name} maxLength={80} disabled={saving} onChange={event => setName(event.target.value)} placeholder="我的公众号" /></label>
-      <label className="form-field"><span>账号类型</span><select value={type} disabled={saving} onChange={event => setType(event.target.value)}><option value="订阅号">订阅号</option><option value="服务号">服务号</option></select></label>
-      <label className="form-field full-field"><span>账号备注（可选，给 Agent）</span><input value={profile} maxLength={500} disabled={saving} onChange={event => setProfile(event.target.value)} placeholder="例如：科技评论 / 本地生活；MCP 的 wechat_get_account 会读到" /><small>写入本机设置，随迁移包带走；采集与草稿接口不依赖这项。</small></label>
-    </div>
-    <div className="settings-save"><span>{dirty ? '有未保存的修改' : '已与侧栏同步'}</span><button className="button primary-button" onClick={save} disabled={saving || !name.trim() || !dirty}>{saving ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}保存显示名</button></div>
-  </section>;
-}
-
 function WechatCredentialSection({ notify }) {
   const [status, setStatus] = useState(null);
   const [appId, setAppId] = useState('');
@@ -798,7 +755,7 @@ function MigrationSection({ notify }) {
   </section>;
 }
 
-function SettingsPage({ mcpInfo, account, onAccountSaved, notify, onOpenLogs }) {
+function SettingsPage({ mcpInfo, notify, onOpenLogs }) {
   const stdio = mcpInfo?.transports?.stdio;
   const httpUrl = useMemo(() => {
     const raw = String(mcpInfo?.transports?.http?.url ?? '').trim();
@@ -822,10 +779,9 @@ function SettingsPage({ mcpInfo, account, onAccountSaved, notify, onOpenLogs }) 
   };
   const tools = mcpInfo?.tools ?? [];
   return <>
-    <SectionTitle title="设置与 MCP" subtitle="账号、公众号接口、数据迁移，以及 Agent 读取数据、提交待审核的接入方式" />
+    <SectionTitle title="设置与 MCP" subtitle="公众号接口、数据迁移，以及 Agent 读取数据、提交待审核的接入方式" />
     <div className="settings-layout">
       <div className="settings-main">
-        <AccountSection account={account} onSaved={onAccountSaved} notify={notify} />
         <WechatCredentialSection notify={notify} />
         <MigrationSection notify={notify} />
         <section className="settings-section">
