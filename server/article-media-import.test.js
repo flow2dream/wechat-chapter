@@ -8,11 +8,11 @@ import { importMediaFromUrl, readMedia } from './article-media.js';
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j9ZkAAAAASUVORK5CYII=', 'base64');
 const response = (body, init = {}) => new Response(body, { status: 200, headers: { 'Content-Type': 'image/png' }, ...init });
 
-function withTempData(fn) {
+async function withTempData(fn) {
   const previous = process.env.DATA_DIR;
   const dir = mkdtempSync(join(tmpdir(), 'media-import-'));
   process.env.DATA_DIR = dir;
-  try { return fn(dir); }
+  try { return await fn(dir); }
   finally {
     rmSync(dir, { recursive: true, force: true });
     if (previous === undefined) delete process.env.DATA_DIR;

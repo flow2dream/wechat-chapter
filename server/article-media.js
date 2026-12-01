@@ -1,7 +1,8 @@
-import {mkdirSync,writeFileSync,readFileSync,readdirSync,existsSync} from 'node:fs';
+import {mkdirSync,writeFileSync,readFileSync,readdirSync,existsSync,unlinkSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 const root=()=>resolve(process.env.DATA_DIR||'data','article-media');
+const mediaIdPattern=/^[a-f0-9-]{36}$/;
 export function saveMedia(buffer,{name='图片',caption='',source='用户上传'}={}) {
  if(!Buffer.isBuffer(buffer)||buffer.length>8*1024*1024||buffer.length<12)throw new Error('图片须为 8MB 以内的 PNG/JPEG');
  const png=buffer.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]));const jpeg=buffer[0]===255&&buffer[1]===216&&buffer[2]===255;
@@ -10,9 +11,27 @@ export function saveMedia(buffer,{name='图片',caption='',source='用户上传'
  const item={id,name:String(name).slice(0,100),caption:String(caption).slice(0,300),source:String(source).slice(0,300),mime,size:buffer.length,url:`/api/media/${id}/file`,createdAt:new Date().toISOString()};
  writeFileSync(resolve(root(),id),buffer);writeFileSync(resolve(root(),id+'.json'),JSON.stringify(item));return item;
 }
-export function getMedia(id) {if(!/^[a-f0-9-]{36}$/.test(id))throw new Error('素材 ID 无效');return JSON.parse(readFileSync(resolve(root(),id+'.json'),'utf8'));}
+export function getMedia(id) {if(!mediaIdPattern.test(id))throw new Error('素材 ID 无效');return JSON.parse(readFileSync(resolve(root(),id+'.json'),'utf8'));}
 export function readMedia(id){const item=getMedia(id);return {...item,buffer:readFileSync(resolve(root(),id))};}
 export function listMedia(){if(!existsSync(root()))return [];return readdirSync(root()).filter(name=>name.endsWith('.json')).map(name=>JSON.parse(readFileSync(resolve(root(),name),'utf8'))).sort((a,b)=>b.createdAt.localeCompare(a.createdAt));}
+export function deleteMedia(id){
+ if(!mediaIdPattern.test(String(id??'')))throw new Error('素材 ID 无效');
+ const meta=resolve(root(),`${id}.json`);
+ const file=resolve(root(),id);
+ if(!existsSync(meta)&&!existsSync(file))throw new Error('素材不存在');
+ const item=existsSync(meta)?JSON.parse(readFileSync(meta,'utf8')):{id};
+ if(existsSync(file))unlinkSync(file);
+ if(existsSync(meta))unlinkSync(meta);
+ return item;
+}
+/** 从封面引用或正文路径里抽出本机素材 ID。 */
+export function extractLocalMediaId(value=''){
+ const text=String(value??'').trim();
+ if(mediaIdPattern.test(text))return text;
+ const match=text.match(/\/api\/media\/([a-f0-9-]{36})(?:\/file)?(?:\?.*)?$/i);
+ return match?.[1]||'';
+}
+export function mediaMarkdown(item){const caption=(item.caption||item.name).replace(/[\[\]\\\r\n]/g,' ');return `![${caption}](${item.url})\n\n*${caption}${item.source?' · '+item.source.replace(/[\[\]\\\r\n]/g,' '):''}*`;}
 
 
 /**
@@ -52,5 +71,3 @@ export async function importMediaFromUrl(rawUrl, { name = '网络图片', captio
   }
   throw new Error('图片跳转次数过多，已取消导入');
 }
-
-export function mediaMarkdown(item){const caption=(item.caption||item.name).replace(/[\[\]\\\r\n]/g,' ');return `![${caption}](${item.url})\n\n*${caption}${item.source?' · '+item.source.replace(/[\[\]\\\r\n]/g,' '):''}*`;}

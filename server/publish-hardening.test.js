@@ -183,7 +183,7 @@ test('publisher uses the article cover, passes comment settings and falls back t
   assert.equal(bodies[2].only_fans_can_comment,0);
 
   const bare=new WechatPublisher({appId:'id',appSecret:'secret',fetchImpl:async()=>({ok:true,json:async()=>({access_token:'token'})})});
-  await assert.rejects(bare.execute('createDraft',{article}),/缺少草稿封面素材 ID/);
+  await assert.rejects(bare.execute('createDraft',{article}),/缺少草稿封面/);
 
   const cover=await publisher.execute('uploadCover',{buffer:png});
   assert.deepEqual(cover,{mediaId:'cover-media',url:'https://mmbiz.qpic.cn/demo/cover',mode:'live'});
