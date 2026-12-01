@@ -2202,6 +2202,9 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .review-editor { padding: 18px 22px 0; }
 .review-content-input { min-height: 300px; }
 .review-cover-preview { margin: 14px 22px 0; padding: 13px 14px; border: 1px solid #e5ede7; border-radius: 10px; background: #fbfdfb; }
+.review-cover-preview.is-required { border-color: #d7b36a; background: #fffaf0; }
+.review-cover-picker { margin-top: 12px; display: grid; gap: 10px; }
+.review-cover-picker .draft-cover-grid { margin-top: 0; grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .review-cover-preview-head { display: flex; align-items: start; justify-content: space-between; gap: 12px; color: #477a5a; }
 .review-cover-preview-head strong { display: block; color: #2d4a39; font-size: 13px; }
 .review-cover-preview-head span { display: block; margin-top: 3px; color: #8b9890; font-size: 11px; line-height: 1.55; }

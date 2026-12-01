@@ -140,6 +140,19 @@ test('HTTP MCP submits for review, then user approval writes the draft', async (
     assert.equal(pending.configured, true);
     assert.equal(pending.ready, true);
 
+    const missingCover = await fetch(`${base}/api/wechat/submissions/${pending.items[0].id}/approve`, { method: 'POST' });
+    assert.equal(missingCover.status, 400);
+    const missing = await missingCover.json();
+    assert.match(missing.error, /必须选择封面/);
+    assert.equal(draftBodies.length, 0);
+
+    const withCover = await fetch(`${base}/api/wechat/submissions/${pending.items[0].id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cover: 'thumb-test' }),
+    });
+    assert.equal(withCover.status, 200);
+
     const approved = await fetch(`${base}/api/wechat/submissions/${pending.items[0].id}/approve`, { method: 'POST' });
     assert.equal(approved.status, 200);
     const result = await approved.json();
@@ -147,6 +160,7 @@ test('HTTP MCP submits for review, then user approval writes the draft', async (
     assert.equal(result.submission.mediaId, 'draft-test-1');
     assert.equal(draftBodies.length, 1);
     assert.equal(draftBodies[0].articles[0].title, 'MCP 待审核');
+    assert.equal(draftBodies[0].articles[0].thumb_media_id, 'thumb-test');
 
     const list = await (await fetch(`${base}/mcp`, {
       method: 'POST',
@@ -246,10 +260,11 @@ test('editing a pending submission changes the approved draft content', async ()
     const rationaleEdited = await (await fetch(`${base}/api/wechat/submissions/${created.submissionId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rationale: '**改后选题说明**\n\n只进入审核页。' }),
+      body: JSON.stringify({ rationale: '**改后选题说明**\n\n只进入审核页。', cover: 'thumb-test' }),
     })).json();
     assert.equal(rationaleEdited.submission.rationale, '**改后选题说明**\n\n只进入审核页。');
     assert.ok(!rationaleEdited.submission.article.content.includes('改后选题说明'));
+    assert.equal(rationaleEdited.submission.article.cover, 'thumb-test');
 
     const approved = await fetch(`${base}/api/wechat/submissions/${created.submissionId}/approve`, { method: 'POST' });
     assert.equal(approved.status, 200);

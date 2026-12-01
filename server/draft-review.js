@@ -129,8 +129,8 @@ export async function approveWechatSubmission({ store, publisher, id, actor = 'w
   if (!publisher.configured) {
     throw reviewError('公众号接口未配置；请在设置页保存 AppID 和 AppSecret', 'WECHAT_NOT_CONFIGURED', '在「设置与 MCP」保存公众号 AppID 和 AppSecret');
   }
-  if (!publisher.ready && !submission.article.cover) {
-    throw reviewError('公众号草稿接口未就绪；请先上传封面或配置 WECHAT_THUMB_MEDIA_ID', 'WECHAT_NOT_READY', '在待审核页点「编辑」上传封面，或设置默认封面素材 ID');
+  if (!String(submission.article?.cover ?? '').trim()) {
+    throw reviewError('写入草稿箱前必须选择封面', 'COVER_REQUIRED', '在待审核页选用已有封面，或上传一张新封面后再通过审核');
   }
   approvalsInFlight.add(submission.id);
   let result;
