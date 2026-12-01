@@ -32,11 +32,20 @@ export function readPackageVersion(rootDir) {
   }
 }
 
+export function composeCliArgs({ composeFile, composeProject, command }) {
+  const args = ['compose'];
+  const project = String(composeProject ?? '').trim();
+  if (project) args.push('-p', project);
+  args.push('-f', composeFile, ...command);
+  return args;
+}
+
 export function detectUpdateCapability(rootDir, env = process.env) {
   const docker = existsSync('/.dockerenv') || String(env.WECHAT_UPDATE_IN_DOCKER ?? '') === '1';
   const allowDocker = String(env.UPDATE_ALLOW_DOCKER ?? '').toLowerCase() === 'true';
   const sourceDir = String(env.UPDATE_SOURCE_DIR ?? '').trim();
   const composeFile = String(env.UPDATE_COMPOSE_FILE ?? 'docker-compose.prod.yml').trim() || 'docker-compose.prod.yml';
+  const composeProject = String(env.UPDATE_COMPOSE_PROJECT ?? 'wechat-data-console').trim() || 'wechat-data-console';
   const dockerSock = String(env.DOCKER_HOST ?? '').trim() || (existsSync('/var/run/docker.sock') ? 'unix:///var/run/docker.sock' : '');
   const gitRoot = sourceDir || rootDir;
   const git = existsSync(join(gitRoot, '.git'));
@@ -48,6 +57,7 @@ export function detectUpdateCapability(rootDir, env = process.env) {
       reason: '',
       sourceDir,
       composeFile,
+      composeProject,
     };
   }
   if (git && (!docker || allowDocker)) {
@@ -60,6 +70,7 @@ export function detectUpdateCapability(rootDir, env = process.env) {
       reason: '当前是 Docker 部署。请挂载宿主机 git 目录到 UPDATE_SOURCE_DIR，并挂载 docker.sock 后即可一键更新。',
       sourceDir: sourceDir || '',
       composeFile,
+      composeProject,
     };
   }
   if (!git) {
@@ -386,15 +397,21 @@ export function createUpdateService({
         await applyGitUpdate(workDir);
         job = { ...job, phase: '重建 Docker 镜像' };
         const imageTag = status.remote?.version || readPackageVersion(workDir);
-        await runCommand('docker', ['compose', '-f', capability.composeFile, 'build'], {
+        const composeEnv = { ...process.env, IMAGE_TAG: imageTag };
+        const composeOpts = {
+          composeFile: capability.composeFile,
+          composeProject: capability.composeProject,
+        };
+        await runCommand('docker', composeCliArgs({ ...composeOpts, command: ['build'] }), {
           cwd: workDir,
           onLog: pushLog,
-          env: { ...process.env, IMAGE_TAG: imageTag },
+          env: composeEnv,
         });
         job = { ...job, phase: '切换到新容器' };
-        await runCommand('docker', ['compose', '-f', capability.composeFile, 'up', '-d'], {
+        await runCommand('docker', composeCliArgs({ ...composeOpts, command: ['up', '-d'] }), {
           cwd: workDir,
           onLog: pushLog,
+          env: composeEnv,
         });
         job = {
           ...job,
