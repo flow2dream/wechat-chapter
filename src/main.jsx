@@ -1255,6 +1255,7 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs }) {
     <div className="settings-layout">
       <div className="settings-main">
         <WechatCredentialSection notify={notify} />
+        <SkillGuideSection notify={notify} />
         <div className="settings-group" aria-labelledby="settings-media-group">
           <div className="settings-group-head" id="settings-media-group">
             <ImageIcon size={16} />
@@ -1293,6 +1294,68 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs }) {
       </aside>
     </div>
   </>;
+}
+
+function SkillGuideSection({ notify }) {
+  const [skills, setSkills] = useState([]);
+  const [selectedId, setSelectedId] = useState('wechat-article');
+  const [detail, setDetail] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let stopped = false;
+    setLoading(true); setError('');
+    api('/skills')
+      .then(data => {
+        if (stopped) return;
+        const items = data.items ?? [];
+        setSkills(items);
+        const preferred = items.find(item => item.id === 'wechat-article') ?? items[0];
+        setSelectedId(preferred?.id ?? '');
+      })
+      .catch(err => { if (!stopped) setError(err.message); })
+      .finally(() => { if (!stopped) setLoading(false); });
+    return () => { stopped = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!selectedId) { setDetail(null); return undefined; }
+    let stopped = false;
+    api(`/skills/${encodeURIComponent(selectedId)}`)
+      .then(data => { if (!stopped) setDetail(data); })
+      .catch(err => { if (!stopped) setError(err.message); });
+    return () => { stopped = true; };
+  }, [selectedId]);
+
+  const copy = async (text, label) => {
+    try { await navigator.clipboard.writeText(text); notify?.(`${label}已复制`); }
+    catch { notify?.('复制失败，请手动选择文本', 'error'); }
+  };
+
+  const guide = detail?.guide;
+  const prompt = guide?.prompt || '';
+
+  return <section className="settings-section skill-guide-section">
+    <div className="settings-heading">
+      <div>
+        <h2>写稿 Skill</h2>
+        <p>复制提示词发给 Agent</p>
+      </div>
+      <BookOpenText size={17} />
+    </div>
+    {loading ? <div className="empty-small"><LoaderCircle size={17} className="spin" />正在读取 Skill…</div> : null}
+    {error ? <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div> : null}
+    {!loading && !skills.length ? <p className="settings-data-note">未找到 skills/ 目录。</p> : null}
+    {skills.length > 1 ? <label className="skill-guide-select"><span>选用 Skill</span><select value={selectedId} onChange={event => setSelectedId(event.target.value)}>{skills.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}</select></label> : null}
+    {guide ? <div className="mcp-config-block skill-guide-prompt">
+      <div className="mcp-config-head">
+        <span>提示词</span>
+        <button type="button" className="button secondary-button" onClick={() => copy(prompt, '提示词')} disabled={!prompt}><Copy size={14} />复制</button>
+      </div>
+      <pre>{prompt}</pre>
+    </div> : null}
+  </section>;
 }
 
 function ArticleDetailDrawer({ articleId, refreshKey, onClose, onOpenArticle }) {
