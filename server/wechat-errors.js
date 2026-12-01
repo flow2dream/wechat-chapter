@@ -11,6 +11,7 @@ const errors = {
   40009: { message: '图片超过大小限制', action: '压缩到 10MB 以内后重新上传。' },
   40013: { message: 'AppID 不正确', action: '核对设置页填写的 AppID，应以 wx 开头且为 18 位。' },
   40014: { message: 'access_token 不正确', action: '系统会自动刷新 token 后重试；仍失败时检查 AppSecret。', retryable: true },
+  40113: { message: '封面/图片文件类型不被微信接受', action: '换一张真实封面图（建议 900×500 的 JPG/PNG，不要用 1×1 占位图），在待审核页重新选定后重试。' },
   40125: { message: 'AppSecret 格式不正确', action: 'AppSecret 为 32 位字母数字组合，重新复制并检查首尾空格。' },
   40155: { message: '正文包含未报备的外部链接', action: '删除正文中的外部域名链接，或先用「从链接导入」转为本地素材。' },
   40164: {

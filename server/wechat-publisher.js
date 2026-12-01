@@ -1,6 +1,7 @@
 import {renderArticle} from './article-renderer.js';
 import {extractLocalMediaId, readMedia} from './article-media.js';
 import { ensureWechatCoverMediaId, listWechatCovers } from './wechat-covers.js';
+import { assertCoverImage } from './image-source.js';
 import { createWechatError } from './wechat-errors.js';
 import { marked } from 'marked';
 import sanitizeHtml from 'sanitize-html';
@@ -296,11 +297,8 @@ export class WechatPublisher {
     if (action === 'uploadCover') {
       this.#requireCredentials();
       const buffer = input.buffer;
-      if (!Buffer.isBuffer(buffer) || buffer.length < 12) throw new Error('封面须为 8MB 以内的 PNG/JPEG 图片');
-      if (buffer.length > 8 * 1024 * 1024) throw new Error('封面须为 8MB 以内的 PNG/JPEG 图片');
-      const isPng = buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-      const isJpeg = buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255;
-      if (!isPng && !isJpeg) throw new Error('封面仅支持 PNG/JPEG 图片');
+      const { format } = assertCoverImage(buffer);
+      const isPng = format === 'png';
       const { response, payload: result } = await this.#tokenRequest(token => {
         const url = new URL(`${this.apiBase}/cgi-bin/material/add_material`);
         url.searchParams.set('access_token', token);

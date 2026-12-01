@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { extractLocalMediaId, readMedia, saveMedia } from './article-media.js';
+import { assertCoverImage } from './image-source.js';
 
 export function listWechatCovers(store) {
   const covers = store?.getSetting?.('wechat.covers', []) ?? [];
@@ -59,6 +60,7 @@ export function findWechatCover(store, key) {
 /** 先写入本机素材库；若 publisher 可用则同步到微信永久素材。 */
 export async function createLocalCover({ store, publisher, buffer, name = '' } = {}) {
   if (!Buffer.isBuffer(buffer) || !buffer.length) throw new Error('请上传 PNG 或 JPEG 封面图片');
+  assertCoverImage(buffer);
   const local = saveMedia(buffer, { name: name || '封面', caption: '封面', source: '封面上传' });
   let mediaId = '';
   let wechatUrl = '';

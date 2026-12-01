@@ -24,6 +24,12 @@ test('48001 points subscription accounts to draft-only mode', () => {
   assert.match(info.action, /仅生成草稿/);
 });
 
+test('40113 explains unsupported cover file type', () => {
+  const info = describeWechatError({ errcode: 40113, errmsg: 'unsupported file type hint: [x]' });
+  assert.match(info.message, /文件类型不被微信接受/);
+  assert.match(info.action, /900×500|重新选定/);
+});
+
 test('unknown error codes fall back to the raw errmsg', () => {
   const info = describeWechatError({ errcode: 99999, errmsg: 'something odd' });
   assert.equal(info.errcode, 99999);

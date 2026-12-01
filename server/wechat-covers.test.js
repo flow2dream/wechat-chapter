@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLocalCover, ensureWechatCoverMediaId, listWechatCovers, removeWechatCover } from './wechat-covers.js';
 import { deleteMedia, listMedia, saveMedia } from './article-media.js';
+import { drawConceptPng } from './illustration.js';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j9ZkAAAAASUVORK5CYII=', 'base64');
+const coverPng = drawConceptPng({ width: 400, height: 220, label: 'COVER' });
 
 function memoryStore(seed = {}) {
   const data = new Map(Object.entries(seed));
@@ -34,7 +36,7 @@ test('createLocalCover 在未配置公众号时仍写入本机封面库', async 
     const result = await createLocalCover({
       store,
       publisher: { configured: false },
-      buffer: png,
+      buffer: coverPng,
       name: '本机封面',
     });
     assert.equal(result.cover.name, '本机封面');

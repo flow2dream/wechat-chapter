@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { drawConceptPng } from './illustration.js';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -124,34 +125,41 @@ test('HTTP MCP submits for review, then user approval writes the draft', async (
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         jsonrpc: '2.0', id: 1, method: 'tools/call',
-        params: { name: 'wechat_submit_draft', arguments: { title: 'MCP 待审核', content: '# MCP 待审核\n\n由 Agent 提交。' } },
+        params: {
+          name: 'wechat_submit_draft',
+          arguments: {
+            title: 'MCP 待审核',
+            content: '# MCP 待审核\n\n由 Agent 提交。',
+            cover: 'thumb-test',
+          },
+        },
       }),
     })).json();
     assert.equal(submit.result.isError, false);
     const submitted = JSON.parse(submit.result.content[0].text);
     assert.equal(submitted.status, 'pending');
     assert.ok(submitted.submissionId);
+    assert.equal(submitted.cover, 'thumb-test');
     assert.equal(submitted.mediaId, undefined);
     assert.equal(draftBodies.length, 0);
+
+    const noCover = await (await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: 11, method: 'tools/call',
+        params: { name: 'wechat_submit_draft', arguments: { title: '无封面', content: '# 无封面\n\n正文' } },
+      }),
+    })).json();
+    assert.equal(noCover.result.isError, true);
+    assert.match(noCover.result.content[0].text, /必须提供封面/);
 
     const pending = await (await fetch(`${base}/api/wechat/submissions?status=pending`)).json();
     assert.equal(pending.items.length, 1);
     assert.equal(pending.items[0].article.title, 'MCP 待审核');
+    assert.equal(pending.items[0].article.cover, 'thumb-test');
     assert.equal(pending.configured, true);
     assert.equal(pending.ready, true);
-
-    const missingCover = await fetch(`${base}/api/wechat/submissions/${pending.items[0].id}/approve`, { method: 'POST' });
-    assert.equal(missingCover.status, 400);
-    const missing = await missingCover.json();
-    assert.match(missing.error, /必须选择封面/);
-    assert.equal(draftBodies.length, 0);
-
-    const withCover = await fetch(`${base}/api/wechat/submissions/${pending.items[0].id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ cover: 'thumb-test' }),
-    });
-    assert.equal(withCover.status, 200);
 
     const approved = await fetch(`${base}/api/wechat/submissions/${pending.items[0].id}/approve`, { method: 'POST' });
     assert.equal(approved.status, 200);
@@ -204,7 +212,7 @@ test('uploading the first cover makes it the default and marks the publisher rea
     assert.equal(before.ready, false);
     assert.equal(before.thumbMediaIdConfigured, false);
 
-    const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(16, 1)]);
+    const png = drawConceptPng({ width: 400, height: 220, label: 'COVER' });
     const uploaded = await fetch(`${base}/api/wechat/cover?name=cover.png`, {
       method: 'POST',
       headers: { 'Content-Type': 'image/png' },
@@ -272,4 +280,47 @@ test('editing a pending submission changes the approved draft content', async ()
     assert.equal(draftBodies[0].articles[0].title, '改后标题');
     assert.ok(draftBodies[0].articles[0].content.includes('审核页直接编辑'));
   });
+});
+
+test('MCP can upload a cover by base64 and bind it when submitting', async () => {
+  const png = drawConceptPng({ width: 400, height: 220, label: 'AGENT' });
+  await withDraftServer(async ({ base }) => {
+    const uploaded = await (await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: 21, method: 'tools/call',
+        params: {
+          name: 'wechat_upload_cover',
+          arguments: { name: 'Agent封面', imageBase64: png.toString('base64') },
+        },
+      }),
+    })).json();
+    assert.equal(uploaded.result.isError, false);
+    const cover = JSON.parse(uploaded.result.content[0].text);
+    assert.ok(cover.coverId || cover.mediaId || cover.localId);
+
+    const submitted = await (await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: 22, method: 'tools/call',
+        params: {
+          name: 'wechat_submit_draft',
+          arguments: {
+            title: 'Agent带封面',
+            content: '# Agent带封面\n\n正文',
+            coverImageBase64: `data:image/png;base64,${png.toString('base64')}`,
+          },
+        },
+      }),
+    })).json();
+    assert.equal(submitted.result.isError, false);
+    const payload = JSON.parse(submitted.result.content[0].text);
+    assert.equal(payload.status, 'pending');
+    assert.ok(payload.cover);
+
+    const listed = await (await fetch(`${base}/api/wechat/covers`)).json();
+    assert.ok((listed.items ?? []).length >= 1);
+  }, { thumbMediaId: '' });
 });
