@@ -365,8 +365,29 @@ function ArticlesPage({ externalQuery, onQueryChange, status, progress, busy, er
     <section className="wechat-content-section">
       <div className="article-toolbar"><div className="segmented">{[['', '全部'], ['published', '已发表'], ['drafts', '草稿'], ['analytics', '数据分析']].map(([value, label]) => <button key={value || 'all'} className={pageType === value ? 'selected' : ''} onClick={() => setPageType(value)}>{label}</button>)}</div><label className="inline-search"><Search size={15} /><input id="article-search" aria-label="搜索已采集文章" placeholder="搜索标题、摘要或作者" value={keyword} onChange={event => setKeyword(event.target.value)} /></label><select className="sort-select" aria-label="文章排序" value={sort} onChange={event => setSort(event.target.value)}><option value="captured">最近采集</option><option value="published">最近发表</option><option value="reads">阅读最多</option><option value="title">标题排序</option></select></div>
       {loadError && <p className="article-page-note" role="alert">文章加载失败：{loadError}</p>}
-      {loading ? <div className="empty-state"><div className="empty-icon"><LoaderCircle size={19} className="spin" /></div><strong>正在读取文章…</strong></div> : result.items.length ? <div className="data-article-table"><div className="data-article-head"><span>文章</span><span>阅读</span><span>点赞</span><span>分享</span><span>发布时间</span><span /></div>{result.items.map(item => <button className="data-article-row" key={item.id} onClick={() => onOpenArticle(item.id)}><span className="data-article-title"><strong>{item.title || '无标题'}</strong><small>{item.author || '公众号'} · {pageTypeLabel(item.pageType)} · 采集于 {formatDate(item.lastSeenAt)}</small></span><span className="data-article-number">{item.reads?.toLocaleString('zh-CN') ?? item.readers?.toLocaleString('zh-CN') ?? '—'}</span><span className="data-article-number">{item.likes?.toLocaleString('zh-CN') ?? '—'}</span><span className="data-article-number">{item.shares?.toLocaleString('zh-CN') ?? '—'}</span><span className="data-article-date">{item.publishedAt ? formatDate(item.publishedAt) : '未知'}</span><ChevronRight size={15} /></button>)}</div> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>{applied || pageType ? '没有匹配的文章' : '还没有采集的文章'}</strong><span>{applied || pageType ? '试试其他关键词或切换内容类型。' : loggedIn ? '选择上方采集范围后点击「开始采集」，或导入 CSV/XLSX。' : '先登录公众号后台，再开始采集；也可以直接导入导出文件。'}</span></div>}
-      {result.total > PAGE_SIZE && <nav className="content-pagination" aria-label="文章分页"><span aria-live="polite">共 {result.total} 篇 · 第 {currentPage} / {totalPages} 页</span><div className="pagination-controls"><button className="button secondary-button" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>上一页</button>{pageNumbers.map((item, index) => <React.Fragment key={item}>{index > 0 && item - pageNumbers[index - 1] > 1 && <span className="pagination-ellipsis" aria-hidden="true">…</span>}<button className={`button pagination-number ${item === currentPage ? 'is-current' : ''}`} aria-current={item === currentPage ? 'page' : undefined} onClick={() => setPage(item)}>{item}</button></React.Fragment>)}<button className="button secondary-button" disabled={currentPage >= totalPages} onClick={() => setPage(currentPage + 1)}>下一页</button></div></nav>}
+      {loading ? <div className="empty-state"><div className="empty-icon"><LoaderCircle size={19} className="spin" /></div><strong>正在读取文章…</strong></div> : result.items.length ? <>
+        <div className="data-article-table" role="table" aria-label="文章列表">
+          <div className="data-article-head" role="row">
+            <span role="columnheader">文章</span>
+            <span role="columnheader">阅读</span>
+            <span role="columnheader">点赞</span>
+            <span role="columnheader">分享</span>
+            <span role="columnheader">发布时间</span>
+            <span aria-hidden="true" />
+          </div>
+          <div className="data-article-body" role="rowgroup">
+            {result.items.map(item => <button className="data-article-row" role="row" key={item.id} onClick={() => onOpenArticle(item.id)}>
+              <span className="data-article-title"><strong>{item.title || '无标题'}</strong><small>{item.author || '公众号'} · {pageTypeLabel(item.pageType)} · 采集于 {formatDate(item.lastSeenAt)}</small></span>
+              <span className="data-article-number" data-label="阅读">{item.reads?.toLocaleString('zh-CN') ?? item.readers?.toLocaleString('zh-CN') ?? '—'}</span>
+              <span className="data-article-number" data-label="点赞">{item.likes?.toLocaleString('zh-CN') ?? '—'}</span>
+              <span className="data-article-number" data-label="分享">{item.shares?.toLocaleString('zh-CN') ?? '—'}</span>
+              <span className="data-article-date" data-label="发布">{item.publishedAt ? formatDate(item.publishedAt) : '未知'}</span>
+              <ChevronRight size={15} aria-hidden="true" />
+            </button>)}
+          </div>
+        </div>
+        {result.total > PAGE_SIZE && <nav className="content-pagination" aria-label="文章分页"><span aria-live="polite">共 {result.total} 篇 · 第 {currentPage} / {totalPages} 页</span><div className="pagination-controls"><button className="button secondary-button" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>上一页</button>{pageNumbers.map((item, index) => <React.Fragment key={item}>{index > 0 && item - pageNumbers[index - 1] > 1 && <span className="pagination-ellipsis" aria-hidden="true">…</span>}<button className={`button pagination-number ${item === currentPage ? 'is-current' : ''}`} aria-current={item === currentPage ? 'page' : undefined} onClick={() => setPage(item)}>{item}</button></React.Fragment>)}<button className="button secondary-button" disabled={currentPage >= totalPages} onClick={() => setPage(currentPage + 1)}>下一页</button></div></nav>}
+      </> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>{applied || pageType ? '没有匹配的文章' : '还没有采集的文章'}</strong><span>{applied || pageType ? '试试其他关键词或切换内容类型。' : loggedIn ? '选择上方采集范围后点击「开始采集」，或导入 CSV/XLSX。' : '先登录公众号后台，再开始采集；也可以直接导入导出文件。'}</span></div>}
     </section>
   </div>;
 }
