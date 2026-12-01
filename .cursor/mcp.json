@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "wechat-data": {
+      "url": "https://bangnote.cn/mcp",
+      "headers": {
+        "Authorization": "Basic YWRtaW46WlEzUW8yV0ZKdW5JMWtTZnFmeGs1MTFp"
+      }
+    }
+  }
+}
