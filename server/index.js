@@ -21,10 +21,12 @@ import { exportMigrationPackage, importMigrationPackage } from './migration.js';
 import { loadWechatCredentials, saveWechatCredentials } from './wechat-credentials.js';
 import { readMedia } from './article-media.js';
 import { parseWechatSpreadsheet } from './wechat/csv.mjs';
+import { createUpdateService } from './app-update.js';
 
 const app = express();
 const logger = createLogger({ store });
 const here = dirname(fileURLToPath(import.meta.url));
+const rootDir = resolve(here, '..');
 const serviceVersion = (() => {
   const injected = String(process.env.APP_VERSION ?? '').trim();
   if (injected) return injected;
@@ -66,6 +68,18 @@ const collectScheduler = createCollectionScheduler({
   logger,
   enabled: collectIntervalMinutes > 0,
   runOnStart: process.env.WECHAT_COLLECT_RUN_ON_START === 'true',
+});
+const updateService = createUpdateService({
+  rootDir,
+  store,
+  logger,
+  currentVersion: serviceVersion,
+  canStartUpdate: () => {
+    if (wechatBrowser.snapshot?.().collection?.status === 'running' || collectScheduler.status?.().running) {
+      return { ok: false, reason: '正在采集公众号数据，请完成后再更新。' };
+    }
+    return { ok: true };
+  },
 });
 
 app.use(express.json({ limit: '2mb' }));
@@ -604,6 +618,30 @@ app.get('/api/mcp', (_request, response) => response.json({
   },
   tools: mcpTools.map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })),
 }));
+
+app.get('/api/update', (_request, response) => response.json(updateService.status()));
+app.post('/api/update/check', async (_request, response) => {
+  try {
+    return response.json(await updateService.check());
+  } catch (error) {
+    return response.status(502).json({ error: error.message || '检查更新失败' });
+  }
+});
+app.post('/api/update/apply', async (_request, response) => {
+  try {
+    return response.json(await updateService.apply());
+  } catch (error) {
+    const status = error.code === 'UPDATE_BUSY' || error.code === 'UPDATE_BLOCKED' ? 409
+      : error.code === 'UPDATE_UNSUPPORTED' || error.code === 'UPDATE_UP_TO_DATE' ? 400
+        : 500;
+    return response.status(status).json({ error: error.message || '更新失败', ...updateService.status() });
+  }
+});
+app.put('/api/update/auto', (request, response) => {
+  const enabled = Boolean(request.body?.enabled);
+  return response.json(updateService.setAutoApply(enabled));
+});
+
 app.post('/mcp', mcpHandler);
 app.get('/mcp', mcpHandler);
 app.delete('/mcp', mcpHandler);
@@ -621,10 +659,12 @@ app.use((error, _request, response, _next) => {
 const server = app.listen(port, host, () => {
   console.log(`WeChat data API listening on http://${host}:${port} · MCP http://${host}:${port}/mcp`);
   collectScheduler.start();
+  updateService.startAutoLoop();
 });
 
 async function shutdown(signal) {
   console.log(`收到 ${signal}，正在关闭服务`);
+  updateService.stopAutoLoop();
   collectScheduler.stop();
   await wechatBrowser.close().catch(async () => { await wechatBrowser.context?.close?.().catch(() => {}); });
   server.close(() => process.exit(0));
