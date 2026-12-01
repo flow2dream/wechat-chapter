@@ -79,6 +79,9 @@ no text, no watermark, no logo, no purple neon glow cliché,
 high detail, natural light
 ```
 
+生成方式**只记 rationale**（如 `配图：AI 生成（封面/正文×N）`）。  
+正文图注禁止「AI 生成 / AI 生产 / 示意·AI / 非新闻现场」等字眼；图注只写画面信息。
+
 ### 失败回退
 
 换同源图 → 换第二来源 → 图库另搜 → AI 生成 → 仍失败则停，不用占位图。
@@ -101,7 +104,7 @@ high detail, natural light
 - 来源：URL1 ；URL2
 - 账号依据：近文《……》
 - 角度：……
-- 配图：AI 生成 / 取自 URL…
+- 配图：AI 生成 / 取自 URL…（仅此处；勿写入正文图注）
 - 作者：BANG
 - （若代选）用户授权代选：是
 ```
