@@ -46,7 +46,7 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
       </section>
       <details className="metric-methodology"><summary>统计口径</summary><p>上方概览为全部已采集内容的最新累计值，不限本月；下方趋势可独立选择日期范围。人数为各篇文章人数相加，未跨文章去重；次数为最近累计值之和。缺失指标不计为零。</p><p>{cards.map(definition => `${definition.label}：覆盖 ${metricSummary(published, definition.id).coverage} 篇`).join(' · ')}</p></details>
     </>}
-    <details className="analytics-disclosure" open={hideSummary || undefined}><summary><span><TrendingUp size={17} />数据分析<small>每日阅读与日期详情</small></span><ChevronRight size={16} /></summary><div className="insight-grid">
+    <details className="analytics-disclosure" open><summary><span><TrendingUp size={17} />数据分析<small>每日阅读与日期详情</small></span><ChevronRight size={16} /></summary><div className="insight-grid">
       <section className="insight-panel trend-panel">
         <header className="insight-heading"><div><h2>每日阅读趋势</h2><p>{activeMode === 'daily' ? '按统计日期汇总已采集数据' : '按日期汇总各篇文章当天最后一次累计读数'}</p></div><TrendingUp size={22} /></header>
         <div className="trend-controls"><div className="period-tabs" aria-label="统计方式">{[['daily','当天阅读'],['cumulative','累计阅读']].map(([value,text]) => <button key={value} aria-pressed={activeMode===value} className={activeMode===value?'active':''} onClick={()=>setMode(value)}>{text}</button>)}</div><div className="period-tabs" aria-label="趋势时间范围">{[[7,'7 天'],[30,'30 天'],[90,'90 天'],[0,'全部历史'],['custom','自定义']].map(([value,text])=><button key={value} aria-pressed={days===value} className={days===value?'active':''} onClick={()=>{setDays(value);if(value==='custom'){setStartDate(startDate || daily[0]?.day || '');setEndDate(endDate || daily.at(-1)?.day || '');}}}>{text}</button>)}</div></div>
@@ -57,7 +57,7 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
         <div className="chart-footnote"><Clock3 size={13} /><span>{activeMode === 'daily' ? '仅使用带统计日期的日数据；缺失日期不补零。' : '现有快照只能反映累计读数，不能还原当天新增。导入带统计日期的日数据后可查看当天阅读。'}人数为各篇相加，未跨文章去重。</span></div>
       </section>
       <section className="insight-panel daily-detail"><header className="insight-heading"><div><h2>{selected ? `${selected.day} 详情` : '日期详情'}</h2><p>点击图表或下方日期查看</p></div></header>
-        {selected ? <><div className="daily-detail-value"><span>{label}</span><strong>{number(selected.value)}</strong><small>覆盖 {selected.coverage} 篇已采集文章</small></div><p className="daily-detail-note">{activeMode==='daily' ? '同一文章、同一天的重复数据仅保留最新记录。' : '当天有采集的文章累计值之和；覆盖范围变化也会影响总数，不代表当日新增。'}</p></> : <div className="empty-small">暂无对应日期的数据</div>}
+        {selected ? <><div className="daily-detail-value"><span>{label}</span><strong>{number(selected.value)}</strong><small>覆盖 {selected.coverage} 篇已采集文章</small></div><p className="daily-detail-note">{activeMode==='daily' ? '同一文章、同一天的重复数据仅保留最新记录。' : '当天有采集的文章累计值之和；覆盖范围变化也会影响总数，不代表当日新增。'}</p></> : <div className="empty-small">暂无对应日期的数据。若只有文章累计指标、没有按天统计，这里会暂时为空。</div>}
         <div className="daily-date-list" aria-label="选择日期">{[...points].reverse().map(point=><button key={point.day} aria-pressed={selected?.day===point.day} onClick={()=>setSelectedDay(point.day)}><span>{point.day}</span><strong>{number(point.value)}</strong></button>)}</div>
       </section>
     </div></details>
