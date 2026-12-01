@@ -204,18 +204,36 @@ async function runCommand(command, args, { cwd, onLog, env = process.env } = {})
   return combined;
 }
 
+/** Docker 挂载的宿主机仓库常与容器用户 UID 不一致，Git 会报 dubious ownership。 */
+export function gitArgsForSafeDirectory(workDir, args) {
+  return ['-c', `safe.directory=${workDir}`, ...args];
+}
+
+async function runGit(workDir, args, options = {}) {
+  return runCommand('git', gitArgsForSafeDirectory(workDir, args), { cwd: workDir, ...options });
+}
+
+async function ensureGitSafeDirectory(workDir, { onLog } = {}) {
+  // 写入容器内全局配置，兼容后续未带 -c 的 git 调用；失败不阻断（仍有 -c 兜底）。
+  try {
+    await runCommand('git', ['config', '--global', '--add', 'safe.directory', workDir], { onLog });
+  } catch (error) {
+    onLog?.(`标记 safe.directory 失败（将继续用 -c 兜底）：${error.message || error}`);
+  }
+}
+
 async function gitFetchWithMirror(cwd, branch, { onLog, mirror = process.env.UPDATE_GIT_MIRROR || '' } = {}) {
   try {
-    await runCommand('git', ['fetch', 'origin', branch], { cwd, onLog });
+    await runGit(cwd, ['fetch', 'origin', branch], { onLog });
     return;
   } catch (error) {
     const firstError = error.message || String(error);
     onLog?.(`git fetch 失败：${firstError}`);
     if (!mirror) throw error;
     onLog?.(`改用 git 镜像重试：${mirror}`);
-    const remote = (await runCommand('git', ['remote', 'get-url', 'origin'], { cwd })).trim();
+    const remote = (await runGit(cwd, ['remote', 'get-url', 'origin'], { onLog })).trim();
     const mirrored = remote.replace(/^https:\/\/github\.com\//i, mirror.replace(/\/?$/, '/'));
-    await runCommand('git', ['fetch', mirrored, `${branch}:refs/remotes/origin/${branch}`], { cwd, onLog });
+    await runGit(cwd, ['fetch', mirrored, `${branch}:refs/remotes/origin/${branch}`], { onLog });
   }
 }
 
@@ -318,8 +336,9 @@ export function createUpdateService({
   async function applyGitUpdate(workDir) {
     await access(join(workDir, 'package.json'));
     job = { ...job, phase: '拉取代码' };
-    await runCommand('git', ['rev-parse', '--is-inside-work-tree'], { cwd: workDir, onLog: pushLog });
-    const dirty = await runCommand('git', ['status', '--porcelain'], { cwd: workDir, onLog: pushLog });
+    await ensureGitSafeDirectory(workDir, { onLog: pushLog });
+    await runGit(workDir, ['rev-parse', '--is-inside-work-tree'], { onLog: pushLog });
+    const dirty = await runGit(workDir, ['status', '--porcelain'], { onLog: pushLog });
     // Docker 源码目录常有 compose/部署文件改动；仅拦截会挡住 merge 的受跟踪修改。
     const blocked = dirty
       .split('\n')
@@ -330,7 +349,7 @@ export function createUpdateService({
       throw new Error(`工作区有未提交修改，已取消自动更新：\n${blocked.slice(0, 8).join('\n')}`);
     }
     await gitFetchWithMirror(workDir, branch, { onLog: pushLog });
-    await runCommand('git', ['merge', '--ff-only', `origin/${branch}`], { cwd: workDir, onLog: pushLog });
+    await runGit(workDir, ['merge', '--ff-only', `origin/${branch}`], { onLog: pushLog });
   }
 
   async function apply() {
@@ -407,15 +426,19 @@ export function createUpdateService({
       }, 800);
       return snapshot();
     } catch (error) {
+      let message = error.message || '更新失败';
+      if (/dubious ownership/i.test(message) && !/safe\.directory/.test(message)) {
+        message += '。可在容器内执行：git config --global --add safe.directory /deploy';
+      }
       job = {
         ...job,
         status: 'error',
         phase: '',
-        error: error.message || '更新失败',
+        error: message,
         finishedAt: new Date().toISOString(),
       };
       logger?.error?.('update', '软件更新失败', job.error);
-      throw error;
+      throw Object.assign(error, { message });
     } finally {
       running = false;
     }

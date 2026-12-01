@@ -7,6 +7,7 @@ import {
   compareSemver,
   detectUpdateCapability,
   fetchRemoteVersion,
+  gitArgsForSafeDirectory,
   readPackageVersion,
   createUpdateService,
 } from './app-update.js';
@@ -15,6 +16,13 @@ test('compareSemver orders versions', () => {
   assert.equal(compareSemver('2.1.0', '2.1.1'), -1);
   assert.equal(compareSemver('2.2.0', '2.1.9'), 1);
   assert.equal(compareSemver('v2.1.0', '2.1.0'), 0);
+});
+
+test('gitArgsForSafeDirectory prefixes -c safe.directory for Docker mounts', () => {
+  assert.deepEqual(
+    gitArgsForSafeDirectory('/deploy', ['rev-parse', '--is-inside-work-tree']),
+    ['-c', 'safe.directory=/deploy', 'rev-parse', '--is-inside-work-tree'],
+  );
 });
 
 test('detectUpdateCapability recognizes git and docker modes', () => {
