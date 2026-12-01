@@ -25,6 +25,7 @@ import { resolveImageBuffer } from './image-source.js';
 import { parseWechatSpreadsheet } from './wechat/csv.mjs';
 import { hasExistingWechatContent, resolveCollectionDays } from './wechat/collection.mjs';
 import { createUpdateService } from './app-update.js';
+import { getSkill, listSkills } from './skills.js';
 
 const app = express();
 const logger = createLogger({ store });
@@ -768,6 +769,25 @@ app.get('/api/backup', (_request, response) => {
   response.set('Content-Disposition', `attachment; filename="${backup.filename}"`);
   response.set('Content-Length', String(backup.bytes));
   return response.send(backup.buffer).once('finish', () => { backup.cleanup?.(); }).once('close', () => { backup.cleanup?.(); });
+});
+
+// 写稿 Skill：设置页引导 Agent 按仓库 skills/ 包执行。
+app.get('/api/skills', (_request, response) => {
+  try {
+    return response.json({ items: listSkills(rootDir) });
+  } catch (error) {
+    return response.status(500).json({ error: `读取 Skill 失败：${error.message}` });
+  }
+});
+
+app.get('/api/skills/:id', (request, response) => {
+  try {
+    const skill = getSkill(rootDir, request.params.id);
+    if (!skill) return response.status(404).json({ error: '未找到该 Skill' });
+    return response.json(skill);
+  } catch (error) {
+    return response.status(500).json({ error: `读取 Skill 失败：${error.message}` });
+  }
 });
 
 // MCP 接入信息：界面直接展示可复制的配置。

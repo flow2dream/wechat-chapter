@@ -1255,6 +1255,7 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs }) {
     <div className="settings-layout">
       <div className="settings-main">
         <WechatCredentialSection notify={notify} />
+        <SkillGuideSection notify={notify} />
         <div className="settings-group" aria-labelledby="settings-media-group">
           <div className="settings-group-head" id="settings-media-group">
             <ImageIcon size={16} />
@@ -1279,7 +1280,7 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs }) {
           <div className="mcp-endpoint-row"><div><span className="mcp-endpoint-label">Streamable HTTP</span><code>{httpUrl}</code></div><button className="button secondary-button" onClick={() => copy(httpUrl, 'HTTP 地址')}><Copy size={14} />复制地址</button></div>
           <div className="mcp-config-block"><div className="mcp-config-head"><span>stdio 客户端配置</span><button className="button secondary-button" onClick={() => copy(configText, 'MCP 配置')}><Copy size={14} />复制配置</button></div><pre>{configText}</pre></div>
           <details className="mcp-tool-disclosure"><summary><span>可用工具 · {tools.length} 个</span><ChevronDown size={15} /></summary><div className="mcp-tool-list">{tools.map(tool => <div className="mcp-tool-row" key={tool.name}><code>{tool.name}</code><span>{tool.description}</span></div>)}</div></details>
-          <p className="settings-data-note">服务需先启动。MCP 只走本机 API，不能发布或群发。</p>
+          <p className="settings-data-note">服务需先启动。MCP 只走本机 API，不能发布或群发。写稿请按上方「写稿 Skill」引导执行。</p>
         </section>
         <section className="settings-section settings-policy">
           <div className="policy-header"><div className="policy-icon"><ShieldCheck size={18} /></div><div><strong>数据边界</strong><span>本机保存 · 草稿可写 · 审核后才写草稿</span></div></div>
@@ -1293,6 +1294,80 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs }) {
       </aside>
     </div>
   </>;
+}
+
+function SkillGuideSection({ notify }) {
+  const [skills, setSkills] = useState([]);
+  const [selectedId, setSelectedId] = useState('wechat-article');
+  const [detail, setDetail] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [showFull, setShowFull] = useState(false);
+
+  useEffect(() => {
+    let stopped = false;
+    setLoading(true); setError('');
+    api('/skills')
+      .then(data => {
+        if (stopped) return;
+        const items = data.items ?? [];
+        setSkills(items);
+        const preferred = items.find(item => item.id === 'wechat-article') ?? items[0];
+        setSelectedId(preferred?.id ?? '');
+      })
+      .catch(err => { if (!stopped) setError(err.message); })
+      .finally(() => { if (!stopped) setLoading(false); });
+    return () => { stopped = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!selectedId) { setDetail(null); return undefined; }
+    let stopped = false;
+    api(`/skills/${encodeURIComponent(selectedId)}`)
+      .then(data => { if (!stopped) setDetail(data); })
+      .catch(err => { if (!stopped) setError(err.message); });
+    return () => { stopped = true; };
+  }, [selectedId]);
+
+  const copy = async (text, label) => {
+    try { await navigator.clipboard.writeText(text); notify?.(`${label}已复制`); }
+    catch { notify?.('复制失败，请手动选择文本', 'error'); }
+  };
+
+  const guide = detail?.guide;
+  const prompt = guide?.prompt || '';
+
+  return <section className="settings-section skill-guide-section">
+    <div className="settings-heading">
+      <div>
+        <h2>写稿 Skill</h2>
+        <p>引导 Agent 按仓库 <code>skills/wechat-article</code> 选题、写正文、配图并提交待审核。</p>
+      </div>
+      <BookOpenText size={17} />
+    </div>
+    {loading ? <div className="empty-small"><LoaderCircle size={17} className="spin" />正在读取 Skill…</div> : null}
+    {error ? <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div> : null}
+    {!loading && !skills.length ? <p className="settings-data-note">未找到 skills/ 目录。请确认服务端已部署写稿 Skill 包。</p> : null}
+    {skills.length > 1 ? <label className="skill-guide-select"><span>选用 Skill</span><select value={selectedId} onChange={event => { setShowFull(false); setSelectedId(event.target.value); }}>{skills.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}</select></label> : null}
+    {guide ? <>
+      <p className="skill-guide-summary">{guide.summary}</p>
+      <ol className="skill-guide-steps">{guide.steps.map(step => <li key={step}>{step}</li>)}</ol>
+      <div className="skill-guide-rules">{guide.rules.map(rule => <span key={rule}>{rule}</span>)}</div>
+      <div className="mcp-config-block skill-guide-prompt">
+        <div className="mcp-config-head">
+          <span>发给 Agent 的提示词</span>
+          <button type="button" className="button secondary-button" onClick={() => copy(prompt, '写稿提示词')}><Copy size={14} />复制提示词</button>
+        </div>
+        <pre>{prompt}</pre>
+      </div>
+      <div className="skill-guide-actions">
+        <button type="button" className="button secondary-button" onClick={() => setShowFull(value => !value)}>{showFull ? '收起完整 Skill' : '查看完整 Skill'}</button>
+        <button type="button" className="button secondary-button" onClick={() => copy(detail?.skillMarkdown || '', 'SKILL.md')} disabled={!detail?.skillMarkdown}><Copy size={14} />复制 SKILL.md</button>
+      </div>
+      {showFull && detail?.skillMarkdown ? <pre className="skill-guide-full">{detail.skillMarkdown}</pre> : null}
+      <p className="settings-data-note">服务器路径：<code>{detail?.path || `skills/${selectedId}`}</code> · 含 {detail?.files?.length ?? 0} 个文件。正式发布仍须你在「待审核」确认。</p>
+    </> : null}
+  </section>;
 }
 
 function ArticleDetailDrawer({ articleId, refreshKey, onClose, onOpenArticle }) {
