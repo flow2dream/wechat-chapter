@@ -19,7 +19,8 @@ import { WechatBrowserCollector } from './wechat-browser.js';
 import { createCollectionScheduler } from './collect-scheduler.js';
 import { exportMigrationPackage, importMigrationPackage } from './migration.js';
 import { loadWechatCredentials, saveWechatCredentials } from './wechat-credentials.js';
-import { readMedia } from './article-media.js';
+import { deleteMedia, listMedia, mediaMarkdown, readMedia, saveMedia } from './article-media.js';
+import { createLocalCover, listWechatCovers, removeWechatCover, saveWechatCovers } from './wechat-covers.js';
 import { parseWechatSpreadsheet } from './wechat/csv.mjs';
 import { createUpdateService } from './app-update.js';
 
@@ -112,7 +113,31 @@ app.get('/api/health', (_request, response) => response.json({
   features: { browserCollection: true, draftUpload: true },
 }));
 
-// 本机素材库：正文图片在审核预览与创建草稿前通过这个地址读取。
+// 本机素材库：先上传到软件，审核通过写入草稿时再同步到微信图床。
+app.get('/api/media', (_request, response) => response.json({ items: listMedia() }));
+
+app.post('/api/media', express.raw({ type: ['image/png', 'image/jpeg', 'application/octet-stream'], limit: '8mb' }), (request, response) => {
+  try {
+    if (!Buffer.isBuffer(request.body) || !request.body.length) throw new Error('请上传 PNG 或 JPEG 图片');
+    const item = saveMedia(request.body, {
+      name: String(request.query.name ?? '图片').slice(0, 100),
+      caption: String(request.query.caption ?? '').slice(0, 300),
+      source: '软件上传',
+    });
+    store.addAudit({
+      id: randomUUID(),
+      action: 'media.uploaded',
+      actor: 'workspace-owner',
+      targetId: item.id,
+      detail: item.name,
+      createdAt: item.createdAt,
+    });
+    return response.status(201).json({ ...item, markdown: mediaMarkdown(item) });
+  } catch (error) {
+    return response.status(400).json({ error: error.message || '图片上传失败' });
+  }
+});
+
 app.get('/api/media/:id/file', (request, response) => {
   try {
     const item = readMedia(request.params.id);
@@ -120,6 +145,25 @@ app.get('/api/media/:id/file', (request, response) => {
     return response.type(item.mime).send(item.buffer);
   } catch {
     return response.status(404).json({ error: '素材不存在' });
+  }
+});
+
+app.delete('/api/media/:id', (request, response) => {
+  try {
+    const removed = deleteMedia(request.params.id);
+    const covers = listWechatCovers(store).filter(item => item.localId !== removed.id);
+    if (covers.length !== listWechatCovers(store).length) saveWechatCovers(store, covers);
+    store.addAudit({
+      id: randomUUID(),
+      action: 'media.deleted',
+      actor: 'workspace-owner',
+      targetId: removed.id,
+      detail: removed.name || removed.id,
+      createdAt: new Date().toISOString(),
+    });
+    return response.json({ ok: true, id: removed.id });
+  } catch (error) {
+    return response.status(404).json({ error: error.message || '素材不存在' });
   }
 });
 
@@ -253,28 +297,76 @@ app.get('/api/wechat/publisher', (_request, response) => response.json({
   appIdHint: wechatPublisher.appId ? `****${String(wechatPublisher.appId).slice(-4)}` : '',
   credentialSource: wechatCredentialSource,
   thumbMediaIdConfigured: Boolean(wechatPublisher.thumbMediaId),
-  covers: store.getSetting('wechat.covers', []),
+  covers: listWechatCovers(store),
   drafts: store.wechatDrafts({ limit: 50 }),
 }));
 
-app.get('/api/wechat/covers', (_request, response) => response.json({ items: store.getSetting('wechat.covers', []) }));
+app.get('/api/wechat/covers', (_request, response) => response.json({
+  items: listWechatCovers(store),
+  defaultMediaId: wechatPublisher.thumbMediaId || '',
+  configured: wechatPublisher.configured,
+  ready: wechatPublisher.ready,
+}));
 
-app.post('/api/wechat/cover', express.raw({ type: ['image/png', 'image/jpeg'], limit: '8mb' }), async (request, response) => {
-  if (!wechatPublisher.configured) return response.status(400).json({ error: '公众号接口未配置；请在设置页保存 AppID 和 AppSecret' });
-  if (!Buffer.isBuffer(request.body) || request.body.length === 0) return response.status(400).json({ error: '请上传 PNG 或 JPEG 封面图片' });
+app.post('/api/wechat/cover', express.raw({ type: ['image/png', 'image/jpeg', 'application/octet-stream'], limit: '8mb' }), async (request, response) => {
   try {
-    const uploaded = await wechatPublisher.execute('uploadCover', { buffer: request.body });
-    const cover = { mediaId: uploaded.mediaId, url: uploaded.url, name: String(request.query.name ?? '').slice(0, 100), createdAt: new Date().toISOString() };
-    const covers = [...store.getSetting('wechat.covers', []).filter(item => item.mediaId !== cover.mediaId), cover].slice(-50);
-    store.saveSetting('wechat.covers', covers);
-    if (!wechatPublisher.thumbMediaId) {
+    const result = await createLocalCover({
+      store,
+      publisher: wechatPublisher,
+      buffer: request.body,
+      name: String(request.query.name ?? '').slice(0, 100),
+    });
+    store.addAudit({
+      id: randomUUID(),
+      action: 'wechat.cover_uploaded',
+      actor: 'workspace-owner',
+      targetId: result.cover.mediaId || result.cover.localId,
+      detail: `${result.cover.name}${result.syncError ? ` · 微信同步待写入草稿时重试：${result.syncError}` : ''}`,
+      createdAt: result.cover.createdAt,
+    });
+    return response.status(201).json({
+      ...result.cover,
+      mediaId: result.cover.mediaId || result.cover.localId,
+      warning: result.syncError ? `已保存到本软件；写入草稿时再同步微信：${result.syncError}` : '',
+    });
+  } catch (error) {
+    return response.status(400).json({ error: error.message || '封面上传失败' });
+  }
+});
+
+app.delete('/api/wechat/covers/:id', (request, response) => {
+  try {
+    const covers = removeWechatCover(store, request.params.id);
+    const removedDefault = wechatPublisher.thumbMediaId && !covers.some(item => item.mediaId === wechatPublisher.thumbMediaId);
+    if (removedDefault) {
+      const nextDefault = covers.find(item => item.mediaId)?.mediaId || '';
+      wechatPublisher.thumbMediaId = nextDefault;
+      store.saveSetting('wechat.thumbMediaId', nextDefault);
+    }
+    return response.json({ ok: true, items: covers, defaultMediaId: wechatPublisher.thumbMediaId || '' });
+  } catch (error) {
+    return response.status(404).json({ error: error.message || '封面不存在' });
+  }
+});
+
+app.put('/api/wechat/covers/default', (request, response) => {
+  try {
+    const key = String(request.body?.id ?? request.body?.mediaId ?? request.body?.localId ?? '').trim();
+    const cover = listWechatCovers(store).find(item => item.id === key || item.mediaId === key || item.localId === key);
+    if (!cover) throw new Error('封面不存在');
+    if (cover.mediaId) {
       wechatPublisher.thumbMediaId = cover.mediaId;
       store.saveSetting('wechat.thumbMediaId', cover.mediaId);
+    } else if (cover.localId) {
+      // 本机封面：先记成本地默认引用，真正 media_id 在写入草稿时生成。
+      store.saveSetting('wechat.thumbMediaId', cover.localId);
+      wechatPublisher.thumbMediaId = cover.localId;
+    } else {
+      throw new Error('这张封面没有可用的素材引用');
     }
-    store.addAudit({ id: randomUUID(), action: 'wechat.cover_uploaded', actor: 'workspace-owner', targetId: cover.mediaId, detail: cover.name, createdAt: cover.createdAt });
-    return response.status(201).json({ mediaId: cover.mediaId, url: cover.url, name: cover.name });
+    return response.json({ ok: true, defaultMediaId: wechatPublisher.thumbMediaId, cover });
   } catch (error) {
-    return response.status(400).json({ error: error.message });
+    return response.status(400).json({ error: error.message || '设置默认封面失败' });
   }
 });
 

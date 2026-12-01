@@ -10,6 +10,8 @@ import DOMPurify from 'dompurify';
 import './styles.css';
 import WechatAnalytics from './WechatAnalytics.jsx';
 
+const sanitizeHtml = html => DOMPurify.sanitize(html, { ADD_ATTR: ['target'], ADD_TAGS: ['img'], ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|\/api\/media\/|data:image\/)/i });
+
 const pageIds = ['overview', 'articles', 'review', 'sync', 'settings', 'logs', 'admin'];
 const initialPage = () => {
   const id = window.location.hash.slice(1);
@@ -440,17 +442,19 @@ function ReviewPage({ notify, onOpenSettings }) {
   const selected = data.items.find(item => item.id === selectedId) ?? null;
   const article = selected?.article ?? {};
   const covers = publisher.covers ?? [];
-  const selectedCover = covers.find(item => item.mediaId === form.cover);
+  const coverKey = value => covers.find(item => item.mediaId === value || item.localId === value || item.id === value);
+  const selectedCover = coverKey(form.cover);
   const publisherReady = Boolean(data.ready || publisher.ready);
-  const coverReady = publisherReady || Boolean(editing ? form.cover : article.cover);
+  const coverReady = publisherReady || Boolean(editing ? form.cover : article.cover) || covers.some(item => item.mediaId || item.localId);
+  const contentInputRef = useRef(null);
   const previewHtml = useMemo(() => {
     if (!article.content) return '';
-    try { return DOMPurify.sanitize(marked.parse(article.content, { gfm: true, breaks: true })); }
+    try { return sanitizeHtml(marked.parse(article.content, { gfm: true, breaks: true })); }
     catch { return ''; }
   }, [article.content]);
   const rationaleHtml = useMemo(() => {
     if (!selected?.rationale) return '';
-    try { return DOMPurify.sanitize(marked.parse(selected.rationale, { gfm: true, breaks: true })); }
+    try { return sanitizeHtml(marked.parse(selected.rationale, { gfm: true, breaks: true })); }
     catch { return ''; }
   }, [selected?.rationale]);
 
@@ -462,7 +466,7 @@ function ReviewPage({ notify, onOpenSettings }) {
       digest: item.article?.digest ?? '',
       content: item.article?.content ?? '',
       rationale: item.rationale ?? '',
-      cover: item.article?.cover || covers[0]?.mediaId || '',
+      cover: item.article?.cover || covers[0]?.mediaId || covers[0]?.localId || covers[0]?.id || '',
     });
   };
 
@@ -474,7 +478,7 @@ function ReviewPage({ notify, onOpenSettings }) {
       digest: article.digest ?? '',
       content: article.content ?? '',
       rationale: selected.rationale ?? '',
-      cover: article.cover || covers[0]?.mediaId || '',
+      cover: article.cover || covers[0]?.mediaId || covers[0]?.localId || covers[0]?.id || '',
     });
     setError(''); setEditing(true);
   };
@@ -500,14 +504,46 @@ function ReviewPage({ notify, onOpenSettings }) {
     try {
       const response = await fetch(`/api/wechat/cover?name=${encodeURIComponent(file.name)}`, {
         method: 'POST',
-        headers: { 'Content-Type': file.type },
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
         body: file,
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || '封面上传失败');
-      updateField('cover', result.mediaId);
+      updateField('cover', result.mediaId || result.localId || result.id);
       await loadPublisher();
-      notify?.('封面已上传并选中，保存后用于这篇草稿');
+      notify?.(result.warning || '封面已保存到本软件并选中；写入草稿箱时会同步到微信');
+    } catch (err) { setError(err.message); }
+    finally { setCoverBusy(false); event.target.value = ''; }
+  };
+
+  const insertImage = async event => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setCoverBusy(true); setError('');
+    try {
+      const response = await fetch(`/api/media?name=${encodeURIComponent(file.name)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file,
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || '图片上传失败');
+      const snippet = result.markdown || `![${result.name || '图片'}](${result.url})`;
+      const area = contentInputRef.current;
+      if (area) {
+        const start = area.selectionStart ?? form.content.length;
+        const end = area.selectionEnd ?? start;
+        const next = `${form.content.slice(0, start)}\n${snippet}\n${form.content.slice(end)}`;
+        updateField('content', next);
+        window.requestAnimationFrame(() => {
+          area.focus();
+          const cursor = start + snippet.length + 2;
+          area.setSelectionRange(cursor, cursor);
+        });
+      } else {
+        updateField('content', `${form.content.trim()}\n\n${snippet}\n`);
+      }
+      notify?.('图片已上传到本软件，并插入正文；通过审核写入草稿时会同步到微信');
     } catch (err) { setError(err.message); }
     finally { setCoverBusy(false); event.target.value = ''; }
   };
@@ -568,13 +604,20 @@ function ReviewPage({ notify, onOpenSettings }) {
               <label className="form-field"><span>作者</span><input value={form.author} disabled={Boolean(busy)} onChange={event => updateField('author', event.target.value)} placeholder="可留空" /></label>
               <label className="form-field"><span>摘要 · {form.digest.length}/120</span><input value={form.digest} maxLength={120} disabled={Boolean(busy)} onChange={event => updateField('digest', event.target.value)} placeholder="可留空，公众号会自动截取" /></label>
               <label className="form-field full-field"><span>选题说明 · Markdown</span><textarea className="draft-content-input review-rationale-input" rows={7} value={form.rationale} disabled={Boolean(busy)} onChange={event => updateField('rationale', event.target.value)} placeholder="为什么选这个题：热点、账号数据、判断结论、来源链接。只显示在审核页，不写入公众号正文。" /></label>
-              <label className="form-field full-field"><span>正文 · Markdown</span><textarea className="draft-content-input review-content-input" rows={18} value={form.content} disabled={Boolean(busy)} onChange={event => updateField('content', event.target.value)} placeholder="Markdown 正文" /></label>
+              <label className="form-field full-field"><span>正文 · Markdown</span><textarea ref={contentInputRef} className="draft-content-input review-content-input" rows={18} value={form.content} disabled={Boolean(busy)} onChange={event => updateField('content', event.target.value)} placeholder="Markdown 正文" /></label>
+            </div>
+            <div className="review-media-toolbar">
+              <label className={`draft-cover-upload ${coverBusy ? 'is-busy' : ''}`}>{coverBusy ? <LoaderCircle size={15} className="spin" /> : <ImageIcon size={15} />}{coverBusy ? '处理中…' : '插入正文图片'}<input type="file" accept="image/png,image/jpeg" hidden disabled={coverBusy || Boolean(busy)} onChange={insertImage} /></label>
+              <span className="settings-data-note">图片先存本软件；通过审核写入草稿箱时自动上传到微信。</span>
             </div>
             <div className="review-cover-editor">
-              <div className="review-cover-head"><div><strong>封面</strong><span>公众号草稿必须有一张封面素材。上传后会自动选中。</span></div><ImageIcon size={17} /></div>
-              {selectedCover && <div className="draft-cover-selected"><img src={selectedCover.url} alt={selectedCover.name || selectedCover.mediaId} /><span>当前封面</span></div>}
-              {covers.length ? <div className="draft-cover-grid">{covers.map(item => <button type="button" key={item.mediaId} className={form.cover === item.mediaId ? 'selected' : ''} onClick={() => updateField('cover', item.mediaId)} title={item.name || item.mediaId}>{item.url ? <img src={item.url} alt={item.name || item.mediaId} /> : <ImageIcon size={15} />}</button>)}</div> : <p className="settings-data-note">还没有上传过封面。</p>}
-              <label className={`draft-cover-upload ${coverBusy ? 'is-busy' : ''}`}>{coverBusy ? <LoaderCircle size={15} className="spin" /> : <Upload size={15} />}{coverBusy ? '上传中…' : '上传新封面'}<input type="file" accept="image/png,image/jpeg" hidden disabled={!data.configured || coverBusy} onChange={uploadCover} /></label>
+              <div className="review-cover-head"><div><strong>封面</strong><span>先存本软件，写入草稿箱时再同步微信。也可到设置页统一管理。</span></div><ImageIcon size={17} /></div>
+              {selectedCover && <div className="draft-cover-selected"><img src={selectedCover.localUrl || selectedCover.url} alt={selectedCover.name || selectedCover.mediaId || selectedCover.localId} /><span>{selectedCover.synced || selectedCover.mediaId ? '已同步微信' : '仅本机，写入草稿时同步'}</span></div>}
+              {covers.length ? <div className="draft-cover-grid">{covers.map(item => {
+                const value = item.mediaId || item.localId || item.id;
+                return <button type="button" key={item.id || value} className={form.cover === value ? 'selected' : ''} onClick={() => updateField('cover', value)} title={item.name || value}>{(item.localUrl || item.url) ? <img src={item.localUrl || item.url} alt={item.name || value} /> : <ImageIcon size={15} />}</button>;
+              })}</div> : <p className="settings-data-note">还没有上传过封面。</p>}
+              <label className={`draft-cover-upload ${coverBusy ? 'is-busy' : ''}`}>{coverBusy ? <LoaderCircle size={15} className="spin" /> : <Upload size={15} />}{coverBusy ? '上传中…' : '上传新封面'}<input type="file" accept="image/png,image/jpeg" hidden disabled={coverBusy} onChange={uploadCover} /></label>
             </div>
             <div className="review-actions"><div><button className="button secondary-button" onClick={() => { setEditing(false); setError(''); }} disabled={Boolean(busy)}>取消</button><button className="button primary-button" onClick={saveEdit} disabled={!canSave}>{busy === 'save' ? <LoaderCircle size={14} className="spin" /> : <Save size={14} />}保存修改</button></div></div>
           </div> : <>
@@ -583,7 +626,7 @@ function ReviewPage({ notify, onOpenSettings }) {
               <div className="review-rationale-body" dangerouslySetInnerHTML={{ __html: rationaleHtml }} />
             </section> : null}
             <article className="review-body" dangerouslySetInnerHTML={{ __html: previewHtml }} />
-            {selected.status === 'pending' ? <div className="review-actions"><label className="review-note-field"><span>退回原因（可选）</span><input value={note} maxLength={500} onChange={event => setNote(event.target.value)} placeholder="例如：标题需要调整、配图不符合要求" disabled={Boolean(busy)} /></label><div><button className="button secondary-button danger-quiet" onClick={() => setConfirmReject(true)} disabled={Boolean(busy)}><X size={14} />拒绝</button><button className="button primary-button" onClick={approve} disabled={Boolean(busy) || !data.configured || (!publisherReady && !article.cover)}>{busy === 'approve' ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}通过并写入草稿箱</button></div></div> : <div className="review-result-line"><ShieldCheck size={16} /><span>{selected.status === 'uploaded' ? '已通过并写入公众号草稿箱；正式发布仍在公众号后台完成。' : `已拒绝，不会写入公众号草稿箱${selected.reviewNote ? `：${selected.reviewNote}` : '。'}`}</span></div>}
+            {selected.status === 'pending' ? <div className="review-actions"><label className="review-note-field"><span>退回原因（可选）</span><input value={note} maxLength={500} onChange={event => setNote(event.target.value)} placeholder="例如：标题需要调整、配图不符合要求" disabled={Boolean(busy)} /></label><div><button className="button secondary-button danger-quiet" onClick={() => setConfirmReject(true)} disabled={Boolean(busy)}><X size={14} />拒绝</button><button className="button primary-button" onClick={approve} disabled={Boolean(busy) || !data.configured || (!coverReady && !article.cover)}>{busy === 'approve' ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}通过并写入草稿箱</button></div></div> : <div className="review-result-line"><ShieldCheck size={16} /><span>{selected.status === 'uploaded' ? '已通过并写入公众号草稿箱；正式发布仍在公众号后台完成。' : `已拒绝，不会写入公众号草稿箱${selected.reviewNote ? `：${selected.reviewNote}` : '。'}`}</span></div>}
           </>}
         </> : <div className="empty-state review-empty"><div className="empty-icon"><Eye size={19} /></div><strong>选择一篇投稿</strong><span>左侧会显示 MCP 提交的文章和完整正文。</span></div>}
       </section>
@@ -698,7 +741,7 @@ function WechatCredentialSection({ notify }) {
     finally { setSaving(false); }
   };
   return <section className="settings-section">
-    <div className="settings-heading"><div><h2>公众号接口</h2><p>AppID 与 AppSecret，用于写入草稿和上传封面。</p></div><span className={`account-state ${status?.configured ? 'is-connected' : ''}`}><i />{status?.configured ? '已配置' : '未配置'}</span></div>
+    <div className="settings-heading"><div><h2>公众号接口</h2><p>AppID 与 AppSecret，用于写入草稿、同步封面和正文图片。</p></div><span className={`account-state ${status?.configured ? 'is-connected' : ''}`}><i />{status?.configured ? '已配置' : '未配置'}</span></div>
     {error ? <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div> : <>
       <div className="form-grid">
         <label className="form-field"><span>AppID</span><input value={appId} autoComplete="off" disabled={saving} onChange={event => setAppId(event.target.value)} placeholder="公众号 AppID" /></label>
@@ -706,6 +749,189 @@ function WechatCredentialSection({ notify }) {
       </div>
       <div className="settings-save"><span>只保存在本机，不写入迁移包；AppSecret 不会回显。</span><button className="button primary-button" onClick={save} disabled={saving || !appId.trim()}>{saving ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}保存接口配置</button></div>
     </>}
+  </section>;
+}
+
+function CoverManagerSection({ notify }) {
+  const [items, setItems] = useState([]);
+  const [defaultMediaId, setDefaultMediaId] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const refresh = async () => {
+    const data = await api('/wechat/covers');
+    setItems(data.items ?? []);
+    setDefaultMediaId(data.defaultMediaId ?? '');
+    return data;
+  };
+  useEffect(() => {
+    let stopped = false;
+    setLoading(true);
+    refresh()
+      .catch(err => { if (!stopped) setError(err.message); })
+      .finally(() => { if (!stopped) setLoading(false); });
+    return () => { stopped = true; };
+  }, []);
+  const upload = async event => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setBusy('upload'); setError('');
+    try {
+      const response = await fetch(`/api/wechat/cover?name=${encodeURIComponent(file.name)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file,
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || '封面上传失败');
+      await refresh();
+      notify?.(result.warning || '封面已保存；若微信暂不可达，写入草稿时会再同步');
+    } catch (err) {
+      setError(err.message);
+      notify?.(err.message, 'error');
+    } finally {
+      setBusy('');
+      event.target.value = '';
+    }
+  };
+  const setDefault = async item => {
+    setBusy(item.id || item.localId || item.mediaId); setError('');
+    try {
+      const data = await api('/wechat/covers/default', { method: 'PUT', body: { id: item.id || item.localId || item.mediaId } });
+      setDefaultMediaId(data.defaultMediaId ?? '');
+      notify?.('默认封面已更新');
+    } catch (err) {
+      setError(err.message);
+      notify?.(err.message, 'error');
+    } finally { setBusy(''); }
+  };
+  const remove = async item => {
+    const key = item.id || item.localId || item.mediaId;
+    setBusy(`del-${key}`); setError('');
+    try {
+      const data = await api(`/wechat/covers/${encodeURIComponent(key)}`, { method: 'DELETE' });
+      setItems(data.items ?? []);
+      setDefaultMediaId(data.defaultMediaId ?? '');
+      notify?.('封面已删除');
+    } catch (err) {
+      setError(err.message);
+      notify?.(err.message, 'error');
+    } finally { setBusy(''); }
+  };
+  const isDefault = item => {
+    const key = defaultMediaId;
+    return Boolean(key) && (item.mediaId === key || item.localId === key || item.id === key);
+  };
+  return <section className="settings-section cover-manager-section">
+    <div className="settings-heading">
+      <div><h2>封面管理</h2><p>封面先存本软件；通过审核写入草稿箱时再同步到微信永久素材。</p></div>
+      <label className={`button secondary-button cover-upload-button ${busy === 'upload' ? 'is-busy' : ''}`}>
+        {busy === 'upload' ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}
+        {busy === 'upload' ? '上传中…' : '上传封面'}
+        <input type="file" accept="image/png,image/jpeg" hidden disabled={Boolean(busy)} onChange={upload} />
+      </label>
+    </div>
+    {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
+    {loading ? <div className="empty-small"><LoaderCircle size={16} className="spin" />正在读取封面…</div>
+      : items.length ? <div className="cover-manager-grid">{items.map(item => {
+        const key = item.id || item.localId || item.mediaId;
+        const synced = Boolean(item.mediaId);
+        return <article className={`cover-manager-card ${isDefault(item) ? 'is-default' : ''}`} key={key}>
+          <div className="cover-manager-thumb">{(item.localUrl || item.url) ? <img src={item.localUrl || item.url} alt={item.name || '封面'} /> : <ImageIcon size={18} />}</div>
+          <div className="cover-manager-meta">
+            <strong>{item.name || '未命名封面'}</strong>
+            <span>{synced ? '已同步微信' : '仅本机'}{isDefault(item) ? ' · 默认' : ''}</span>
+          </div>
+          <div className="cover-manager-actions">
+            <button type="button" className="button secondary-button" disabled={Boolean(busy) || isDefault(item)} onClick={() => setDefault(item)}>{busy === key ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}设为默认</button>
+            <button type="button" className="button secondary-button danger-quiet" disabled={Boolean(busy)} onClick={() => remove(item)}>{busy === `del-${key}` ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}删除</button>
+          </div>
+        </article>;
+      })}</div>
+      : <div className="empty-small">还没有封面。上传后可在待审核页直接选用。</div>}
+  </section>;
+}
+
+function MediaLibrarySection({ notify }) {
+  const [items, setItems] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const refresh = async () => {
+    const data = await api('/media');
+    setItems(data.items ?? []);
+    return data;
+  };
+  useEffect(() => {
+    let stopped = false;
+    setLoading(true);
+    refresh()
+      .catch(err => { if (!stopped) setError(err.message); })
+      .finally(() => { if (!stopped) setLoading(false); });
+    return () => { stopped = true; };
+  }, []);
+  const upload = async event => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setBusy('upload'); setError('');
+    try {
+      const response = await fetch(`/api/media?name=${encodeURIComponent(file.name)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file,
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || '图片上传失败');
+      await refresh();
+      notify?.('图片已上传到本软件素材库');
+    } catch (err) {
+      setError(err.message);
+      notify?.(err.message, 'error');
+    } finally {
+      setBusy('');
+      event.target.value = '';
+    }
+  };
+  const remove = async item => {
+    setBusy(item.id); setError('');
+    try {
+      await api(`/media/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+      setItems(current => current.filter(row => row.id !== item.id));
+      notify?.('素材已删除');
+    } catch (err) {
+      setError(err.message);
+      notify?.(err.message, 'error');
+    } finally { setBusy(''); }
+  };
+  const copyMarkdown = async item => {
+    const text = `![${item.caption || item.name || '图片'}](${item.url})`;
+    try {
+      await navigator.clipboard.writeText(text);
+      notify?.('Markdown 已复制，可粘贴到待审核正文');
+    } catch {
+      notify?.('复制失败，请手动复制地址', 'error');
+    }
+  };
+  return <section className="settings-section media-library-section">
+    <div className="settings-heading">
+      <div><h2>正文图片库</h2><p>上传到本软件后，可在待审核编辑里插入；写入公众号草稿箱时自动转到微信图床。</p></div>
+      <label className={`button secondary-button cover-upload-button ${busy === 'upload' ? 'is-busy' : ''}`}>
+        {busy === 'upload' ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}
+        {busy === 'upload' ? '上传中…' : '上传图片'}
+        <input type="file" accept="image/png,image/jpeg" hidden disabled={Boolean(busy)} onChange={upload} />
+      </label>
+    </div>
+    {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
+    {loading ? <div className="empty-small"><LoaderCircle size={16} className="spin" />正在读取素材…</div>
+      : items.length ? <div className="media-library-grid">{items.map(item => <article className="media-library-card" key={item.id}>
+        <div className="media-library-thumb"><img src={item.url} alt={item.name || '图片'} /></div>
+        <div className="media-library-meta"><strong>{item.name || '未命名图片'}</strong><span>{Math.round((item.size || 0) / 1024)} KB · {item.source || '本机'}</span></div>
+        <div className="media-library-actions">
+          <button type="button" className="button secondary-button" onClick={() => copyMarkdown(item)}><Copy size={14} />复制 Markdown</button>
+          <button type="button" className="button secondary-button danger-quiet" disabled={busy === item.id} onClick={() => remove(item)}>{busy === item.id ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}删除</button>
+        </div>
+      </article>)}</div>
+      : <div className="empty-small">还没有正文图片。可在这里上传，或在待审核编辑页直接插入。</div>}
   </section>;
 }
 
@@ -885,6 +1111,8 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs }) {
     <div className="settings-layout">
       <div className="settings-main">
         <WechatCredentialSection notify={notify} />
+        <CoverManagerSection notify={notify} />
+        <MediaLibrarySection notify={notify} />
         <UpdateSection notify={notify} />
         <MigrationSection notify={notify} />
         <section className="settings-section">

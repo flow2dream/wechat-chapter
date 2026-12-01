@@ -82,7 +82,7 @@ test('WeChat publisher refuses to simulate writes without credentials or a cover
   const noCredentials = new WechatPublisher({ appId: '', appSecret: '', thumbMediaId: '' });
   await assert.rejects(noCredentials.execute('createDraft', { article: {} }), /设置页保存 AppID/);
   const noCover = new WechatPublisher({ appId: 'app', appSecret: 'secret', thumbMediaId: '' });
-  await assert.rejects(noCover.execute('createDraft', { article: {} }), /WECHAT_THUMB_MEDIA_ID/);
+  await assert.rejects(noCover.execute('createDraft', { article: {} }), /缺少草稿封面|设置页|待审核页/);
 });
 
 test('WeChat publisher creates a real draft through the official API', async () => {

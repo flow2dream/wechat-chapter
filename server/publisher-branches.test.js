@@ -127,7 +127,7 @@ test('non-token errors are not retried', async () => {
 
 test('createDraft rejects missing covers and propagates WeChat errors', async () => {
   const noCover = new WechatPublisher({ appId: 'id', appSecret: 'secret', thumbMediaId: '', fetchImpl: async () => ok({ access_token: 't' }) });
-  await assert.rejects(noCover.execute('createDraft', { article }), /缺少草稿封面素材 ID/);
+  await assert.rejects(noCover.execute('createDraft', { article }), /缺少草稿封面/);
 
   const { publisher } = publisherWith(url => {
     if (url.pathname.endsWith('/token')) return ok({ access_token: 't' });
@@ -428,7 +428,7 @@ test('createDraft falls back to an uploaded cover and rejects external images ex
   assert.equal(JSON.parse(draft.body).articles[0].thumb_media_id, 'cover-from-library');
   await assert.rejects(
     publisher.execute('createDraft', { article: { ...article, content: '![外部图](https://cdn.example.com/a.png)' } }),
-    /正文包含外部图片.*从链接导入/,
+    /正文包含外部图片.*本软件素材库/,
   );
   // 普通超链接不在图片拦截范围内。
   const withLink = await publisher.execute('createDraft', { article: { ...article, content: '[参考资料](https://example.com/doc)' } });
