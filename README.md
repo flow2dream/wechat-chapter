@@ -1,211 +1,273 @@
-# 稿序 · 微信公众号 Agent 内容工作台
+# 稿序数据台 · 微信公众号文章数据
 
-基于模块化单体、持久化 SQLite 工作流和插件注册表构建的本地单用户 MVP。当前版本为 1.5.0，包含选题、文章、Agent 任务审批、插件管理、公众号设置和审计记录界面，并新增导出分发、AI 痕迹检测、热点趋势与字幕/讲稿导入。
+纯 Web 服务，不再依赖 Electron。前端是 React + Vite，后端是 Node + Express + SQLite，公众号采集由服务端 Playwright Chromium 完成。它把公众号后台的文章、阅读量、阅读人数、点赞、分享、收藏等指标采集到本机 SQLite，提供筛选、趋势、快照对比，并通过 MCP 让 Agent 读取数据、提交待审核文章。
 
-## 日常使用
+写作、选题、发布链路已移除，保留「待审核」：MCP 提交的 Markdown 文章和选题说明先进入待审核队列，用户可以在页面直接改标题、摘要、正文、选题说明和封面，确认后才会写入公众号草稿箱；正式发布仍在公众号后台人工完成。采集和查询不需要模型密钥；写草稿需要公众号 AppID 与 AppSecret。
 
-- 工作台提供「开始写作」「继续编辑」「审核与发布」入口，优先展示待审核任务。
-- 顶部搜索输入关键词后按回车进入文章库；`⌘ K` / `Ctrl K` 聚焦搜索，不会直接切换页面。
-- 选题支持按匹配度或标题排序，忽略的选题收纳在「已忽略」分类中；文章库支持最近更新、标题和字数排序。
-- 公众号内容可按类型和关键词筛选已采集记录；筛选不改变采集范围。
-- 文章需要点击「保存修改」保存。编辑器显示真实保存状态，关闭未保存内容时可选择继续编辑或放弃修改。
-- 任务页先显示进度、结果、失败原因和审批操作，详细执行过程可按需展开。
+## 架构
 
-### 公众号统计与导航
+- **Web 前端**：Vite 构建，浏览器直接访问 3001。
+- **数据 API**：Express，SQLite 使用 Node 内置 `node:sqlite`（需要 Node 22+）。
+- **采集器**：Playwright 启动持久化 Chromium，打开公众号后台，二维码回传到网页，扫码后会话保存在 `DATA_DIR/wechat-browser-profile`。
+- **MCP**：stdio 与 Streamable HTTP 两种传输，查询只读；文章提交只进入待审核队列，用户确认后才写草稿。
 
-公众号概览包含账号状态、已采集指标汇总、单篇文章累计趋势和阅读排行。趋势可选 7 天、30 天或全部（最近 500 次快照），按采集时间绘制，不代表每日新增；缺失值不补零，单次采集只显示数据点。阅读人数和阅读次数独立展示，人数汇总为各篇相加，不是跨文章去重人数。当前未识别的指标仍保留在文章的“全部采集指标”中。
+没有 Electron、没有桌面安装包，也不需要本机图形界面。
 
-内容列表支持搜索、分类、排序与每页 12 篇分页。设置固定在侧栏底部，中间菜单独立滚动。页面淡入、指标卡片悬停和折叠过渡支持系统“减少动态效果”偏好。
-
-## 本地运行
-
-需要 Node.js 22.13+（使用内置 `node:sqlite`）。
+## 本地启动
 
 ```bash
 npm install
-npm run dev
-```
-
-打开 `http://localhost:5173`。API 默认运行在 `http://localhost:3001`。生产构建可运行：
-
-```bash
+npm run browser:install      # 安装 Playwright Chromium
 npm run build
-npm start
+cp .env.example .env         # 按需修改监听地址与草稿接口
+npm start                    # http://127.0.0.1:3001
 ```
 
-### Electron 桌面端
-
-需要先安装依赖，并确保 Electron 平台二进制下载成功。开发时运行：
+开发模式：
 
 ```bash
-npm run dev:desktop
+npm run dev                  # API 3001 + Vite 5173
 ```
 
-构建 macOS 本地应用目录运行 `npm run build:desktop`，产物为 `release/v1.5.0/mac-arm64/稿序.app`；1.5.0 的安装包按 [发布清单](docs/release-checklist.md) 的命令产出到 `release/v1.5.0/`。桌面版会启动本地 API，数据默认保存在 Electron 的用户数据目录。开发环境可从项目根目录 `.env` 读取凭据；打包版首次打开后可在“公众号设置”里直接填写，或用原生文件选择器导入本机 `.env`。模型和公众号密钥通过 Electron `safeStorage` 加密在系统用户数据目录中，renderer 不会读取回密钥内容。应用图标源为 `scripts/create-mac-icon.swift`，macOS 可运行 `swift scripts/create-mac-icon.swift` 重新生成 `assets/app.icns`。
+## 服务器部署
 
-公众号内容页支持选取 CSV、XLSX、XLS 导出文件导入。首个工作表/CSV 至少需要“文章标题”列；可选列包括作者、发布时间、文章链接、摘要，以及名称含阅读/分享/收藏/点赞/在看/送达的统计列。文件仅在本机解析，原始文件不上传或保存；文章和指标按账号、来源和采集时间记录。
+服务器需要 Node 22+，并能访问 `mp.weixin.qq.com`。首次部署要安装 Chromium 系统依赖：
 
-公众号内容页的“开始采集”直接调用桌面采集器，不切换到后台页。已登录的持久会话在后台保持正常视口尺寸，采集时临时取消后台节流；若停在后台首页，会通过页面现有的只读菜单定位文章列表，默认读取已发表内容。界面显示连接、定位、等待列表、读取和保存进度。首次加载、登录信息异步渲染和文章列表加载均有等待上限；登录失效时留在内容页提示重新扫码，可通过独立“公众号后台”入口处理。页面地址和 Cookie 等会话信息不作为采集日志输出。
+```bash
+npm ci
+npx playwright install --with-deps chromium
+npm run build
+HOST=0.0.0.0 PORT=3001 DATA_DIR=/srv/wechat-data npm start
+```
 
-扫码或复用会话确认登录后，桌面端在同一个后台视图中直接打开“发表记录”（`/cgi-bin/appmsgpublish?sub=list`），使用当前已登录页面 URL 中的有效 token，不依赖收起菜单的结构。token 仅在主进程内用于页面导航，不写入配置、日志、数据库或返回给前端。无法从当前地址获得有效 token 时，才尝试展开后台现有菜单。直接加载后仍检查登录状态与页面标题，避免把登录页或错误页当作成功。同一次登录只触发一次；后续手动切换页面不会被反复拉回，再次登录后会重新定位。界面显示定位状态，失败时可以点击“重试打开发表记录”。采集等待正在进行的登录导航完成，并复用相同的直接打开页面逻辑。
+`DATA_DIR` 必须使用持久卷，里面同时保存 `publisher.sqlite` 和浏览器登录态。不要放在容器临时层或部署时会被清空的目录。
 
-每批采集结果在同一个 SQLite 事务中保存文章、指标快照和采集记录。以账号及规范化文章 URL 识别文章，忽略分享参数和 DOM 临时 ID；已有文章原位更新，新文章新增。同批重复观察合并保存，本次没读取到的字段与指标保留原值，较旧的导入不会覆盖较新的数据。每次指标快照仍可回溯；兼容旧版记录时保留原数据库 ID 和已有历史，不自动删除旧重复条目。内容页有记录后按钮显示“更新数据”，重启后从数据库加载。
+### Docker
 
-开发服务的 SQLite 数据库写入 `data/publisher.sqlite`，使用 `DATA_DIR` 可指定其他数据目录。桌面端使用 Electron 用户数据目录下的 `data/publisher.sqlite`，升级版本继续使用同一数据目录。
+```bash
+docker build -t wechat-data-console .
+docker run -d --name wechat-data \
+  -p 127.0.0.1:3001:3001 \
+  -v /srv/wechat-data:/data \
+  --shm-size=1g \
+  --env-file .env \
+  -e HOST=0.0.0.0 -e PORT=3001 -e DATA_DIR=/data \
+  wechat-data-console
+```
 
-## 当前能力
+镜像基于 `node:22-bookworm`，安装 Chromium 与系统依赖，首次构建体积较大。`--shm-size=1g` 用于避免 Chromium 共享内存不足。
 
-- 从选题中心收藏、忽略选题，并让 Agent 生成公众号文章初稿。
-- 选题中心批量管理：可多选（含全选当前筛选结果）并批量收藏、忽略、恢复、删除，或按已选选题批量生成写作任务（单次最多 10 个）；部分失败时逐条列出原因。
-- 文章编辑器的「预览」按微信客户端手机阅读版式呈现：屏幕高度随窗口与编辑器可用空间自适应（`min(880px, 100dvh - 274px)`，矮窗口收紧状态栏与操作栏），状态栏与返回/更多导航、作者与日期、底部操作栏始终完整可见，正文在屏内滚动；不再显示摘要卡片或工作室的样式示例版头。`/api/article-preview` 用 `previewMode=sample|phone` 区分两处渲染。
-- 创作工作室自动选用「结构化图文生成」，不再需要手动选择生成方式；「02 配图」默认开启且可关闭。文章 agent 先按小节规划插图位：为每个位置决定 `photo`（真实照片）、`screenshot`（真实界面）、`diagram`（流程/结构图）、`chart`（数据图表）、`timeline`（时间线）、`concept`（概念插图）或 `none`（无需配图），并给出搜图词、当前小节说明、优先来源和理由。默认「真实配图优先」：先用热点原词或产品名改写出具体检索词，搜索并抓取相关报道页 / 热点页 / 官方页里的原图，再尝试 Bing 图片搜索；找不到与正文主体对应的真实图片时该位置留空。通用实拍照片目录已从默认链路移除，只有显式设置 `ILLUSTRATION_PHOTO_CATALOG_ENABLED=1` 才会启用。创作工作室可勾选「找不到真实素材时允许绘制示意图」恢复本地图表和概念图，也支持已配置的 `images/generations`。真实照片与界面截图不会用生成图伪造现场。页面 alt、图片文件名和标题必须先证明图片类型，教程封面、og-card、二维码和推广图会被硬排除。每张图仍写入本机素材库并跨文章去重。任务步骤记录「检索高相关配图」与「配图检查」。
-- 配图开关通过 `articleOptions.illustration:false` 关闭；测试或离线环境可用 `ILLUSTRATION_SEARCH_DISABLED=1`、`ILLUSTRATION_QUERY_MODEL_DISABLED=1`、`ILLUSTRATION_REAL_PHOTO_DISABLED=1`、`ILLUSTRATION_PHOTO_CATALOG_ENABLED=1`、`ILLUSTRATION_ALLOW_DRAWN=1` 控制联网检索、模型筛选、通用实拍目录与本地示意图。文章编辑器新增「配图来源与检索网页」：列出采用的图片、搜索页、候选网页及采用/拒绝原因；同一报告写入「检索高相关配图」任务步骤和「运行日志 → media → 配图检索」。网络素材的图片说明会写「发布前请核实授权」；设置 `ILLUSTRATION_OPEN_LIBRARY_ONLY=1` 可只允许开放图库官方 CDN。
-- 生成器规划阶段只产出 `imageBriefs`（配图建议），正文插图由 `article-illustration`（默认）、`article-imagegen`（需要 `IMAGE_BASE_URL` / `IMAGE_MODEL` / `IMAGE_API_KEY`）或 `article-media` 执行。
-- 公众号图片链路：正文图片必须先进入本机素材库（本地上传、AI 配图或「从链接导入」），创建草稿时由 `media/uploadimg` 上传到微信并替换正文 URL，上传结果按 AppID + 素材 ID 缓存复用；外部图片链接会明确报错并提示导入，不再静默丢失。封面优先用文章指定值，其次使用环境变量 `WECHAT_THUMB_MEDIA_ID`，再次自动取已上传封面素材。
-- 创作工作室的 6 种文章样式各有可辨识的缩略稿与独立示例正文，右侧「排版示例」会随所选样式切换版头、内容与配色（正式发布草稿不带预览装饰）：杂志图文显示封面大图与引言、实操教程显示编号步骤与提示框、深度分析显示结论摘要与对比表、资讯解读显示背景/变化/影响时间线、故事随笔显示场景图与柔和正文、简洁阅读显示分段与小标题。
-- 通过 RelayCore 模型生成可筛选、可收藏、可转文章的 AI 选题建议；建议明确标为待核实，不声称来自实时资讯。
-- 工作流、文章、公众号设置和审计事件持久化到 SQLite。
-- 查看任务的规划、选题、写作、质检和审批步骤。
-- 配置公众号凭据和封面素材后，调用微信公众号官方接口创建草稿、审批发布并查询状态。
-- 查看内置插件的声明权限，并启用或停用插件。
-- 编辑文章元数据和 Markdown 正文，查看手机尺寸的公众号预览。
-- 任务页面和选题/文章页面使用 hash 路由，刷新后保留当前页面；审批决定会同步文章库状态。
-- Electron 桌面端提供隔离的公众号后台登录视图，可同步当前可见表格、导入公众号后台导出的 CSV/XLS/XLSX，并在设置页配置模型与公众号凭据。
-- 排期发布：审批时可指定未来的发布时间，任务转为「已排期」，由进程内调度器（默认 30 秒一次）在到期后提交；可取消排期，停机期间错过的排期在下次启动时补发并留痕。
-- 发布结果未知可恢复：发布中、查询中或状态未知的任务可点「重新查询发布状态」按 `publish_id` 回查微信；只查不重发，草稿仍在时明确提示人工重新提交。
-- 草稿管理：任务详情与文章编辑器显示公众号草稿 ID，可查询草稿列表并删除公众号草稿（本地 publication 状态同步为已删除）。
-- 封面：文章可单独设置封面素材，支持上传 PNG/JPEG 到公众号素材库、从已上传封面中选用或清除；创建草稿优先使用文章封面，其次才是全局 `WECHAT_THUMB_MEDIA_ID`。
-- 删除、导出与备份：文章与选题可按条删除；`/api/export` 导出 JSON 全量数据，`/api/backup` 用 `VACUUM INTO` 生成可下载的 SQLite 副本，临时文件在响应结束后清理。
-- RSS 选题源：可配置最多 20 个 RSS / Atom 订阅源，作为第三种选题生成器（与原热搜、阅读表现并列），条目作为可引用证据参与选题。
-- 图片服务兼容：除 `b64_json` 外也接受图片服务返回的 `url`（本机下载并校验类型与 8MB 上限），尺寸与张数可用 `IMAGE_SIZE`、`IMAGE_COUNT` 配置。
-- 重启恢复：应用启动时把上次运行中未完成的工作流标记为中断（含步骤与审计），避免界面显示永远在跑的僵尸任务。
-- 导出与分发（1.5.0）：文章编辑器「导出」提供三种出口。「粘贴公众号」把正文渲染成内联样式的 HTML 片段，可直接粘进公众号编辑器保留排版；导出前做完整性校验——正文含微信域名（qpic.cn）以外的外链图片会被明确拒绝并列出地址，本机素材库图片给出「需先创建公众号草稿上传」的警告。「Markdown」下载带标题/摘要/作者/导出时间的 `.md` 文件。「多平台」按平台规则适配小红书笔记（标题 ≤20 字、正文 ≤1000 字、emoji 分段与话题标签）、头条文章（≤30 字标题、保留小标题）与知乎（保留完整论证），只调格式不改写内容，复制后自行粘贴发布。
-- AI 痕迹检测（1.5.0）：编辑器「AI 痕迹」打开即检测当前内容（含未保存的编辑）。本地统计模板化开头/总结句/「不是…而是…」对照句/三段排比、逻辑连接词密度与句长均匀度，给出 0-100 参考分与逐条可定位片段，并可一键跳转到「中文润色 · 去 AI 味」。不联网、不调用模型，不声称等价于朱雀等第三方检测器结果。同时注册为内置 `ai-trace-check` analyzer 插件，参与 Agent 任务的内容质检槽位。
-- 热点趋势（1.5.0）：每次选题研究抓到热榜后落一份快照（SQLite `hotspot_snapshots`，滚动保留最近 40 份）。选题中心「热点趋势」对比最近两份快照，按「新上榜 / 排名上升 / 排名下降 / 持平」分组，显示名次变化。名次只在同一平台内比较，热度值各平台量纲不同不作横向对比；RSS 等无排名条目的名次保持 `null`，只参与在榜判断。
-- 字幕 / 讲稿导入（1.5.0）：文章库「导入字幕/讲稿」接收 SRT、WebVTT 或纯文本口述稿，剥掉时间轴、按字幕停顿（>2.5 秒）分段、合并处补标点避免句子粘连，自动生成标题与摘要并存为普通草稿；长讲稿每 4 段插入小标题。不做本地音视频转写——转写文本由用户提供。导入后仍走正常的编辑、配图与发布链路。
+## 访问控制
 
-此版本（1.5.0）是本地单用户 MVP，本轮不做：多租户与登录权限、第三方插件沙箱（外部插件安装与进程隔离）、插件市场、Windows / Linux 打包与发布、macOS Developer ID 签名与公证（打包时会自动套用本机钥匙串里的开发证书，但不可分发）、自动更新。AI 选题建议不是实时资讯采集；没有 Redis/Temporal 之类的分布式 worker，调度器运行在 API 进程内。公众号凭据缺失时，文章会保存到文章库并明确停在草稿就绪状态，不会伪造发布结果。
+**服务本身没有账号体系，不能直接暴露在公网。** 默认监听 `127.0.0.1`；远程使用时至少加一层 HTTPS 和访问认证。可以设置 `APP_PASSWORD` 启用内置 Basic Auth（用户名 `admin`），也可以交给反向代理。Caddy 示例：
 
-## 插件边界
+```caddyfile
+wechat.example.com {
+  basic_auth {
+    admin $2a$14$替换为caddy hash-password生成的哈希
+  }
+  reverse_proxy 127.0.0.1:3001
+}
+```
 
-插件使用 `manifest` 声明 ID、版本、类型、权限、动作和配置 Schema。平台通过 `PluginRegistry.invoke()` 校验插件启用状态和动作白名单。内置插件在 API 进程中运行；这适用于可信内置实现，不等同于生产第三方插件沙箱。外部插件安装、进程/容器隔离、签名校验和 JSON-RPC runner 仍需单独实现。
+设置 `APP_PASSWORD` 后，MCP HTTP 客户端也需要发送 `Authorization: Basic ...`；stdio 配置会自动带上 `WECHAT_MCP_AUTH`。也可以用 Nginx、Tailscale、VPN 或 SSH 隧道。登录态等同于公众号后台操作权限，泄露后对方可以读取文章数据并创建草稿。
 
-## 微信接入边界
+服务器 IP 登录公众号后台可能触发微信风控。二维码能显示但扫码后无法进入后台时，先把服务放到住宅网络或常用登录环境的机器上验证，再迁移到服务器。
 
-内置 `wechat-publisher` 通过微信公众号官方接口管理 access token、创建草稿、提交发布和查询状态。需配置 `WECHAT_APP_ID`、`WECHAT_APP_SECRET` 与已上传的 `WECHAT_THUMB_MEDIA_ID`；凭据只从服务端环境变量读取。正式发布始终要求审批。
+## 采集流程
 
-桌面端“公众号后台”使用独立的 Electron 持久化 session。首次使用由用户手动扫码，后续打开后台页会自动复用本机已保存会话；会话失效或出现验证码时需要用户重新处理。模型与公众号凭据在桌面设置页经系统安全存储加密；密钥不会回传 renderer。同步仅读取已登录后台中明确可见的表格/列表字段，或导入用户选择的 CSV/XLS/XLSX；不会读取 Cookie、保存页面原始 HTML、调用后台未公开接口或自动发布。数据记录包含来源页面和采集时间；微信后台统计有自身更新延迟，不能视为实时数据。
+1. 打开「公众号后台」，点击「打开登录页」。服务端 Chromium 会打开 `mp.weixin.qq.com`，二维码显示在网页中。
+2. 用微信扫码并在手机上确认。登录成功后页面会自动更新，状态变为「已登录」。
+3. 回到「文章数据」，选择内容类型与时间范围，点击「开始采集」。
+4. 采集在后台任务中执行，页面轮询进度；完成后列表自动刷新。
+5. 「采集记录」保留每次结果：发现、新增、更新、跳过条数与时间。
 
-## 模型接入
+采集范围：
 
-设置 `MODEL_BASE_URL`（兼容 Chat Completions 的 `/v1` 根地址）、`MODEL_API_KEY` 和 `MODEL_NAME` 后，文章初稿使用服务端模型网关。当前开发者配置使用 RelayCore 与 `deepseek-v4.1-flash-1017`；模型密钥仅在服务端环境中读取，缺少配置时任务会明确失败。
+- 已发表文章
+- 草稿箱
+- 数据分析
 
-## Agent 运行记录
+二维码过期时点「刷新二维码」重新生成。登录会话持久化在 `DATA_DIR`，服务重启后自动复用；点「退出登录」会删除浏览器配置目录。
 
-创建任务后 API 立即返回任务 ID，工作流在后台持久执行。任务页每 1.2 秒读取 SQLite 最新状态，并展示计划、当前步骤、选题依据、模型与耗时、质量检查、工具输入/输出摘要及审批记录。模型只返回可展示的决策依据摘要，不返回隐藏的逐字思维过程。任何历史任务可以复制原始提示和选题创建一条关联的新运行；新运行独立记录，仍须单独审批。
+服务运行期间默认每小时自动采集一次「已发表文章」。在「采集记录」→「定时采集」可以直接改间隔，支持 5 分钟到 7 天；保存后立即生效，写入本机设置，服务重启后继续使用。停留在「采集记录」页时，页面每 2.5 秒读取一次采集状态，自动显示当前阶段、页码、已发现与已保存数量，完成后给出提示。`WECHAT_COLLECT_INTERVAL_MINUTES` 只作为首次启动的默认值，页面保存过以后以页面值为准。
+
+## 文件导入
+
+「文章数据」页的「导入文件」支持公众号后台导出的 CSV / XLSX。文件通过浏览器上传到后端，不需要桌面应用。
+
+## 数据口径
+
+- 阅读人数是**各篇文章人数相加，未跨文章去重**，不能当作账号去重 UV。
+- 日数据只使用带统计日期的 `day:` 指标；累计数据是当天各篇最后一次累计读数之和，不是当天新增。
+- 缺失指标保持为空，不补零、不推断。微信后台统计有更新延迟。
+- 文章表只保存标题、作者、摘要、链接、发布时间与指标；不保存 Cookie、原始 HTML 或后台 token。登录 Cookie 只存在 `DATA_DIR/wechat-browser-profile`，不会写入 SQLite 或导出。链接会去掉 `chksm`、`token`、`scene` 等分享参数。
+
+## 数据迁移
+
+「设置与 MCP」→「数据迁移」用于换服务器或换机器：
+
+- 导出包包含 `publisher.sqlite`、`article-media` 和 `manifest.json`，覆盖文章、指标、快照、采集记录、待审核、草稿记录、账号设置与运行日志。
+- 公众号 AppID/AppSecret 保存在 `DATA_DIR/wechat-credentials.json`，权限 `0600`，不进入迁移包。
+- 不包含公众号密钥、`DATA_DIR/wechat-browser-profile` 登录态和 Chromium 配置；新机器需要在「设置与 MCP」重新填写 AppID/AppSecret 并扫码登录。
+- 导入会覆盖当前 SQLite 和文章素材，导入前自动备份到 `DATA_DIR/.migration-backups/<时间>`。
+- 导入在运行中的服务内完成，不需要重启；导入期间会暂停定时采集并关闭采集浏览器，完成后重新计时。
+- 迁移包使用系统 `zip` / `unzip` 打包和解包；Docker 镜像已安装这两个工具，裸机部署需要自行安装。
+
+## MCP 接入
+
+MCP 读取本机数据 API，服务需要先运行。对外部署时把 `PUBLIC_BASE_URL` 设置为实际访问地址，界面会生成对应配置。
+
+### Streamable HTTP
+
+```json
+{
+  "mcpServers": {
+    "wechat-data": {
+      "type": "http",
+      "url": "https://wechat.example.com/mcp"
+    }
+  }
+}
+```
+
+### stdio
+
+```json
+{
+  "mcpServers": {
+    "wechat-data": {
+      "command": "node",
+      "args": ["/绝对路径/wechat-publish-system/server/mcp-stdio.js"],
+      "env": { "WECHAT_MCP_API": "http://127.0.0.1:3001" }
+    }
+  }
+}
+```
+
+### 工具
+
+| 工具 | 用途 |
+| --- | --- |
+| `wechat_overview` | 文章数、指标汇总与覆盖率、最近采集、账号分布、趋势摘要 |
+| `wechat_list_articles` | 分页查询文章；关键词、类型、最低阅读量筛选；按阅读/发布/采集时间排序 |
+| `wechat_get_article` | 单篇全部指标、逐次快照与指标历史 |
+| `wechat_top_articles` | 按阅读量取头部文章，可按最近 N 天过滤 |
+| `wechat_trend` | 按天聚合的日数据与累计数据 |
+| `wechat_list_sync_runs` | 最近采集记录 |
+| `wechat_get_account` | 本地配置的账号名称、类型与定位 |
+| `wechat_submit_draft` | 把文章提交到网页「待审核」，不直接写公众号草稿 |
+| `wechat_upload_draft` | 旧工具名，兼容保留；行为改为提交待审核 |
+| `wechat_list_submissions` | 查看待审核、已入草稿箱、已拒绝的投稿 |
+| `wechat_list_drafts` | 已通过审核并写入公众号草稿箱的记录 |
+| `wechat_publisher_status` | 公众号接口配置状态与封面是否就绪 |
+
+查询工具只读；MCP 唯一的写操作是提交待审核文章。通过审核和写入草稿箱只能由用户在网页操作。没有发布、群发、修改文章或触发采集的 MCP 工具。
+
+更完整的参数、返回字段与 Agent 使用示例见 [docs/mcp.md](docs/mcp.md)。
+
+## HTTP API
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/health` | 服务状态、版本与 MCP 地址 |
+| GET | `/api/overview?days=30` | 数据总览 |
+| GET | `/api/wechat/articles` | 文章列表：`q`、`pageType`、`sort`、`minReads`、`limit`、`offset` |
+| GET | `/api/wechat/articles/:id` | 单篇详情与历史 |
+| GET | `/api/wechat/trend?days=30` | 按天趋势，支持 `startDate`、`endDate` |
+| GET | `/api/wechat/daily` | 原始按天数据 |
+| GET | `/api/wechat/sync-runs?limit=50` | 采集记录 |
+| POST | `/api/wechat/browser/open` | 启动 Chromium 并打开登录页 |
+| POST | `/api/wechat/browser/reload` | 重新加载登录页、刷新二维码 |
+| POST | `/api/wechat/browser/close` | 关闭 Chromium，保留登录态 |
+| POST | `/api/wechat/browser/signout` | 删除浏览器配置目录并退出登录 |
+| GET | `/api/wechat/browser/status` | 登录状态、采集任务进度、定时采集状态 |
+| GET | `/api/wechat/browser/qr` | 当前登录二维码 PNG |
+| GET | `/api/wechat/collect/schedule` | 定时采集开关、间隔、下次运行时间与最近结果 |
+| PUT | `/api/wechat/collect/schedule` | 修改定时采集间隔，body：`intervalMinutes`（5–10080） |
+| POST | `/api/wechat/collect` | 启动采集任务，body：`pageType`、`days` |
+| POST | `/api/wechat/import?name=...&pageType=...&days=...` | 上传 CSV/XLSX，请求体为文件字节 |
+| GET | `/api/settings/account` | 账号标签 |
+| PUT | `/api/settings/account` | 保存账号名称、类型、定位（兼容旧接口） |
+| GET | `/api/settings/wechat-credentials` | 公众号 AppID/AppSecret 配置状态 |
+| POST | `/api/settings/wechat-credentials` | 保存公众号 AppID/AppSecret，只写入本机 |
+| GET | `/api/export` | 导出数据 JSON |
+| GET | `/api/backup` | 备份 SQLite |
+| GET | `/api/migration/export` | 导出完整迁移包（SQLite + 文章素材） |
+| POST | `/api/migration/import` | 导入迁移包，请求体为 zip 字节 |
+| GET | `/api/logs` | 运行日志 |
+| GET | `/api/wechat/publisher` | 公众号接口配置状态 |
+| GET | `/api/wechat/covers` | 可用封面素材 |
+| POST | `/api/wechat/cover?name=...` | 上传封面（PNG/JPEG，≤8MB） |
+| GET | `/api/wechat/submissions?status=pending` | 待审核投稿列表与计数 |
+| GET | `/api/wechat/submissions/:id` | 单篇投稿完整内容 |
+| POST | `/api/wechat/submissions` | MCP/API 提交投稿，body：`title`、`content`、`author`、`digest`、`cover` |
+| PATCH | `/api/wechat/submissions/:id` | 修改待审核投稿，body 同上，可只传要改的字段 |
+| POST | `/api/wechat/submissions/:id/approve` | 通过审核并写入公众号草稿箱 |
+| POST | `/api/wechat/submissions/:id/reject` | 拒绝投稿，body：`note` |
+| GET | `/api/wechat/drafts` | 已写入草稿箱的记录 |
+| POST | `/api/wechat/drafts` | 创建公众号草稿，body：`title`、`content`、`author`、`digest`、`cover` |
+| DELETE | `/api/wechat/drafts/:mediaId` | 删除公众号草稿并标记本地记录 |
+| POST | `/mcp` | MCP Streamable HTTP |
+
+## 环境变量
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `HOST` | `127.0.0.1` | 监听地址；公网部署改 `0.0.0.0` 并加认证 |
+| `PORT` | `3001` | 服务端口 |
+| `APP_PASSWORD` | 空 | 设置后启用 Basic Auth，用户名 `admin`；为空则不加认证 |
+| `PUBLIC_BASE_URL` | 本机地址 | 对外地址，用于 MCP 配置展示 |
+| `DATA_DIR` | `./data` | SQLite 与 Chromium 登录态目录 |
+| `WECHAT_BROWSER_HEADLESS` | `true` | 本地调试可设 `false` |
+| `WECHAT_COLLECT_INTERVAL_MINUTES` | `60` | 首次启动的默认采集间隔（分钟）；页面保存后以页面值为准，`0` 仅首次关闭 |
+| `WECHAT_COLLECT_PAGE_TYPE` | `published` | 定时采集页面：`published` / `drafts` / `analytics` |
+| `WECHAT_COLLECT_RUN_ON_START` | `false` | 服务启动后是否立刻跑一次定时采集 |
+| `WECHAT_APP_ID` | 空 | 公众号 AppID 兜底值；设置页保存的值优先 |
+| `WECHAT_APP_SECRET` | 空 | 公众号 AppSecret 兜底值；设置页保存的值优先 |
+| `WECHAT_THUMB_MEDIA_ID` | 空 | 默认封面素材 ID；也可上传封面后自动保存 |
+| `WECHAT_API_BASE` | 微信官方地址 | 测试时指向假微信 API |
+
+## 目录
+
+```text
+server/
+  index.js             数据 API、静态页面、采集与 MCP 路由
+  wechat-browser.js    Playwright 持久化会话、扫码登录、采集任务
+  collect-scheduler.js 定时采集调度、防重入与最近结果
+  migration.js         迁移包导出/导入、校验与自动备份
+  wechat/              页面解析、导航、CSV、链接规范化、注入脚本
+  draft-service.js     草稿校验、外链图片处理与上传
+  wechat-data.js       文章/指标/趋势查询与统计口径
+  mcp-tools.js         MCP 工具定义
+  mcp-server.js        JSON-RPC 核心
+  mcp-stdio.js         stdio 传输
+  mcp-http.js          Streamable HTTP 传输
+  store.js             SQLite 读写
+  wechat-sync.js       采集载荷校验
+src/
+  main.jsx             数据工作台
+  WechatAnalytics.jsx  趋势分析
+docs/
+  mcp.md               MCP 参数与示例
+Dockerfile
+```
+
+`docs/` 下与写作、选题、插件、发布相关的旧文档属于 1.x 历史资料，不再对应当前版本。
 
 ## 验证
 
 ```bash
-npm test              # 单测 + 集成（node --test server/*.test.js electron/*.test.js）
-npm run build         # 生产构建
-npm run test:e2e      # API 端到端（真实 server 进程 + 临时 DATA_DIR + 随机端口）
-npm run test:ui       # Electron GUI 检查：公众号统计与导航
-npm run test:ui:article  # Electron GUI 检查：图文创作工作室
-npm run test:ui:plugins  # Electron GUI 检查：插件源码与自定义编辑器
+npm test          # 数据聚合、API、MCP、采集器状态、投稿审核与草稿上传
+npm run build     # 前端构建
 ```
 
-`GET /api/health` 返回服务版本，界面左下角显示同一版本号；换了安装包但仍在跑旧进程时可以直接看出来。设置页的「获取可用模型」调用模型服务的 `GET /models` 列出可用模型，点选即回填模型名称（`POST /api/model/models`，支持使用已保存密钥）。侧栏「运行日志」页读取 `GET /api/logs`：记录接口请求、模型调用与任务状态，可按级别和关键词过滤、展开详情、清空；日志不包含密钥与请求正文。`npm test` 目前 459 条用例全绿。`scripts/e2e-api.mjs` 用 42 项断言走通主链路：健康检查 → RSS 抓取生成选题 → 文章增改 → 分页 → 列表摘要 → 写入校验 → 导出/备份 → 创建任务（未配置模型必须明确失败）→ 审批非法状态 400/409 → 删除 → RSS 设置读写 → 调度器状态 → 草稿/封面未配置拒绝 → reconcile → 批量选题（收藏/忽略/恢复/删除、部分失败、参数校验、汇总审计、批量生成）→ 插件源码查看与自定义插件试运行、注册、启停、删除。脚本不联网：模型与 RSS 用本机假服务，公众号凭据留空走「未配置」分支，发布链路明确失败而不伪造成功。
+测试覆盖指标取最新累计值、筛选/排序/分页、总览与趋势口径、单篇历史、HTTP MCP 调用、stdio 传输、CSV/XLSX 导入、采集器登录检测与任务失败状态，以及草稿参数校验、外链图片剥离、草稿上传/列表/删除，以及 MCP 投稿 → 待审核 → 通过写入 / 拒绝不写入。
 
-`npm run test:ui` 使用隔离的 Electron 页面和演示数据验证公众号统计界面：9 次快照、单次快照、空数据、指标切换、键盘查看快照、分页、失败重试，以及 390 / 1024 / 1440 宽度的布局；同时覆盖文章库分页与删除、编辑器封面与草稿区、unknown 横幅与重新查询、排期横幅与取消、设置页导出/备份/RSS/发布参数开关，以及选题中心多选、全选当前筛选、浮动操作栏、批量收藏/删除/生成与三档宽度无横向溢出。测试不会读取正式数据库；截图输出到临时目录，也可通过 `UI_SCREENSHOT_DIR` 指定保存目录。`npm run test:ui:plugins` 使用真实本机 API 与隔离 SQLite，验证默认插件专属源码片段、真实行号、两个插件片段不同、源码弹窗无共享模块视图、语法高亮、应用内插件开发指南页与目录点击保持路由、自定义插件编辑器能力勾选、validate 试运行 checks 摘要、试运行结果、保存、二次确认删除与 390px 布局。GUI 检查在缺少显示会话或 Chromium 沙箱受限的环境（含 CI runner）中会打印原因并以 skip 语义退出 0，绝不伪报通过。
+## 已知限制
 
-CI 配置见 [`.github/workflows/ci.yml`](.github/workflows/ci.yml)：macOS runner + Node 22，依次跑 `npm ci` → `npm test` → `npm run build` → `node scripts/e2e-api.mjs`，GUI 检查单独一个作业，包含统计/导航、图文创作与插件中心三项检查，环境不满足时自动跳过。
-
-### 排期发布与发布结果恢复
-
-审批时可以只选「立即发布」，也可以填一个未来时间点走「定时发布」。选了未来时间任务转为 `scheduled`，写入 `publication.scheduledAt` 与一条「已排期」步骤，同时记 `publication.scheduled` 审计；此时不会发布。进程内调度器默认每 30 秒检查一次到期任务（`SCHEDULER_INTERVAL_MS` 可调，`SCHEDULER_DISABLED=1` 关闭），到期后走与人工审批相同的发布流程。启动时的第一次 tick 会补发停机期间错过的排期，并写「补发已到期排期」步骤与 `publication.schedule_recovered` 审计。取消排期把任务放回待审批并清掉计划时间。单次 tick 的异常记为 `scheduler.tick_failed` 审计，不会让进程崩溃，任务保持 `scheduled` 等下一轮重试。
-
-发布过程中如果出现网络中断、超时或微信返回中间态，任务会落到 `publishing` / `reconciling` / `unknown`。这几种状态页面显示「重新查询发布状态」，调用 `POST /api/tasks/:id/reconcile`：
-
-- 有 `publicationId` 时按 `publish_id` 调 `freepublish/get` 回查，把结果落成 succeeded / failed / unknown（`publishing` 等中间态一律归 unknown，因为此时无法确认最终结果）。查询本身出错时状态置 unknown 并返回 502，同样写 `publication.reconciled` 审计。
-- 只有 `draftId` 没有 `publicationId` 时**不会自动重发**，返回 409 并提示「草稿仍在，可人工重新提交发布」。
-- 其它状态（不是上面三种）返回 400 并带出当前状态。
-
-**自动核对**：发布提交后结果未定的任务（提交成功但状态是中间态，或提交抛错但已拿到 `publish_id`）会由调度器自动回查，不需要人守着点「重新查询」。节奏是 3 → 6 → 12 → 24 → 48 分钟的递增退避（`publication.nextReconcileAt` / `reconcileAttempts` 记录在案）；连续 5 次仍无定论后写一条「自动核对已停止」步骤并停止排队，界面仍可随时手动核对。自动核对与手动点「重新查询」走同一条 `reconcileTask` 代码路径，只查不重发，审计里 actor 记为 `scheduler` 以便区分；结果落定时会清除自动核对安排。
-
-**access_token 单飞与重试**：并发调用同时遇到 token 过期时只发一次刷新请求（进行中的刷新被所有并发方共享），避免互相顶掉对方的 token；接口返回 40001/40014/41001/42001 这类 token 状态错误时，清缓存、刷新一次 token 后重试同一请求，仍失败才把微信原始错误抛给调用方。JSON 接口、正文图片上传（`media/uploadimg`）与封面素材上传（`material/add_material`）共用这套逻辑。token 缓存提前 300 秒判过期，比 60 秒余量更能覆盖跨进程和时钟偏差。
-
-### 发布模式与微信错误处置
-
-账号级 `publishMode` 有两种取值：
-
-- `auto`：审批或排期到点后调用 `freepublish/submit` 提交发布，走完整的核对与自动重试链路。
-- `draft_only`：草稿创建成功后任务直接落 `draft_ready`，`publication.status = draft_only`，不调用任何发布接口；设置页与任务页都会提示去公众号后台 → 草稿箱手动发布。订阅号没有发布接口权限（微信返回 48001），无论存的是什么模式，`PUT /api/settings/account` 都会归一为 `draft_only`，排期发布请求直接返回 409。
-
-`server/wechat-errors.js` 存了 30 多个常见错误码的中文含义与处置动作（40164 IP 白名单、40125 AppSecret 格式、45009 频率限制、48001 权限、88004 正文不合法、88016~88022 草稿字段超限等）。发布器抛出的错误统一带 `errcode` / `action` / `retryable` 字段：
-
-- 40164 从微信返回的 `errmsg` 里提取出口 IP，处置动作直接给出「把该 IP 加入设置与开发 → 基本配置 → IP 白名单」。
-- 微信返回明确错误码（请求未被受理）时任务标 `failed`，把错误码与处置建议写进 `publication.lastError` 和失败步骤，不排自动核对；没有错误码的传输层失败仍按「结果未知」处理，交给自动核对确认。
-- 审批接口返回 `{ error, errcode, action }`，界面把错误含义和下一步操作一起展示。
-
-创建草稿与提交发布都带幂等键（`draftIdempotencyKey` / `publishIdempotencyKey`），落库在 `operation_keys` 表，同键只认第一次的结果：重放同一个任务不会产生第二篇草稿或第二次提交。
-
-### MCP 接口（外部 Agent 调用）
-
-`npm run mcp` 启动 MCP stdio server（`server/mcp-stdio.js`），把 10 个能力暴露给任意支持 MCP 的客户端：选题列表、建任务、任务列表与详情、审批、发布结果核对、取消排期、文章分页与全文、账号配置。工具只是本机 REST API 的客户端，权限、幂等与审计仍由主服务负责；失败时返回 `isError: true` 并带上 `errcode` 与 `action`，Agent 可以照着处置建议修复（例如 40164 会直接给出要加入白名单的 IP）。配置示例、工具参数与调用流程见 [`docs/mcp.md`](docs/mcp.md)。
-
-### 草稿、封面、删除与备份
-
-- `GET /api/wechat/drafts` 列本地记录过的草稿（从 `workflows.publication` 派生）与 `configured` 状态；`DELETE /api/wechat/drafts/:mediaId` 调用微信 `draft/delete`，成功后把对应 publication 标为 `deleted` 并写 `wechat.draft_deleted` 审计。公众号未配置时返回 400，不会假装删除成功。
-- `POST /api/wechat/cover`（原生 PNG/JPEG body，8 MB 上限，`?name=` 命名）上传封面素材到微信素材库，本地在设置 `wechat.covers` 中保留最近 50 条；`GET /api/wechat/covers` 供编辑器选择。文章创建草稿时优先用 `article.cover`，没有再回落到全局 `WECHAT_THUMB_MEDIA_ID`。
-- `DELETE /api/articles/:id` 与 `DELETE /api/topics/:id` 按条删除并写 `article.deleted` / `topic.deleted` 审计；`GET /api/articles/page?limit&offset&q&status` 提供分页（`limit` 上限 100），原有返回数组的 `GET /api/articles` 保持不变。
-
-### 列表摘要与写入校验
-
-文章和任务的列表不再整包传输正文：
-
-- `GET /api/articles/summary` 返回 `{items, statuses}`，每项只含 `id / title / author / digest / status / cover / contentLength / createdAt / updatedAt`；`GET /api/articles/page` 的 `items` 同样只带摘要，字数由 `contentLength` 给出。`GET /api/articles` 仍返回完整数组，仅用于导出与兼容路径。
-- `GET /api/tasks/summary` 返回 `{items, awaitingApproval}`，每项只含 `id / kind / prompt / status / stepCount / articleId / replayOf / scheduledAt / publicationStatus / createdAt / updatedAt`，不带 `steps` 与 `inputSnapshot`。
-- 前端据此轮询：工作台与任务页每 1.2 秒只拉摘要，正文与执行步骤在打开编辑器或任务详情时按 ID 单独读取。
-
-写入侧统一走 `server/article-patch.js`：
-
-- 文章状态只接受 `草稿 / 待审核 / 退回修改 / 已发布`，其它值返回 400 并说明「文章状态无效」。
-- 标题、作者、摘要分别截断到 64 / 80 / 120 字；正文上限 100000 字，超限返回 400 并提示拆分，不做静默截断。
-- `PUT /api/articles/:id` 只接受白名单字段，`id` 与 `createdAt` 不能被请求体覆盖；未知字段忽略。
-- `GET /api/export` 下载 `gaoxu-export-<date>.json`（选题、文章、工作流、设置、公众号内容、选题研究）；`GET /api/backup` 下载 `gaoxu-backup-<date>.sqlite`，用 `VACUUM INTO` 生成临时副本，响应结束后删除临时目录。备份是数据库快照，导出是可读 JSON，两者都不包含环境变量里的密钥。
-
-### 重启恢复
-
-应用启动时、开始监听端口之前，会把上次运行中未走完的工作流（`planning` / `collecting` / `drafting` / `validating` / `publishing` / `reconciling`）标记为失败：运行中的步骤改成 failed 并追加「应用重启，任务已中断，请复制参数重新运行」，工作流丢一条「应用重启」步骤并写 `workflow.interrupted` 审计。这样界面不会留下永远在跑的僵尸任务，也不会重复提交发布。
-
-### 有依据的选题生成
-
-选题中心的“综合生成选题”会聚合并读取微博热搜与抖音热榜，并结合所选日期范围的本机文章阅读快照与账号定位，调用已配置的模型服务。默认分析最近 10 天；标题和汇总读数会发往模型服务，登录凭据不会作为模型输入。热点抓取失败会停止任务，不会生成模拟热榜。微博 `realtime` 中的付费推广位（`is_ad`）在解析阶段丢弃，避免排名断层与蹭推广的选题。
-
-每次任务的步骤状态、耗时、模型名称、输入热点和阅读样本、推荐理由及被筛除标题保存在 `topic_research` 中。模型返回的结构不符合约定时，错误信息会带上具体原因（JSON 解析失败 / 顶层数组缺闭合 / 缺少 topics 数组并列出实际字段）与原文预览，同时在 `modelOutput` 里保留模型原始返回，页面可展开查看，便于判断该调整补充方向还是直接重试。页面提供最近 30 次记录；重启时未完成任务会标记为中断。热点最多 30 条、文章样本最多 40 篇；同一文章同一天只取最新日数据，优先采用日数据，累计读数仅用于背景参考，不能推断区间新增或读者因果偏好。人数未跨文章、跨日去重。
-
-模型输出必须引用本次输入中的热点 ID；有阅读样本时也必须引用有效文章 ID。引用写法容错：名次（`#1`）、平台+名次（`weibo#1`、`微博热搜#1`）、标题都能确定性映射回证据，映射不唯一时按未知处理，不做猜测。整批候选都因引用不匹配被拒时会自动重试生成（最多 3 次，超时即停），不再把模型的引用格式问题报成「请调整方向」。补充方向只作为选题约束传入，提示明确禁止输出文章正文；生成过程中把模型已输出的内容实时回写到任务记录，界面按「当前步骤 / 已用时间 / 输出字数 / 逐条出现的候选标题」展示进度，不展示原始 JSON，原始返回只放在失败记录的「仅调试用」折叠区。选题请求使用 `response_format=json_schema` 严格约束顶层 `topics` 及每个候选的必备字段，模型不再返回报告外壳；提示只保留一条系统消息，把字段、引用规则和重试纠正写在一起，首次温度 0.3，重试降到 0.15。网关在返回前逐个候选检查热点与阅读样本引用：不合格的单独剔除并在界面列出原因，只要还有合格候选就正常展示，只有整批都不合格才重试。模型把响应包成 `{type,content}` 时会拆开继续解析；单次调用空闲阈值放宽到 120 秒。该网关会间歇性完全忽略 `response_format`（同一参数有时返回 JSON、有时写整篇文章），因此 JSON 通道全部失败后会再走一次行式兜底：要求模型每行输出 `标题||分类||角度||摘要`，由程序解析并按标题文字重合度匹配真实证据引用。每次模型调用的结果、耗时和原文都记录在 `modelAttempts` 中，失败界面可逐次展开查看，包括提前中止时已经收到的散文。最终标题与选题库、已采集文章作精确去重。引用校验不等于新闻事实核验或语义去重，采用前仍需核实榜单所指报道。热搜来源为微博与抖音，百度热搜仍保留解析能力但默认不启用。
-
-### 可切换选题插件
-
-选题中心现可选择「热点＋阅读分析」「阅读表现选题」或「RSS 订阅源选题」，插件中心的“选题生成”分组可控制启停。所有插件共享进度、引用校验、标题去重和历史记录。现有热搜流程已迁入 `server/topic-plugins/index.js`，后续新增生成器通过注册表接入，无需修改页面。开发接口、输入输出和权限边界见 [选题生成插件接口](docs/topic-generator-plugins.md)；RSS 订阅源的配置方式（设置表 `rss.feeds`、最多 20 条、单源失败只记 warning）见同一文档的「RSS 订阅源接入」一节。
-
-### 批量选题管理
-
-选题中心支持多选管理：勾选卡片左上角复选框，或用 Shift+点击按区间选择；「全选当前结果」只作用于当前筛选或搜索结果，切换筛选后已选项保留，操作栏会提示其中多少个在当前筛选之外。选中后出现浮动操作栏，可批量收藏、忽略、恢复、删除，或「生成文章」——批量生成复用图文创作工作室的样式与插件选项，一次最多 10 个选题，超出时按钮禁用。
-
-批量操作按选中集合逐条执行，返回成功与失败两部分：全部成功时提示「已收藏 N 个选题」等结果；部分失败时提示「成功 N 个，失败 M 个」，并在操作栏下展开失败明细（选题 ID 与原因），不影响未选中选题。删除仍是直接删除，不引入回收站；批量生成只创建写作任务，不改动选题生成链路。四类状态变更加一次批量生成各写一条汇总审计（`topic.batch_<action>`、`topic.batch_generated`，`targetId=batch`），接口为 `POST /api/topics/batch` 与 `POST /api/topics/batch/generate`。功能验证见 [批量选题验证记录](docs/verification-topic-batch.md)。
-
-### 图文创作工作室
-
-文章生成前可选择六套排版样式、自动选用的生成器与配图/润色/标题增强插件。编辑器支持素材上传、统一公众号预览、中文润色前后对比与恢复。可选图片服务在桌面设置中配置；无图片服务也可以上传配图。图片服务除 `b64_json` 外也接受返回 `url`（本机下载并校验 PNG/JPEG 与 8MB 上限），尺寸与张数用 `IMAGE_SIZE` / `IMAGE_COUNT` 控制。插件开发与执行规则见 [文章插件说明](docs/article-plugins.md)；插件中心的源码查看器只展示插件专属片段与入口函数，默认按插件 ID 定位定义片段并显示源文件真实行号，带 JavaScript 语法高亮；侧栏「管理 → 插件开发」与插件中心「开发指南」按钮打开应用内开发文档，展示 manifest 契约、能力/权限表、内置与自定义插件示例、Agent 槽位、API 和调试方式；也能在软件中编写自定义文章增强插件，可勾选 `article.transform` / `content.validate` / `model.use` 能力，声明 `content.validate` 的插件进入 Agent 质检槽位，编辑器实时着色，规则见 [插件中心说明](docs/plugin-center.md)。界面验证：`node scripts/check-article-ui.cjs` 与 `node scripts/check-plugin-ui.cjs`。
-
-## 发布工程
-
-打包、签名、公证与自动更新的现状与待办见 [发布清单](docs/release-checklist.md)。要点：当前只做 macOS；`npm run build:desktop` 产出 `release/v1.5.0/mac-arm64/稿序.app`，`npm run dist:mac` 输出 dmg/zip 到 `release/v1.5.0/`；1.1.0 的 DMG 因 dmg-builder 工具下载超时，改用系统 `hdiutil` 生成并校验通过；未配置 Developer ID 签名与公证（electron-builder 会自动套用本机钥匙串里的 Apple Development 证书，但那不可分发）；未实现自动更新。
-
-
-## 1.5.0 功能架构调整
-
-软件能力已收敛为内置功能。用户界面移除了插件中心、插件开发、自定义插件编辑、插件启停和源码查看。文章生成、配图、润色、AI 痕迹检测、热点分析、RSS 选题和公众号发布由固定功能注册表统一编排。用户自定义插件接口返回 410，历史数据中的旧插件字段继续兼容读取。
+- 公众号没有提供逐篇阅读量的公开 API，只能读取后台页面；微信改版后页面选择器需要同步更新。
+- 服务端无头 Chromium 可能被微信风控拦截，尤其数据中心 IP；先在本机验证登录与采集。
+- 二维码有时效，过期后需要手动刷新。
+- 采集任务最长约 2 分钟；超时会在任务状态中报错，已完成批次不会回滚。
+- 服务没有内置账号体系，公网部署必须放在反向代理认证之后。

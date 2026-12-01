@@ -18,7 +18,7 @@
 每个插图位按类型分流：
 - 默认 `articleOptions.allowDrawn=false`：真实配图优先。`ensureSpecificQuery` 先把 `agent evaluation` 一类泛词改写为带热点原词或产品名的具体检索词；`discoverWebPages` 用该检索词搜索相关报道页，跟随 HTTP/JS/meta 跳转到真实页面，再提取页面原图；随后才尝试 Bing 图片搜索。找不到与正文主体对应的真实图片时，该位置留空。`findRealPhoto` 的通用实拍照片目录默认停用，只有 `ILLUSTRATION_PHOTO_CATALOG_ENABLED=1` 时启用。
 - `photo` / `screenshot`：先抓取选题 `sources` 与 `evidence.hotspots` 指向的热点/证据页面，提取 `og:image`、`twitter:image` 和带 alt 的正文图片。`sourceImageAllowed` 会用 alt、图片文件名和页面标题确认类型，硬排除 logo、头像、二维码、图标、小图、占位图、教程封面、og-card 与推广图；通过硬约束的候选交给模型按当前小节选中并下载；模型把视频封面全部排除时，只允许相关性达标的来源页候选兜底。找不到合适真实图片就跳过该位置，不用生成图伪造现场。
-- `articleOptions.allowDrawn=true`：`diagram` / `chart` / `timeline` 可调用已配置的 `images/generations`，再由本地绘制对应类型的图形；图表画数据柱，时间线画节点，流程图按采购/群聊/工具调用主题组织。`concept` 按同样顺序检索，必要时本地绘制概念插图。
+- `articleOptions.allowDrawn=true`：`concept` / `diagram` / `chart` / `timeline` 不再先走泛化搜图，而是把文章标题、章节上下文、具体视觉 brief、检索词、文章样式和图片类型一起交给 `images/generations`；提示词强制单一主体、清晰构图、移动端可读，并禁止文字、logo、水印、海报、拼贴、虚构数据和泛化科技渐变。图片服务不可用时才由本地绘制对应类型的确定性示意图。真实照片与真实界面截图仍然只接受来源页或实拍图库，不用生成图伪造现场。
 - 创作工作室的「找不到真实素材时允许绘制示意图」控制该开关；测试环境可用 `ILLUSTRATION_ALLOW_DRAWN=1`、`ILLUSTRATION_REAL_PHOTO_DISABLED=1` 固定走本地兜底。
 
 下载沿用 `importMediaFromUrl` 的 HTTPS/逐跳内网校验/8MB/PNG-JPEG magic 校验；页面抓取也限制 HTTPS、跳转、1.5MB 和超时。图片插入到 `illustrationPlan` 指定的章节，没有合格图片时保留文字并记录跳过原因。已用图片键存入 `wechat.usedIllustrations`，跨文章去重。所有来源都写入本机素材库并出现在图片说明中，网络素材标注「发布前请核实授权」。用户已选本机素材时由 `article-media` 插图，`article-illustration` 不重复加图；`articleOptions.illustration:false` 可关闭自动配图。
@@ -56,6 +56,8 @@
 | --- | --- | --- |
 | `IMAGE_SIZE` | `1024x1024` | 形如 `1024x1024` 的 `数字x数字`；不匹配则回落到缺省值 |
 | `IMAGE_COUNT` | `1` | 正整数，上限 4；非法或 ≤0 视为 1 |
+
+图片提示词会根据 `IMAGE_SIZE` 自动匹配方形、横向或竖向构图，不再出现提示词要求横图但接口请求方图的冲突。若图片服务支持横向尺寸，公众号正文通常可使用 `IMAGE_SIZE=1792x1024`；不支持时保留默认 `1024x1024` 也能正常工作。
 
 `IMAGE_COUNT > 1` 时逐张调用图片接口（每次请求仍为 `n: 1`），按大纲 `imageBriefs` 顺序取配图说明；说明不够时重复使用第一条，没有大纲时用文章标题生成默认说明。多图插入时正文第一段前放第一张，其余依次插入后续 `##` 章节开头。任一张失败都会让整步失败，已保存的图片留在素材库中不删除，由用户自行清理。
 

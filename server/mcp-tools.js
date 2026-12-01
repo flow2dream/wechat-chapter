@@ -1,223 +1,261 @@
-// MCP 工具定义：把稿序现有 REST 接口映射成 Agent 可调用的工具。
-// 纯函数 + 注入 request，方便单测；实际 HTTP 由 createApiRequest 提供。
+// MCP 工具：把公众号数据 API 映射成 Agent 可调用的查询，并提供投稿审核入口。
+// 纯函数 + 注入 request，便于单测；实际 HTTP 由 createApiRequest 提供。
+// 写操作只有「提交到待审核队列」；用户通过后才写公众号草稿箱，不发布、不改文章、不触发采集。
 
 const okText = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }], isError: false });
 
-function pickTopic(topic) {
-  return {
-    id: topic.id,
-    title: topic.title,
-    category: topic.category,
-    status: topic.status,
-    score: topic.score ?? null,
-    angle: topic.angle ?? '',
-    sources: Array.isArray(topic.sources) ? topic.sources.length : 0,
-    createdAt: topic.createdAt ?? null,
-  };
-}
-
-function pickSummary(item) {
-  return {
-    id: item.id,
-    prompt: item.prompt,
-    status: item.status,
-    kind: item.kind,
-    updatedAt: item.updatedAt ?? item.createdAt ?? null,
-    draftId: item.publication?.draftId ?? null,
-    scheduledAt: item.publication?.scheduledAt ?? item.scheduledAt ?? null,
-  };
-}
-
-function pickTask(workflow, includeStepDetails) {
-  const steps = Array.isArray(workflow.steps)
-    ? workflow.steps.map(step => ({
-      name: step.name,
-      status: step.status,
-      at: step.at ?? null,
-      detail: step.detail ?? '',
-      ...(includeStepDetails ? { input: step.input ?? null, output: step.output ?? null } : {}),
-    }))
-    : [];
-  return {
-    id: workflow.id,
-    prompt: workflow.prompt,
-    status: workflow.status,
-    kind: workflow.kind,
-    createdAt: workflow.createdAt,
-    updatedAt: workflow.updatedAt ?? null,
-    result: workflow.result ?? null,
-    publication: workflow.publication ?? null,
-    steps,
-    approvals: workflow.approvals ?? [],
-  };
-}
+const clamp = (value, min, max, fallback) => {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.min(max, Math.max(min, Math.trunc(number))) : fallback;
+};
 
 export const mcpTools = [
   {
-    name: 'gaoxu_list_topics',
-    description: '列出选题库中的选题。写文章前先看选题，挑一个用 gaoxu_create_task 生成文章。',
+    name: 'wechat_overview',
+    description: '读取公众号数据总览：已采集文章数、阅读/点赞/分享/收藏汇总与覆盖率、最近采集时间、账号列表和最近同步记录。回答「公众号整体数据怎么样」时先调用它。',
     inputSchema: {
       type: 'object',
       properties: {
-        limit: { type: 'integer', minimum: 1, maximum: 100, default: 20, description: '最多返回多少条，默认 20' },
+        days: { type: 'integer', minimum: 1, maximum: 3650, default: 30, description: '统计最近 N 天发布的文章，默认 30' },
       },
       additionalProperties: false,
     },
-    handler: async (args, { request }) => {
-      const topics = await request('GET', '/api/topics');
-      const limit = Math.min(100, Math.max(1, Number(args.limit ?? 20)));
-      return okText({ total: Array.isArray(topics) ? topics.length : 0, items: (topics ?? []).slice(0, limit).map(pickTopic) });
-    },
+    handler: async (args, { request }) => okText(await request('GET', `/api/overview?days=${clamp(args.days, 1, 3650, 30)}`)),
   },
   {
-    name: 'gaoxu_create_task',
-    description: '创建一个内容任务：匹配选题 → 生成文章 → 质检 → 创建公众号草稿。立即返回任务 ID，用 gaoxu_get_task 轮询进度。',
+    name: 'wechat_list_articles',
+    description: '分页查询已采集的公众号文章，返回标题、发布时间、阅读/点赞/分享/收藏等最新累计指标。可按关键词、内容类型、阅读量筛选，并按阅读量、发布时间或采集时间排序。',
     inputSchema: {
       type: 'object',
       properties: {
-        prompt: { type: 'string', description: '任务描述，例如「写一篇关于 AI Agent 日报的文章」' },
-        topicId: { type: 'string', description: '选题 ID；提供后直接围绕该选题写作，prompt 可省略' },
-        articleOptions: {
-          type: 'object',
-          description: '与网页端一致的写作参数，例如 {"styleId":"clean","wordCount":1200}',
-          additionalProperties: true,
-        },
-      },
-      anyOf: [{ required: ['prompt'] }, { required: ['topicId'] }],
-      additionalProperties: false,
-    },
-    handler: async (args, { request }) => okText(await request('POST', '/api/tasks', {
-      prompt: args.prompt ?? '',
-      topicId: args.topicId ?? null,
-      articleOptions: args.articleOptions ?? {},
-    })),
-  },
-  {
-    name: 'gaoxu_list_tasks',
-    description: '按状态查看任务列表，最多返回 10 条。用 gaoxu_get_task 读取完整执行过程。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        status: { type: 'string', description: '只保留该状态的任务，例如 awaiting_approval、draft_ready、succeeded、failed、unknown、scheduled' },
-        limit: { type: 'integer', minimum: 1, maximum: 50, default: 10, description: '最多返回多少条' },
-      },
-      additionalProperties: false,
-    },
-    handler: async (args, { request }) => {
-      const summary = await request('GET', '/api/tasks/summary');
-      const items = (summary?.items ?? [])
-        .filter(item => !args.status || item.status === args.status)
-        .slice(0, Math.min(50, Math.max(1, Number(args.limit ?? 10))));
-      return okText({ awaitingApproval: summary?.awaitingApproval ?? 0, items: items.map(pickSummary) });
-    },
-  },
-  {
-    name: 'gaoxu_get_task',
-    description: '读取任务的完整状态、每一步结果、草稿与发布记录。轮询时用它判断任务是否结束。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        taskId: { type: 'string', description: '任务 ID' },
-        includeStepDetails: { type: 'boolean', default: false, description: '是否返回每一步的原始输入和输出（数据量大，默认关闭）' },
-      },
-      required: ['taskId'],
-      additionalProperties: false,
-    },
-    handler: async (args, { request }) => okText(pickTask(
-      await request('GET', `/api/tasks/${encodeURIComponent(String(args.taskId))}`),
-      Boolean(args.includeStepDetails),
-    )),
-  },
-  {
-    name: 'gaoxu_approve_task',
-    description: '审批任务：approve 表示确认（自动发布模式会立即提交公众号，仅草稿模式则结束在草稿箱）；reject 退回文章。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        taskId: { type: 'string', description: '任务 ID' },
-        decision: { type: 'string', enum: ['approve', 'reject'], default: 'approve', description: '审批决定' },
-        scheduledAt: { type: 'string', description: '可选的 ISO 时间；只有自动发布模式且时间在未来时才进入定时发布' },
-      },
-      required: ['taskId'],
-      additionalProperties: false,
-    },
-    handler: async (args, { request }) => {
-      const body = { decision: args.decision === 'reject' ? 'reject' : 'approve' };
-      if (args.scheduledAt) body.scheduledAt = args.scheduledAt;
-      return okText(await request('POST', `/api/tasks/${encodeURIComponent(String(args.taskId))}/approval`, body));
-    },
-  },
-  {
-    name: 'gaoxu_reconcile_task',
-    description: '发布结果未知时回查微信真实状态（只查不重发）。',
-    inputSchema: {
-      type: 'object',
-      properties: { taskId: { type: 'string', description: '任务 ID' } },
-      required: ['taskId'],
-      additionalProperties: false,
-    },
-    handler: async (args, { request }) => okText(await request('POST', `/api/tasks/${encodeURIComponent(String(args.taskId))}/reconcile`, {})),
-  },
-  {
-    name: 'gaoxu_cancel_schedule',
-    description: '取消定时发布，把任务放回待审批并清掉计划时间。',
-    inputSchema: {
-      type: 'object',
-      properties: { taskId: { type: 'string', description: '任务 ID' } },
-      required: ['taskId'],
-      additionalProperties: false,
-    },
-    handler: async (args, { request }) => okText(await request('POST', `/api/tasks/${encodeURIComponent(String(args.taskId))}/schedule/cancel`, {})),
-  },
-  {
-    name: 'gaoxu_list_articles',
-    description: '分页查询文章库，可按状态和关键词过滤。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        query: { type: 'string', description: '标题或正文关键词' },
-        status: { type: 'string', description: '文章状态，例如 草稿、待审核、已发布' },
-        limit: { type: 'integer', minimum: 1, maximum: 100, default: 20, description: '每页条数' },
+        query: { type: 'string', description: '标题、摘要或作者关键词' },
+        pageType: { type: 'string', enum: ['published', 'drafts', 'analytics'], description: '内容类型：已发表、草稿箱、数据分析；不填则全部' },
+        sort: { type: 'string', enum: ['reads', 'published', 'captured', 'title'], default: 'captured', description: '排序：阅读量、发布时间、采集时间或标题' },
+        minReads: { type: 'integer', minimum: 0, description: '只返回阅读次数（无次数时用阅读人数）不低于该值的文章' },
+        limit: { type: 'integer', minimum: 1, maximum: 200, default: 20, description: '每页条数' },
         offset: { type: 'integer', minimum: 0, default: 0, description: '偏移量' },
       },
       additionalProperties: false,
     },
     handler: async (args, { request }) => {
-      const params = new URLSearchParams();
-      params.set('limit', String(Math.min(100, Math.max(1, Number(args.limit ?? 20)))));
-      params.set('offset', String(Math.max(0, Number(args.offset ?? 0))));
-      if (args.query) params.set('q', String(args.query));
-      if (args.status) params.set('status', String(args.status));
-      return okText(await request('GET', `/api/articles/page?${params.toString()}`));
+      const params = new URLSearchParams({
+        limit: String(clamp(args.limit, 1, 200, 20)),
+        offset: String(clamp(args.offset, 0, 1_000_000, 0)),
+        sort: ['reads', 'published', 'captured', 'title'].includes(args.sort) ? args.sort : 'captured',
+      });
+      if (args.query) params.set('q', String(args.query).slice(0, 200));
+      if (args.pageType) params.set('pageType', String(args.pageType));
+      if (Number(args.minReads) > 0) params.set('minReads', String(clamp(args.minReads, 0, 1_000_000_000, 0)));
+      return okText(await request('GET', `/api/wechat/articles?${params.toString()}`));
     },
   },
   {
-    name: 'gaoxu_get_article',
-    description: '按 ID 读取文章完整内容。',
+    name: 'wechat_get_article',
+    description: '按文章 ID 读取一篇文章的完整信息：全部采集指标、逐次采集快照和指标历史。先用 wechat_list_articles 拿到 ID。',
     inputSchema: {
       type: 'object',
-      properties: { articleId: { type: 'string', description: '文章 ID' } },
+      properties: {
+        articleId: { type: 'string', description: '文章 ID，来自 wechat_list_articles 的 items[].id' },
+        historyLimit: { type: 'integer', minimum: 1, maximum: 200, default: 60, description: '最多返回多少条历史快照' },
+      },
       required: ['articleId'],
       additionalProperties: false,
     },
-    handler: async (args, { request }) => okText(await request('GET', `/api/articles/${encodeURIComponent(String(args.articleId))}`)),
+    handler: async (args, { request }) => okText(await request(
+      'GET',
+      `/api/wechat/articles/${encodeURIComponent(String(args.articleId))}?historyLimit=${clamp(args.historyLimit, 1, 200, 60)}`,
+    )),
   },
   {
-    name: 'gaoxu_get_account',
-    description: '读取公众号账号配置：名称、类型、发布模式（auto/draft_only）、接口与封面是否就绪。',
+    name: 'wechat_trend',
+    description: '读取按天聚合的阅读趋势。daily 是当天日数据，cumulative 是当天各篇最后一次累计读数之和；人数未跨文章去重。可按最近 N 天或起止日期查询。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        days: { type: 'integer', minimum: 0, maximum: 3650, default: 30, description: '最近 N 天；0 表示全部历史' },
+        startDate: { type: 'string', description: '开始日期 YYYY-MM-DD；与 days 二选一' },
+        endDate: { type: 'string', description: '结束日期 YYYY-MM-DD' },
+        metric: { type: 'string', enum: ['reads', 'readers'], default: 'reads', description: '关注阅读次数还是阅读人数' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { request }) => {
+      const params = new URLSearchParams({ days: String(clamp(args.days, 0, 3650, 30)) });
+      if (args.startDate) params.set('startDate', String(args.startDate));
+      if (args.endDate) params.set('endDate', String(args.endDate));
+      params.set('metric', args.metric === 'readers' ? 'readers' : 'reads');
+      return okText(await request('GET', `/api/wechat/trend?${params.toString()}`));
+    },
+  },
+  {
+    name: 'wechat_list_sync_runs',
+    description: '查看最近的采集记录：采集页面、新增/更新条数和采集时间。用于确认数据是否最新。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 200, default: 20, description: '最多返回多少条' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { request }) => okText(await request('GET', `/api/wechat/sync-runs?limit=${clamp(args.limit, 1, 200, 20)}`)),
+  },
+  {
+    name: 'wechat_get_account',
+    description: '读取本地配置的公众号名称、类型与账号定位，用于理解数据属于哪个账号。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     handler: async (_args, { request }) => okText(await request('GET', '/api/settings/account')),
+  },
+  {
+    name: 'wechat_top_articles',
+    description: '按阅读量取阅读最高的文章，等价于 wechat_list_articles 的阅读量排序快捷方式。适合回答「哪几篇阅读最高」。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 100, default: 10, description: '返回条数' },
+        days: { type: 'integer', minimum: 0, maximum: 3650, default: 0, description: '只统计最近 N 天发布的文章；0 表示全部' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { request }) => {
+      const params = new URLSearchParams({ sort: 'reads', limit: String(clamp(args.limit, 1, 100, 10)), offset: '0' });
+      const result = await request('GET', `/api/wechat/articles?${params.toString()}`);
+      const days = clamp(args.days, 0, 3650, 0);
+      if (!days) return okText(result);
+      const cutoff = Date.now() - days * 86400000;
+      const items = (result.items ?? []).filter(item => Number.isFinite(Date.parse(item.publishedAt)) && Date.parse(item.publishedAt) >= cutoff);
+      return okText({ ...result, items, total: items.length, windowDays: days });
+    },
+  },
+  {
+    name: 'wechat_submit_draft',
+    description: '把生成好的文章提交到「待审核」队列，不会直接写入公众号草稿箱。正文使用 Markdown；可附 rationale 说明选题依据，审核页会单独展示。外链图片会被跳过并在 warnings 中返回。用户需要在网页「待审核」页预览、编辑并通过后，文章才会写入公众号草稿箱。返回 submissionId 和 reviewUrl，不要重复提交同一篇。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '文章标题，1-64 字' },
+        content: { type: 'string', description: 'Markdown 正文，不能为空；最多 100000 字符' },
+        author: { type: 'string', description: '作者名，可省略' },
+        digest: { type: 'string', description: '摘要，最多 120 字' },
+        rationale: { type: 'string', description: '可选：选题说明（Markdown），解释为什么选这个题、依据哪些热点和账号数据、来源链接；会显示在待审核页，不写入公众号正文' },
+        cover: { type: 'string', description: '可选：已上传到公众号素材库的封面 media_id；不填则使用默认封面' },
+      },
+      required: ['title', 'content'],
+      additionalProperties: false,
+    },
+    handler: async (args, { request }) => {
+      const result = await request('POST', '/api/wechat/submissions', {
+        title: String(args.title ?? ''),
+        content: String(args.content ?? ''),
+        author: String(args.author ?? ''),
+        digest: String(args.digest ?? ''),
+        rationale: String(args.rationale ?? ''),
+        cover: String(args.cover ?? ''),
+      });
+      return okText({
+        submissionId: result.submissionId,
+        status: result.status,
+        title: result.submission?.article?.title ?? String(args.title ?? ''),
+        warnings: result.warnings ?? [],
+        reviewUrl: result.reviewUrl,
+        message: '已提交到网页待审核队列；用户通过后才会写入公众号草稿箱。',
+      });
+    },
+  },
+  {
+    name: 'wechat_upload_draft',
+    description: '兼容旧名称：行为已改为提交到「待审核」队列，不再直接写入公众号草稿箱。新调用请优先使用 wechat_submit_draft。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '文章标题，1-64 字' },
+        content: { type: 'string', description: 'Markdown 正文，不能为空；最多 100000 字符' },
+        author: { type: 'string', description: '作者名，可省略' },
+        digest: { type: 'string', description: '摘要，最多 120 字' },
+        rationale: { type: 'string', description: '可选：选题说明（Markdown），解释为什么选这个题、依据哪些热点和账号数据、来源链接；会显示在待审核页，不写入公众号正文' },
+        cover: { type: 'string', description: '可选：已上传到公众号素材库的封面 media_id；不填则使用默认封面' },
+      },
+      required: ['title', 'content'],
+      additionalProperties: false,
+    },
+    handler: async (args, { request }) => {
+      const result = await request('POST', '/api/wechat/submissions', {
+        title: String(args.title ?? ''),
+        content: String(args.content ?? ''),
+        author: String(args.author ?? ''),
+        digest: String(args.digest ?? ''),
+        rationale: String(args.rationale ?? ''),
+        cover: String(args.cover ?? ''),
+      });
+      return okText({
+        submissionId: result.submissionId,
+        status: result.status,
+        title: result.submission?.article?.title ?? String(args.title ?? ''),
+        warnings: result.warnings ?? [],
+        reviewUrl: result.reviewUrl,
+        message: '已提交到网页待审核队列；用户通过后才会写入公众号草稿箱。',
+      });
+    },
+  },
+  {
+    name: 'wechat_list_submissions',
+    description: '查看 MCP 提交的文章审核状态：pending 待审核、uploaded 已入草稿箱、rejected 已拒绝。返回标题、提交时间、字符数、mediaId 和审核备注，不返回完整正文。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['pending', 'uploaded', 'rejected'], description: '按状态筛选；不填返回全部' },
+        limit: { type: 'integer', minimum: 1, maximum: 100, default: 20, description: '最多返回多少条' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { request }) => {
+      const params = new URLSearchParams({ limit: String(clamp(args.limit, 1, 100, 20)) });
+      if (['pending', 'uploaded', 'rejected'].includes(args.status)) params.set('status', args.status);
+      const result = await request('GET', `/api/wechat/submissions?${params.toString()}`);
+      const items = (result.items ?? []).map(({ article, ...submission }) => ({
+        ...submission,
+        title: article?.title ?? '',
+        author: article?.author ?? '',
+        digest: article?.digest ?? '',
+        contentLength: article?.content?.length ?? 0,
+      }));
+      return okText({ ...result, items });
+    },
+  },
+  {
+    name: 'wechat_list_drafts',
+    description: '列出已通过审核并写入公众号草稿箱的文章记录：标题、mediaId、上传时间、状态和跳过的外链图片数量。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 100, default: 20, description: '最多返回多少条' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { request }) => {
+      const result = await request('GET', '/api/wechat/drafts');
+      const items = (result.items ?? []).slice(0, clamp(args.limit, 1, 100, 20)).map(({ content: _content, ...draft }) => draft);
+      return okText({ ...result, items });
+    },
+  },
+  {
+    name: 'wechat_publisher_status',
+    description: '检查公众号草稿接口是否可用：AppID/AppSecret 是否配置、封面上传是否就绪、最近上传的草稿。上传前可先调用。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: async (_args, { request }) => {
+      const result = await request('GET', '/api/wechat/publisher');
+      return okText({ ...result, drafts: (result.drafts ?? []).map(({ content: _content, ...draft }) => draft) });
+    },
   },
 ];
 
 // HTTP 客户端：非 2xx 响应转成带 errcode/action 的错误，工具层原样回给 Agent。
-export function createApiRequest({ baseUrl, fetchImpl = fetch, timeoutMs = 60_000 } = {}) {
+export function createApiRequest({ baseUrl, fetchImpl = fetch, timeoutMs = 60_000, headers = {} } = {}) {
   if (!baseUrl) throw new Error('createApiRequest 需要 baseUrl');
   return async function request(method, path, body) {
     const url = new URL(path, baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`);
     const response = await fetchImpl(url, {
       method,
-      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      headers: { ...headers, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     });

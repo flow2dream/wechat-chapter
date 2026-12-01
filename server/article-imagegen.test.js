@@ -92,6 +92,10 @@ test('b64_json responses still save every requested image with its size and coun
     const result = await registryWith(fetchImpl).invoke('article-imagegen', 'transform', { article, options: { styleId: 'clean' } }, { step: async (_name, fn) => fn() });
     assert.equal(bodies.length, 2);
     assert.ok(bodies.every(body => body.size === '1792x1024'));
+    assert.match(bodies[0].prompt, /配图文章/);
+    assert.match(bodies[0].prompt, /第一张概念图/);
+    assert.match(bodies[0].prompt, /no words, Chinese characters/);
+    assert.match(bodies[0].prompt, /wide landscape composition/);
     assert.equal(result.media.length, 2);
     assert.equal(listMedia().length, 2);
     assert.match(result.media[0].caption, /1/);

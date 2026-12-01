@@ -1,59 +1,202 @@
 # MCP 接口
 
-把稿序的 REST API 包成 MCP 工具，任何支持 MCP 的客户端（Claude Desktop、Codex、Hermes、自建 Agent）都能用一句话驱动选题、写作、草稿和发布，不需要打开界面。
+把公众号数据 API 包装成 MCP 工具。Agent 可以读取文章、阅读指标、历史快照与趋势，也可以把生成好的 Markdown 文章提交到网页「待审核」队列。用户在页面预览、编辑并通过后，文章才会写入公众号草稿箱。不能发布、群发、修改文章或触发采集。
 
-## 前置
+服务需要先启动：
 
-1. 先启动 API（`npm start`，或直接运行桌面应用）。默认监听 `http://127.0.0.1:3001`。
-2. MCP 进程只是 HTTP 客户端，不直接读取 SQLite、也不持有公众号密钥——所有权限和审计仍走主服务。
+```bash
+npm start        # http://127.0.0.1:3001
+```
 
-## 配置
+本地默认 MCP HTTP 地址为 `http://127.0.0.1:3001/mcp`；对外部署时把 `PUBLIC_BASE_URL` 设置为实际地址。stdio 传输通过 `WECHAT_MCP_API` 找到同一个 API。
 
-MCP 客户端配置里加一个 stdio server：
+设置 `APP_PASSWORD` 后，HTTP MCP 客户端需要发送 `Authorization: Basic ...`；stdio 入口通过 `WECHAT_MCP_AUTH` 读取同一个头。
+
+## 传输
+
+### Streamable HTTP
 
 ```json
 {
   "mcpServers": {
-    "gaoxu": {
-      "command": "node",
-      "args": ["/Users/hai/Desktop/wechat-publish-system/server/mcp-stdio.js"],
-      "env": { "GAOXU_API_BASE": "http://127.0.0.1:3001" }
+    "wechat-data": {
+      "type": "http",
+      "url": "http://127.0.0.1:3001/mcp"
     }
   }
 }
 ```
 
-`GAOXU_API_BASE` 不填时默认 `http://127.0.0.1:${PORT:-3001}`。日志写 stderr，stdout 只走 JSON-RPC。
+支持 `POST` JSON-RPC（单条或批量）、`DELETE` 结束会话（无状态实现直接返回 204）。请求 `Accept: text/event-stream` 且不接受 JSON 时返回单条 SSE 事件。
+
+### stdio
+
+```json
+{
+  "mcpServers": {
+    "wechat-data": {
+      "command": "node",
+      "args": ["/Users/you/wechat-publish-system/server/mcp-stdio.js"],
+      "env": {
+        "WECHAT_MCP_API": "http://127.0.0.1:3001"
+      }
+    }
+  }
+}
+```
+
+`npm run mcp` 等价于直接运行 `server/mcp-stdio.js`。
 
 ## 工具
 
-| 工具 | 作用 | 关键参数 |
-|---|---|---|
-| `gaoxu_list_topics` | 列出选题库 | `limit` |
-| `gaoxu_create_task` | 建任务：选题 → 写作 → 质检 → 草稿 | `prompt` 或 `topicId`，`articleOptions` |
-| `gaoxu_list_tasks` | 按状态看任务 | `status`、`limit` |
-| `gaoxu_get_task` | 读完整执行过程 | `taskId`、`includeStepDetails` |
-| `gaoxu_approve_task` | 审批（approve/reject） | `taskId`、`decision`、`scheduledAt` |
-| `gaoxu_reconcile_task` | 回查未知的发布结果（只查不重发） | `taskId` |
-| `gaoxu_cancel_schedule` | 取消定时发布 | `taskId` |
-| `gaoxu_list_articles` | 分页查文章库 | `query`、`status`、`limit`、`offset` |
-| `gaoxu_get_article` | 读文章全文 | `articleId` |
-| `gaoxu_get_account` | 账号类型与发布模式 | 无 |
+### `wechat_overview`
 
-`gaoxu_create_task` 立即返回任务 ID，用 `gaoxu_get_task` 轮询到 `awaiting_approval`（自动发布模式）或 `draft_ready`（仅草稿模式）即为本文生成完毕。
+回答「公众号整体数据怎么样」「最近采集到什么时候」。
 
-## 典型流程
+参数：
 
-```text
-用户：把今天的热点写成公众号文章
-Agent → gaoxu_list_topics {}
-Agent → gaoxu_create_task {prompt:"围绕今天的 AI 热点写一篇 1200 字文章"}
-Agent → gaoxu_get_task {taskId}  # 轮询
-Agent → gaoxu_approve_task {taskId, decision:"approve"}   # 仅草稿模式下：停在草稿箱，提示用户去后台发布
+| 字段 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `days` | integer | 30 | 最近 N 天发布的文章，用于 `recent` 统计 |
+
+返回要点：`totalArticles`、`publishedArticles`、`draftArticles`、`metrics.{reads,readers,likes,shares,favorites}`（`value` 汇总 + `coverage` 有值篇数）、`recent`、`latestCapturedAt`、`snapshots`、`accounts`、`sync.lastRun`、`trendSummary`。
+
+### `wechat_list_articles`
+
+参数：
+
+| 字段 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `query` | string | — | 标题、摘要或作者关键词 |
+| `pageType` | enum | 全部 | `published` / `drafts` / `analytics` |
+| `sort` | enum | `captured` | `reads` / `published` / `captured` / `title` |
+| `minReads` | integer | 0 | 阅读次数（无次数时用阅读人数）下限 |
+| `limit` | integer | 20 | 1–200 |
+| `offset` | integer | 0 | 偏移量 |
+
+返回：`total`、`items[]`、`summary`（当前筛选下的汇总）。`items[]` 字段：
+
+```json
+{
+  "id": "文章 ID",
+  "title": "标题",
+  "author": "作者",
+  "url": "https://mp.weixin.qq.com/s/...",
+  "publishedAt": "2026-11-20T02:00:00.000Z",
+  "reads": 1200,
+  "readers": 900,
+  "likes": 30,
+  "shares": 12,
+  "favorites": 8,
+  "lastSeenAt": "2026-11-30T02:00:00.000Z",
+  "metricCount": 12
+}
 ```
 
-## 行为边界
+指标为 `null` 表示未采集到，不代表 0。
 
-- `approve` 是真实的发布动作：自动发布模式会调用微信接口，仅草稿模式只确认草稿。订阅号一律仅草稿。
-- 工具错误以 `isError: true` 返回，正文包含 `error`、`errcode`、`action`，Agent 可以照着 `action` 修复（例如 40164 会给出要加入白名单的 IP）。
-- 没有删除文章、删除草稿、改设置的工具：这些破坏性操作留在界面里。
+### `wechat_get_article`
+
+参数：`articleId`（必填，来自列表的 `items[].id`）、`historyLimit`（1–200，默认 60）。
+
+返回：
+
+- `article`：与列表同结构的单篇卡片
+- `metrics`：全部原始指标，含 `name`、`value`、`unit`、`period`、`measuredAt`
+- `history`：按时间正序的 `{ capturedAt, reads, readers, likes, shares, favorites }`
+- `snapshots`：最近 N 次原始采集快照
+
+### `wechat_top_articles`
+
+参数：`limit`（1–100，默认 10）、`days`（0 表示全部，默认 0）。按阅读量排序，`days > 0` 时只保留该时间窗内发布的文章。
+
+### `wechat_trend`
+
+参数：`days`（0–3650，默认 30；0 表示全部）、`startDate`、`endDate`（`YYYY-MM-DD`，与 `days` 二选一）、`metric`（`reads` 或 `readers`）。
+
+返回：`range`、`points[]`（`day`、`daily`、`cumulative`）、`totals`。
+
+口径：
+
+- `daily` 是当天带统计日期的日数据，回答「当天新增」。
+- `cumulative` 是当天各篇最后一次累计读数之和，回答「累计曝光」，不能当新增。
+- 阅读人数按文章人数相加，未跨文章去重。
+
+### `wechat_list_sync_runs`
+
+参数：`limit`（1–200，默认 20）。返回采集页面、状态、发现/新增/更新/跳过条数与时间。
+
+### `wechat_get_account`
+
+无参数，返回本地账号标签：`name`、`type`、`profile`。
+
+### `wechat_submit_draft`
+
+把标题和 Markdown 正文提交到网页「待审核」队列，不直接调用微信草稿接口。用户需要在页面预览、修改标题/摘要/正文/封面并通过后，文章才会写入公众号草稿箱。
+
+参数：
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `title` | string | 是 | 1–64 字 |
+| `content` | string | 是 | Markdown 正文，≤100000 字符 |
+| `author` | string | 否 | 作者，最多 40 字 |
+| `digest` | string | 否 | 摘要，最多 120 字 |
+| `rationale` | string | 否 | 选题说明（Markdown），≤8000 字符；解释为什么选这个题、依据的热点和账号数据、来源。只显示在待审核页，不写入公众号正文 |
+| `cover` | string | 否 | 封面素材 ID；不传则用配置的默认封面 |
+
+返回：`submissionId`、`status`（`pending`）、`reviewUrl`、`warnings`、`message`。此时没有 `mediaId`，公众号草稿箱也不会新增内容。
+
+图片规则：`qpic.cn` 图片保留；其他外链图片会在提交时移除并在 `warnings` 中列出，最多 20 条。正文只含外链图片时拒绝提交。
+
+### `wechat_upload_draft`
+
+旧工具名，兼容保留。行为与 `wechat_submit_draft` 相同，提交到待审核队列，不再直接写入公众号草稿箱。新调用优先使用 `wechat_submit_draft`。
+
+### `wechat_list_submissions`
+
+参数：`status`（`pending` / `uploaded` / `rejected`，可省略）、`limit`（1–100，默认 20）。
+
+返回：`items[]`、`counts`。`items[]` 包含 `id`、`status`、`title`、`author`、`digest`、`contentLength`、`createdAt`、`mediaId`、`reviewNote`、`lastError`，不返回完整正文。
+
+### `wechat_list_drafts`
+
+参数：`limit`（1–100，默认 20）。返回已经通过审核并写入公众号草稿箱的记录：`mediaId`、标题、作者、摘要、封面、正文长度、`warnings`、状态与时间。
+
+### `wechat_publisher_status`
+
+无参数。返回公众号接口是否已配置、AppID 后四位、是否配置默认封面素材 ID、可用封面数量。上传前先用它确认 `ready`。
+
+## 典型调用顺序
+
+```text
+1. wechat_overview                    → 账号整体是否已有数据、最近采集时间
+2. wechat_list_articles sort=reads    → 找文章 ID
+3. wechat_get_article articleId=...   → 单篇指标与历史
+4. wechat_trend days=30               → 最近一个月趋势
+5. wechat_publisher_status            → 提交前确认接口与封面
+6. wechat_submit_draft                → 提交到网页待审核，不写公众号
+7. 用户在网页「待审核」预览并点通过  → 才写入公众号草稿箱
+8. wechat_list_submissions            → 查看审核状态与 mediaId
+```
+
+## 错误
+
+工具失败时返回：
+
+```json
+{
+  "content": [{ "type": "text", "text": "{\"error\":\"文章不存在或尚未采集\",\"errcode\":404,\"action\":\"先用 wechat_list_articles 查找文章 ID\"}" }],
+  "isError": true
+}
+```
+
+Agent 应读取 `action` 决定下一步，不要重复提交同一个无效 ID。
+
+## 边界
+
+- 查询只读；MCP 唯一的写操作是 `wechat_submit_draft` 提交待审核文章，不直接创建公众号草稿。用户通过审核后才写草稿箱；没有发布、群发或删除接口。
+- 采集由服务端 Chromium「公众号后台」完成，MCP 不触发采集。
+- 草稿上传依赖公众号 `AppID`、`AppSecret`，在「设置与 MCP」→「公众号接口」保存；环境变量 `WECHAT_APP_ID`、`WECHAT_APP_SECRET` 只作兜底。封面可用 `WECHAT_THUMB_MEDIA_ID` 或先通过 `POST /api/wechat/cover` 上传；上传的第一张封面会自动保存为默认封面。
+- 数据是本机已保存的快照，不等于微信实时数据。
+- 服务默认只监听 `127.0.0.1`。公网部署必须放在 HTTPS 与反向代理认证之后。

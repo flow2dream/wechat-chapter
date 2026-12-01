@@ -1,6 +1,7 @@
 import {getArticleStyle} from '../article-styles.js';
 import {createIllustration,loadUsedKeys,saveUsedKeys,planImageSlots,ensureSpecificQuery} from '../illustration.js';
 import {findSourcePageImage,discoverWebPages} from '../illustration-pages.js';
+import {buildImageGenerationPrompt,imageAspect} from '../image-prompt.js';
 import {getMedia,mediaMarkdown,saveMedia} from '../article-media.js';
 const manifest=(id,name,type,description,order=0)=>({id,name,type,description,version:'1.0.0',apiVersion:'1',actions:[type==='article-generator'?'generate':'transform'],permissions:type==='article-generator'?['model.generate']:['article.read','article.transform','model.generate'],events:['article.generated'],configSchema:{},order});
 
@@ -70,7 +71,7 @@ export function createArticlePlugins({fetchImpl=fetch,store=null,logger=null}={}
     const slot=slots[index];
     if(slot.kind==='none'){trace.push({type:'slot-skipped',kind:slot.kind,section:slot.section,reason:slot.reason||'模型判断本节无需配图'});continue;}
     const relevanceQuery=[slot.query,input.article.title,slot.brief].join(' ').slice(0,240);
-    const slotContext={...context,currentBrief:slot.brief,kind:slot.kind};
+    const slotContext={...context,currentBrief:slot.brief,sectionHeading:slot.heading,sectionText:slot.sectionText||'',kind:slot.kind};
     let item=null;
     const preferSource=slot.source==='hotspot'||slot.source==='official'||slot.kind==='photo'||slot.kind==='screenshot';
     if(preferSource&&topicSources.length){
@@ -123,11 +124,12 @@ export function createArticlePlugins({fetchImpl=fetch,store=null,logger=null}={}
   if(!process.env.IMAGE_BASE_URL||!process.env.IMAGE_API_KEY||!process.env.IMAGE_MODEL)throw new Error('未配置图片服务，请在设置中配置图片接口');
   const model=process.env.IMAGE_MODEL,size=imageSize(),count=imageCount();
   const briefs=(Array.isArray(input.article.plan?.imageBriefs)?input.article.plan.imageBriefs:[]).filter(brief=>typeof brief==='string'&&brief.trim());
-  const style=getArticleStyle(input.options.styleId).name;
+  const style=getArticleStyle(input.options.styleId);
   const images=[];
   for(let index=0;index<count;index++){
    const brief=briefs[index]||briefs[0]||`为主题“${input.article.title}”制作概念插图，不伪装成新闻照片。`;
-   const response=await fetchImpl(`${process.env.IMAGE_BASE_URL.replace(/\/$/,'')}/images/generations`,{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${process.env.IMAGE_API_KEY}`},signal:AbortSignal.timeout(120000),body:JSON.stringify({model,prompt:`${brief}。风格：${style}。不要添加文字或虚构数据。`,n:1,size,response_format:'b64_json'})});
+   const prompt=buildImageGenerationPrompt({title:input.article.title,brief,query:brief,kind:'concept',styleName:style.name,color:style.color,aspect:imageAspect(size),sectionHeading:'文章配图',sectionText:String(input.article.content||'').slice(0,600)});
+   const response=await fetchImpl(`${process.env.IMAGE_BASE_URL.replace(/\/$/,'')}/images/generations`,{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${process.env.IMAGE_API_KEY}`},signal:AbortSignal.timeout(120000),body:JSON.stringify({model,prompt,n:1,size,response_format:'b64_json'})});
    if(!response.ok)throw new Error(`图片服务返回 HTTP ${response.status}`);
    const data=await response.json();const item=data?.data?.[0];
    let buffer,source;

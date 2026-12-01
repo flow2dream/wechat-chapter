@@ -24,9 +24,9 @@ function waitForLines(stream, count, timeoutMs = 5000) {
 
 test('stdio transport speaks newline-delimited MCP against a real API', async () => {
   const api = createServer((request, response) => {
-    if (request.url === '/api/settings/account') {
+    if (request.url.startsWith('/api/overview')) {
       response.setHeader('Content-Type', 'application/json');
-      response.end(JSON.stringify({ name: '测试号', type: '订阅号', publishMode: 'draft_only' }));
+      response.end(JSON.stringify({ totalArticles: 3, publishedArticles: 3, metrics: { reads: { value: 2370, coverage: 3 } } }));
       return;
     }
     response.statusCode = 404;
@@ -36,23 +36,23 @@ test('stdio transport speaks newline-delimited MCP against a real API', async ()
   const port = api.address().port;
   const child = spawn(process.execPath, ['server/mcp-stdio.js'], {
     cwd: projectRoot,
-    env: { ...process.env, GAOXU_API_BASE: `http://127.0.0.1:${port}` },
+    env: { ...process.env, WECHAT_MCP_API: `http://127.0.0.1:${port}` },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   const responses = waitForLines(child.stdout, 2);
   try {
     child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })}\n`);
-    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'gaoxu_get_account', arguments: {} } })}\n`);
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'wechat_overview', arguments: { days: 30 } } })}\n`);
     const lines = await responses;
     const init = JSON.parse(lines[0]);
     const call = JSON.parse(lines[1]);
     assert.equal(init.id, 1);
-    assert.equal(init.result.serverInfo.name, 'gaoxu-wechat');
+    assert.equal(init.result.serverInfo.name, 'wechat-data');
     assert.equal(call.id, 2);
     assert.equal(call.result.isError, false);
-    const account = JSON.parse(call.result.content[0].text);
-    assert.equal(account.name, '测试号');
-    assert.equal(account.publishMode, 'draft_only');
+    const overview = JSON.parse(call.result.content[0].text);
+    assert.equal(overview.totalArticles, 3);
+    assert.equal(overview.metrics.reads.value, 2370);
   } finally {
     child.kill();
     await new Promise(done => api.close(done));

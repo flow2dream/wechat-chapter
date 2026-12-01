@@ -26,10 +26,11 @@ function stripArticleTitle(markdown, articleTitle) {
 }
 
 export class WechatPublisher {
-  constructor({ appId = process.env.WECHAT_APP_ID, appSecret = process.env.WECHAT_APP_SECRET, thumbMediaId = process.env.WECHAT_THUMB_MEDIA_ID, fetchImpl = fetch, store = null } = {}) {
+  constructor({ appId = process.env.WECHAT_APP_ID, appSecret = process.env.WECHAT_APP_SECRET, thumbMediaId = process.env.WECHAT_THUMB_MEDIA_ID, apiBase = process.env.WECHAT_API_BASE ?? 'https://api.weixin.qq.com', fetchImpl = fetch, store = null } = {}) {
     this.appId = appId;
+    this.apiBase = String(apiBase).replace(/\/$/, '');
     this.appSecret = appSecret;
-    this.thumbMediaId = thumbMediaId;
+    this.thumbMediaId = thumbMediaId || store?.getSetting?.('wechat.thumbMediaId', '') || '';
     this.fetch = fetchImpl;
     this.store = store;
     this.token = null;
@@ -42,12 +43,22 @@ export class WechatPublisher {
     return Boolean(this.appId && this.appSecret);
   }
 
+  setCredentials({ appId, appSecret } = {}) {
+    this.appId = String(appId ?? '').trim();
+    this.appSecret = String(appSecret ?? '').trim();
+    this.#clearToken();
+    return this;
+  }
+
   get ready() {
-    return this.configured && Boolean(this.thumbMediaId);
+    if (!this.configured) return false;
+    if (this.thumbMediaId) return true;
+    const covers = this.store?.getSetting?.('wechat.covers', []) ?? [];
+    return Array.isArray(covers) && covers.some(item => item?.mediaId);
   }
 
   #requireCredentials() {
-    if (!this.configured) throw new Error('公众号接口未配置；请设置 WECHAT_APP_ID 和 WECHAT_APP_SECRET');
+    if (!this.configured) throw new Error('公众号接口未配置；请在设置页保存 AppID 和 AppSecret');
   }
 
   // 微信侧 token 状态类错误：刷新 token 后重试一次即可恢复。
@@ -80,7 +91,7 @@ export class WechatPublisher {
     if (this.token && this.tokenExpiresAt > Date.now() + 300_000) return this.token;
     if (this.tokenInFlight) return this.tokenInFlight;
     this.tokenInFlight = (async () => {
-      const url = new URL('https://api.weixin.qq.com/cgi-bin/token');
+      const url = new URL(`${this.apiBase}/cgi-bin/token`);
       url.searchParams.set('grant_type', 'client_credential');
       url.searchParams.set('appid', this.appId);
       url.searchParams.set('secret', this.appSecret);
@@ -104,7 +115,7 @@ export class WechatPublisher {
 
   async #post(endpoint, body) {
     const { response, payload } = await this.#tokenRequest(token => {
-      const url = new URL(`https://api.weixin.qq.com/cgi-bin/${endpoint}`);
+      const url = new URL(`${this.apiBase}/cgi-bin/${endpoint}`);
       url.searchParams.set('access_token', token);
       return this.#sendJson(url, body);
     });
@@ -114,7 +125,7 @@ export class WechatPublisher {
 
   async #get(endpoint, params = {}) {
     const { response, payload } = await this.#tokenRequest(token => {
-      const url = new URL(`https://api.weixin.qq.com/cgi-bin/${endpoint}`);
+      const url = new URL(`${this.apiBase}/cgi-bin/${endpoint}`);
       url.searchParams.set('access_token', token);
       for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
       return this.#send(url);
@@ -125,7 +136,7 @@ export class WechatPublisher {
 
   // 表单上传（uploadimg / add_material）也走 token 重试，路径与 JSON 接口一致。
   async #postForm(endpoint, token, formData, timeoutMs) {
-    const url = new URL(`https://api.weixin.qq.com/cgi-bin/${endpoint}`);
+    const url = new URL(`${this.apiBase}/cgi-bin/${endpoint}`);
     url.searchParams.set('access_token', token);
     const response = await this.fetch(url, { method: 'POST', body: formData, signal: AbortSignal.timeout(timeoutMs) });
     return { response, payload: await response.json() };
@@ -165,7 +176,7 @@ export class WechatPublisher {
       // 封面优先级：本文指定 > 环境变量 > 已上传到素材库的封面。
       const covers = this.store?.getSetting?.('wechat.covers', []) ?? [];
       const thumbMediaId = article.cover || this.thumbMediaId || (Array.isArray(covers) ? covers.find(item => item?.mediaId)?.mediaId : '');
-      if (!thumbMediaId) throw new Error('缺少草稿封面素材 ID；请在设置页上传封面，或设置 WECHAT_THUMB_MEDIA_ID');
+      if (!thumbMediaId) throw new Error('缺少草稿封面素材 ID；请在待审核页上传封面，或设置 WECHAT_THUMB_MEDIA_ID');
       const { need_open_comment, only_fans_can_comment } = this.#commentOptions();
       // 外链图片在公众号正文里会被过滤，明确要求先导入素材库，避免静默丢图。
       for (const match of String(article.content).matchAll(/!\[[^\]]*\]\((https?:\/\/[^)\s]+)\)|<img[^>]+src=["'](https?:\/\/[^"']+)["']/gi)) {
@@ -262,7 +273,7 @@ export class WechatPublisher {
       const isJpeg = buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255;
       if (!isPng && !isJpeg) throw new Error('封面仅支持 PNG/JPEG 图片');
       const { response, payload: result } = await this.#tokenRequest(token => {
-        const url = new URL('https://api.weixin.qq.com/cgi-bin/material/add_material');
+        const url = new URL(`${this.apiBase}/cgi-bin/material/add_material`);
         url.searchParams.set('access_token', token);
         url.searchParams.set('type', 'image');
         const body = new FormData();

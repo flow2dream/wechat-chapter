@@ -44,6 +44,21 @@ db.exec(`
     data TEXT NOT NULL,
     created_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS wechat_drafts (
+    media_id TEXT PRIMARY KEY,
+    data TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS wechat_drafts_updated_idx ON wechat_drafts(updated_at DESC);
+  CREATE TABLE IF NOT EXISTS wechat_submissions (
+    id TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    data TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS wechat_submissions_status_idx ON wechat_submissions(status, updated_at DESC);
   CREATE TABLE IF NOT EXISTS app_logs (
     id TEXT PRIMARY KEY,
     level TEXT NOT NULL,
@@ -62,6 +77,12 @@ db.exec(`
 `);
 
 const staticTopicMigration = 'migration:remove_static_topics';
+const migrationTables = [
+  'topic_research', 'topics', 'articles', 'workflows', 'audit_events', 'settings',
+  'operation_keys', 'wechat_contents', 'wechat_content_snapshots', 'wechat_sync_runs',
+  'wechat_drafts', 'wechat_submissions', 'app_logs', 'hotspot_snapshots',
+];
+const quoteIdentifier = value => `"${String(value).replaceAll('"', '""')}"`;
 const snapshotLimit = 40;
 if (!db.prepare('SELECT 1 FROM settings WHERE key = ?').get(staticTopicMigration)) {
   for (const id of ['topic-01', 'topic-02', 'topic-03', 'topic-04', 'topic-05']) {
@@ -290,6 +311,35 @@ export const store = {
     db.prepare('VACUUM INTO ?').run(targetPath);
     return targetPath;
   },
+  replaceFromSqlite(sourcePath) {
+    if (typeof sourcePath !== 'string' || !sourcePath) throw new Error('迁移数据库路径无效');
+    const source = sourcePath.replaceAll("'", "''");
+    db.exec('PRAGMA foreign_keys = OFF');
+    db.exec(`ATTACH DATABASE '${source}' AS migration`);
+    let copiedTables = 0;
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      for (const table of migrationTables) {
+        const sourceColumns = db.prepare(`PRAGMA migration.table_info(${quoteIdentifier(table)})`).all().map(row => row.name);
+        if (!sourceColumns.length) continue;
+        const localColumns = new Set(db.prepare(`PRAGMA main.table_info(${quoteIdentifier(table)})`).all().map(row => row.name));
+        const columns = sourceColumns.filter(name => localColumns.has(name));
+        if (!columns.length) continue;
+        db.exec(`DELETE FROM main.${quoteIdentifier(table)}`);
+        const list = columns.map(quoteIdentifier).join(', ');
+        db.prepare(`INSERT INTO main.${quoteIdentifier(table)} (${list}) SELECT ${list} FROM migration.${quoteIdentifier(table)}`).run();
+        copiedTables += 1;
+      }
+      db.exec('COMMIT');
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore rollback failure */ }
+      throw error;
+    } finally {
+      try { db.exec('DETACH DATABASE migration'); } catch { /* ignore detach failure */ }
+      db.exec('PRAGMA foreign_keys = ON');
+    }
+    return { copiedTables };
+  },
   getIdempotent(key) {
     const row = db.prepare('SELECT key, scope, result, created_at FROM operation_keys WHERE key = ?').get(key);
     return row ? { key: row.key, scope: row.scope, result: JSON.parse(row.result), createdAt: row.created_at } : null;
@@ -316,6 +366,84 @@ export const store = {
       .all(...values)
       .map(row => ({ ...JSON.parse(row.data), id: row.id, firstSeenAt: row.first_seen_at, lastSeenAt: row.last_seen_at }))
       .filter(item => isWechatArticleTitle(item.title)).slice(safeOffset, safeOffset + safeLimit);
+  },
+  // 数据台的一页文章：过滤条件与 wechatContents 一致，但不在这里截断，
+  // 排序、总数和分页交给 server/wechat-data.js，MCP 与网页共用同一口径。
+  wechatContentRecords({ accountId = '', pageType = '', query = '' } = {}) {
+    const clauses = [];
+    const values = [];
+    if (accountId) { clauses.push('account_id = ?'); values.push(accountId); }
+    if (pageType) { clauses.push('page_type = ?'); values.push(pageType); }
+    if (query) {
+      clauses.push("(json_extract(data, '$.title') LIKE ? OR json_extract(data, '$.summary') LIKE ? OR json_extract(data, '$.author') LIKE ?)");
+      values.push(`%${query}%`, `%${query}%`, `%${query}%`);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    return db.prepare(`SELECT id, data, first_seen_at, last_seen_at FROM wechat_contents ${where} ORDER BY last_seen_at DESC`)
+      .all(...values)
+      .map(row => ({ ...JSON.parse(row.data), id: row.id, firstSeenAt: row.first_seen_at, lastSeenAt: row.last_seen_at }))
+      .filter(item => isWechatArticleTitle(item.title));
+  },
+  wechatContentById(id) {
+    const row = db.prepare('SELECT id, data, first_seen_at, last_seen_at FROM wechat_contents WHERE id = ?').get(String(id ?? ''));
+    return row ? { ...JSON.parse(row.data), id: row.id, firstSeenAt: row.first_seen_at, lastSeenAt: row.last_seen_at } : null;
+  },
+  wechatSnapshotCount() {
+    return db.prepare('SELECT COUNT(*) AS count FROM wechat_content_snapshots').get()?.count ?? 0;
+  },
+  saveWechatDraft(draft) {
+    const now = new Date().toISOString();
+    const record = { ...draft, createdAt: draft.createdAt ?? now, updatedAt: now };
+    db.prepare(`
+      INSERT INTO wechat_drafts (media_id, data, created_at, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(media_id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at
+    `).run(record.mediaId, JSON.stringify(record), record.createdAt, now);
+    return record;
+  },
+  wechatDrafts({ limit = 50, includeDeleted = false } = {}) {
+    const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
+    return db.prepare('SELECT data FROM wechat_drafts ORDER BY updated_at DESC LIMIT ?')
+      .all(safeLimit)
+      .map(row => JSON.parse(row.data))
+      .filter(draft => includeDeleted || draft.status !== 'deleted');
+  },
+  getWechatDraft(mediaId) {
+    const row = db.prepare('SELECT data FROM wechat_drafts WHERE media_id = ?').get(String(mediaId ?? ''));
+    return row ? JSON.parse(row.data) : null;
+  },
+  markWechatDraftDeleted(mediaId) {
+    const draft = this.getWechatDraft(mediaId);
+    if (!draft) return null;
+    return this.saveWechatDraft({ ...draft, status: 'deleted', deletedAt: new Date().toISOString() });
+  },
+  saveWechatSubmission(submission) {
+    const now = new Date().toISOString();
+    const record = { ...submission, createdAt: submission.createdAt ?? now, updatedAt: now };
+    db.prepare(`
+      INSERT INTO wechat_submissions (id, status, data, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET status = excluded.status, data = excluded.data, updated_at = excluded.updated_at
+    `).run(record.id, record.status, JSON.stringify(record), record.createdAt, now);
+    return record;
+  },
+  wechatSubmissions({ limit = 100, status = '' } = {}) {
+    const safeLimit = Math.max(1, Math.min(200, Number(limit) || 100));
+    const rows = status
+      ? db.prepare('SELECT data FROM wechat_submissions WHERE status = ? ORDER BY updated_at DESC LIMIT ?').all(String(status), safeLimit)
+      : db.prepare('SELECT data FROM wechat_submissions ORDER BY updated_at DESC LIMIT ?').all(safeLimit);
+    return rows.map(row => JSON.parse(row.data));
+  },
+  getWechatSubmission(id) {
+    const row = db.prepare('SELECT data FROM wechat_submissions WHERE id = ?').get(String(id ?? ''));
+    return row ? JSON.parse(row.data) : null;
+  },
+  wechatSubmissionCounts() {
+    const result = { pending: 0, uploaded: 0, rejected: 0 };
+    for (const row of db.prepare('SELECT status, COUNT(*) AS count FROM wechat_submissions GROUP BY status').all()) {
+      if (row.status in result) result[row.status] = row.count;
+    }
+    return result;
   },
   wechatDailyAnalytics() {
     const records = db.prepare(`SELECT s.content_id, s.data, s.captured_at, c.data AS content_data

@@ -80,7 +80,7 @@ test('WeChat desktop sync accepts only bounded visible-page records and derives 
 
 test('WeChat publisher refuses to simulate writes without credentials or a cover media ID', async () => {
   const noCredentials = new WechatPublisher({ appId: '', appSecret: '', thumbMediaId: '' });
-  await assert.rejects(noCredentials.execute('createDraft', { article: {} }), /WECHAT_APP_ID/);
+  await assert.rejects(noCredentials.execute('createDraft', { article: {} }), /设置页保存 AppID/);
   const noCover = new WechatPublisher({ appId: 'app', appSecret: 'secret', thumbMediaId: '' });
   await assert.rejects(noCover.execute('createDraft', { article: {} }), /WECHAT_THUMB_MEDIA_ID/);
 });

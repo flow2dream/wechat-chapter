@@ -1,90 +1,30 @@
-import {articleStyles,styleSample,styleSamples} from './article-styles.js';
-import {renderArticle} from './article-renderer.js';
-import {saveMedia,listMedia,readMedia,importMediaFromUrl} from './article-media.js';
-import {transformArticle,validateArticleOptions} from './article-pipeline.js';
-import { createTopicResearch } from './topic-research.js';
-import { hotPlatforms, normalizeHotPlatformIds, defaultHotPlatformIds } from './hot-sources.js';
-import { hotspotTrends } from './hot-trends.js';
-import { generateBatchTopics } from './topic-batch.js';
-import { createScheduler } from './scheduler.js';
-import { backupDatabase, exportBundle, exportFilename } from './backup.js';
-import { buildWechatPasteHtml, buildMarkdownExport, adaptArticleForPlatform, platformTargets, checkWechatHtmlIntegrity } from './export-formats.js';
-import { detectAiTraces } from './ai-trace.js';
-import { transcriptToDraft } from './transcript-import.js';
-import { listPrompts, savePrompt, resetPrompt } from './prompt-service.js';
-import { aiTraceChecks } from './ai-trace.js';
+// 公众号文章数据台 API：服务端浏览器采集、查询文章与指标、导出备份、创建公众号草稿和 MCP。
+// 写作、选题、发布链路已移除；草稿上传需要公众号 AppID 与 AppSecret。
 import express from 'express';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { store } from './store.js';
-import { createBuiltInPlugins } from './plugin-registry.js';
-import { FeatureRegistry } from './feature-registry.js';
-import { createAgentService, recoverInterruptedWorkflows } from './agent.js';
-import { resolvePublishMode } from './publish-mode.js';
-import { ModelGateway } from './model-gateway.js';
-import { WechatPublisher } from './wechat-publisher.js';
-import { validateWechatSyncPayload } from './wechat-sync.js';
-import { normalizeArticleInput, normalizeArticlePatch, articleStatuses } from './article-patch.js';
 import { createLogger } from './app-logger.js';
+import { validateWechatSyncPayload } from './wechat-sync.js';
+import { backupDatabase, exportFilename } from './backup.js';
+import { listWechatArticles, wechatOverview, dailyTrend, wechatArticleDetail, wechatDump } from './wechat-data.js';
+import { createMcpHttpHandler } from './mcp-http.js';
+import { mcpTools } from './mcp-tools.js';
+import { WechatPublisher } from './wechat-publisher.js';
+import { uploadWechatDraft } from './draft-service.js';
+import { approveWechatSubmission, createWechatSubmission, getWechatSubmission, listWechatSubmissions, rejectWechatSubmission, updateWechatSubmission } from './draft-review.js';
+import { WechatBrowserCollector } from './wechat-browser.js';
+import { createCollectionScheduler } from './collect-scheduler.js';
+import { exportMigrationPackage, importMigrationPackage } from './migration.js';
+import { loadWechatCredentials, saveWechatCredentials } from './wechat-credentials.js';
+import { readMedia } from './article-media.js';
+import { parseWechatSpreadsheet } from './wechat/csv.mjs';
 
 const app = express();
 const logger = createLogger({ store });
-const wechatPublisher = new WechatPublisher({ store });
-// 固定功能注册表：运行时能力以 feature descriptor 传递，旧 manifest 仅在适配边界保留。
-const legacyPlugins = createBuiltInPlugins({ publisher: wechatPublisher, store, logger, includeCustom: false });
-const features = new FeatureRegistry({ store, logger });
-for (const plugin of legacyPlugins.list()) {
-  const implementation = legacyPlugins.peek(plugin.manifest.id);
-  features.register({
-    manifest: plugin.manifest,
-    enabled: true,
-    execute: implementation.execute,
-  });
-}
-const modelGateway = new ModelGateway({ store });
-const topicResearch = createTopicResearch({store,modelGateway,registry:features,logger});
-const agent = createAgentService({ registry: features, store, modelGateway });
-
-// 排期发布：复用审批通过后的发布流程（agent.publishApproved 一旦由发布链路提供即自动改走它）。
-function schedulingPublisher() {
-  return async (workflow, { recovered = false } = {}) => {
-    const current = store.getWorkflow(workflow.id);
-    if (!current || current.status !== 'scheduled') return;
-    const scheduledAt = current.publication?.scheduledAt ?? null;
-    const at = new Date().toISOString();
-    // 回到待审批再走一遍已导出的发布流程，避免重复实现提交/核对逻辑。
-    current.status = 'awaiting_approval';
-    current.publication = { ...(current.publication ?? {}), status: 'awaiting_approval', scheduledAt };
-    current.steps.push({ id: randomUUID(), at, name: recovered ? '补发已到期排期' : '排期到期', status: 'completed', detail: recovered
-      ? `应用停机期间错过排期（计划 ${scheduledAt}），已立即补发。`
-      : `排期到期（计划 ${scheduledAt}），开始发布。` });
-    store.saveWorkflow(current);
-    store.addAudit({ id: randomUUID(), action: recovered ? 'publication.schedule_recovered' : 'publication.schedule_started', actor: 'scheduler', targetId: current.id, detail: scheduledAt ?? '', createdAt: at });
-    try {
-      if (typeof agent.publishApproved === 'function') return await agent.publishApproved(current.id);
-      return await agent.approveTask(current.id, 'approve');
-    } catch (error) {
-      // 发布流程本身抛出时把任务放回排期，下一次 tick 会重试而不是停在待审批。
-      const retry = store.getWorkflow(current.id);
-      if (retry && retry.status === 'awaiting_approval') {
-        retry.status = 'scheduled';
-        retry.publication = { ...(retry.publication ?? {}), status: 'scheduled', scheduledAt };
-        store.saveWorkflow(retry);
-      }
-      throw error;
-    }
-  };
-}
-// 自动核对：只按 publicationId 回查微信状态（agent.reconcileTask 只查不重发），
-// 与人工点「重新查询发布状态」走同一条代码路径；actor 记为 scheduler 便于审计区分。
-const schedulingReconciler = workflow => agent.reconcileTask(workflow.id, { actor: 'scheduler' });
-const scheduler = createScheduler({ store, publishDue: schedulingPublisher(), reconcileDue: schedulingReconciler, intervalMs: Number(process.env.SCHEDULER_INTERVAL_MS ?? 30_000) });
 const here = dirname(fileURLToPath(import.meta.url));
-// 服务版本：界面与接口都暴露它，避免「装了新版但跑的是旧进程」这种误判。
-// 打包后服务从 app.asar.unpacked/server 启动，package.json 在 app.asar 内，
-// 相对路径读不到；主进程通过 APP_VERSION 注入 Electron 的 app.getVersion() 作为权威值。
 const serviceVersion = (() => {
   const injected = String(process.env.APP_VERSION ?? '').trim();
   if (injected) return injected;
@@ -93,7 +33,50 @@ const serviceVersion = (() => {
 })();
 const port = Number(process.env.PORT ?? 3001);
 const host = process.env.HOST ?? '127.0.0.1';
+const apiBase = `http://127.0.0.1:${port}`;
+const publicBase = String(process.env.PUBLIC_BASE_URL ?? apiBase).replace(/\/$/, '');
+const dataDir = resolve(process.env.DATA_DIR ?? 'data');
+const appPassword = String(process.env.APP_PASSWORD ?? '');
+const authHeader = appPassword ? `Basic ${Buffer.from(`admin:${appPassword}`).toString('base64')}` : '';
+const mcpHandler = createMcpHttpHandler({ baseUrl: apiBase, version: serviceVersion, headers: authHeader ? { Authorization: authHeader } : {} });
+const savedWechatCredentials = loadWechatCredentials(dataDir);
+let wechatCredentialSource = savedWechatCredentials ? 'settings' : (process.env.WECHAT_APP_ID && process.env.WECHAT_APP_SECRET ? 'env' : '');
+const wechatPublisher = new WechatPublisher({
+  store,
+  ...(savedWechatCredentials ?? {}),
+});
+const wechatBrowser = new WechatBrowserCollector({
+  dataDir,
+  headless: process.env.WECHAT_BROWSER_HEADLESS !== 'false',
+  logger,
+});
+const storedCollectInterval = Number(store.getSetting('wechat.collectIntervalMinutes', 0));
+const collectIntervalMinutes = Number.isFinite(storedCollectInterval) && storedCollectInterval > 0
+  ? storedCollectInterval
+  : Number(process.env.WECHAT_COLLECT_INTERVAL_MINUTES ?? 60);
+const collectPageType = ['published', 'drafts', 'analytics'].includes(String(process.env.WECHAT_COLLECT_PAGE_TYPE ?? ''))
+  ? String(process.env.WECHAT_COLLECT_PAGE_TYPE)
+  : 'published';
+const collectScheduler = createCollectionScheduler({
+  collector: wechatBrowser,
+  save: saveWechatCollection,
+  intervalMinutes: collectIntervalMinutes,
+  pageType: collectPageType,
+  logger,
+  enabled: collectIntervalMinutes > 0,
+  runOnStart: process.env.WECHAT_COLLECT_RUN_ON_START === 'true',
+});
+
 app.use(express.json({ limit: '2mb' }));
+// 可选 Basic Auth：设置 APP_PASSWORD 后，除健康检查外的页面、API 与 MCP 都需要认证。
+app.use((request, response, next) => {
+  if (!appPassword || request.path === '/api/health') return next();
+  const provided = String(request.get('authorization') ?? '');
+  const expected = authHeader;
+  if (provided.length === expected.length && timingSafeEqual(Buffer.from(provided), Buffer.from(expected))) return next();
+  response.set('WWW-Authenticate', 'Basic realm="wechat-data", charset="UTF-8"');
+  return response.status(401).send('需要访问密码');
+});
 // 请求日志：记录方法、路径、状态码与耗时；不记录头信息与正文。
 app.use((request, response, next) => {
   const startedAt = Date.now();
@@ -105,357 +88,174 @@ app.use((request, response, next) => {
   next();
 });
 
-app.get('/api/article-options', (_req,res)=>res.json({styles:articleStyles,sample:styleSample,samples:styleSamples,features:features.list().filter(p=>p.manifest.type.startsWith('article-'))}));
-// sample=创作工作室的样式示例（带版头）；phone=文章编辑器的手机预览（只显示正文）。
-app.post('/api/article-preview',(req,res)=>{try{
- const mode=String(req.body?.previewMode||'sample');
- res.json({html:renderArticle(req.body,{preview:mode==='sample'})});
-}catch(e){res.status(400).json({error:e.message});}});
-app.get('/api/media',(_req,res)=>res.json(listMedia()));
-app.post('/api/media',express.raw({type:['image/png','image/jpeg'],limit:'8mb'}),(req,res)=>{
- try{res.status(201).json(saveMedia(req.body,{name:req.query.name,caption:req.query.caption,source:req.query.source}));}catch(e){res.status(400).json({error:e.message});}
-});
-// 外部图片转存为本地素材：公众号正文随后会通过 media/uploadimg 上传到微信。
-app.post('/api/media/import-url',async(req,res)=>{
- try{
-  const raw=String(req.body?.url??'').trim().slice(0,1000);
-  const item=await importMediaFromUrl(raw,{name:String(req.body?.name||'网络图片').slice(0,100),caption:String(req.body?.caption||'').slice(0,300)});
-  store.addAudit({id:randomUUID(),action:'media.imported',actor:'workspace-owner',targetId:item.id,detail:raw,createdAt:new Date().toISOString()});
-  logger.info('media','导入外部图片',`${item.name} · ${item.size} 字节`);
-  res.status(201).json(item);
- }catch(e){res.status(400).json({error:e.message});}
-});
-app.get('/api/media/:id/file',(req,res)=>{try{const media=readMedia(req.params.id);res.set('Content-Type',media.mime).set('X-Content-Type-Options','nosniff').send(media.buffer);}catch{res.status(404).end();}});
-app.post('/api/article-tools/transform',async(req,res)=>{
- try{
-  const options=validateArticleOptions({...req.body.options,enhancerIds:[req.body.featureId || req.body.pluginId]},features,false);
-  const result=await transformArticle({article:req.body.article,pluginId:req.body.featureId || req.body.pluginId,options,registry:features,model:modelGateway,step:async(_name,fn)=>fn()});
-  res.json(result);
- }catch(e){res.status(400).json({error:e.message});}
+app.get('/api/health', (_request, response) => response.json({
+  ok: true,
+  service: 'wechat-data-api',
+  version: serviceVersion,
+  time: new Date().toISOString(),
+  mcp: { http: `${publicBase}/mcp`, stdio: join(here, 'mcp-stdio.js') },
+  features: { browserCollection: true, draftUpload: true },
+}));
+
+// 本机素材库：正文图片在审核预览与创建草稿前通过这个地址读取。
+app.get('/api/media/:id/file', (request, response) => {
+  try {
+    const item = readMedia(request.params.id);
+    response.set('Cache-Control', 'public, max-age=31536000, immutable');
+    return response.type(item.mime).send(item.buffer);
+  } catch {
+    return response.status(404).json({ error: '素材不存在' });
+  }
 });
 
-app.get('/api/health', (_request, response) => response.json({ ok: true, service: 'publisher-api', version: serviceVersion, time: new Date().toISOString() }));
-
-// 日志页数据：按级别与关键词过滤，默认最近 200 条。
 app.get('/api/logs', (request, response) => {
   const limit = Math.min(1000, Math.max(1, Number.parseInt(request.query.limit, 10) || 200));
-  const level = String(request.query.level ?? '').trim().slice(0, 20);
-  const query = String(request.query.q ?? '').trim().slice(0, 200);
-  const before = String(request.query.before ?? '').trim().slice(0, 40);
-  return response.json({ items: store.logs({ limit, level, query, before }) });
-});
-app.delete('/api/logs', (_request, response) => {
-  // 清空后不写日志，否则「刚清空就多出一条」会让人以为没清干净。
-  const removed = store.clearLogs();
-  return response.json({ ok: true, removed });
-});
-
-// 读取模型服务提供的可用模型列表，供设置页一键选择。
-app.post('/api/model/models', async (request, response) => {
-  const body = request.body ?? {};
-  const baseUrl = String(body.baseUrl || process.env.MODEL_BASE_URL || '').trim().replace(/\/$/, '');
-  const apiKey = String(body.apiKey || process.env.MODEL_API_KEY || '').trim();
-  if (!baseUrl) return response.status(400).json({ error: '请先填写模型服务地址' });
-  let parsed;
-  try { parsed = new URL(baseUrl); } catch { return response.status(400).json({ error: '模型服务地址无效' }); }
-  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) return response.status(400).json({ error: '模型服务地址必须是 HTTP(S) 地址' });
-  if (!apiKey) return response.status(400).json({ error: '缺少模型 API Key，请先填写或保存密钥' });
-  try {
-    const upstream = await fetch(`${baseUrl}/models`, { headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(15_000) });
-    if (!upstream.ok) throw new Error(`模型服务返回 HTTP ${upstream.status}`);
-    const payload = await upstream.json();
-    const rows = Array.isArray(payload?.data) ? payload.data : Array.isArray(payload?.models) ? payload.models : [];
-    const models = rows.map(item => (typeof item === 'string' ? item : item?.id)).filter(id => typeof id === 'string' && id.trim()).map(id => id.trim());
-    const unique = [...new Set(models)];
-    if (!unique.length) throw new Error('模型服务没有返回可用模型');
-    logger.info('model', '读取可用模型', `${baseUrl} · ${unique.length} 个`);
-    return response.json({ models: unique, baseUrl });
-  } catch (error) {
-    logger.warn('model', '读取可用模型失败', `${baseUrl} · ${error.message}`);
-    return response.status(502).json({ error: `获取模型列表失败：${error.message}` });
-  }
-});
-
-app.get('/api/overview', (_request, response) => {
-  const topics = store.topics();
-  const articles = store.articleSummaries();
-  const workflows = store.workflowSummaries();
-  response.json({
-    stats: {
-      topics: topics.filter(item => !['忽略', '已收藏'].includes(item.status)).length,
-      articles: articles.filter(item => ['待审核', '草稿', '退回修改'].includes(item.status)).length,
-      pendingApproval: workflows.filter(item => item.status === 'awaiting_approval').length,
-      published: articles.filter(item => item.status === '已发布').length,
-    },
-    topics: topics.slice(0, 5),
-    articles: articles.slice(0, 5),
-    workflows: workflows.slice(0, 6),
-    features: features.list(),
-    // legacy read-only alias for old clients; new code uses /api/features.
-    model: { configured: modelGateway.configured, mode: modelGateway.configured ? 'developer' : 'unconfigured' },
-    account: { ...store.getSetting('account', { name: '稿序实验室', type: '服务号' }), mode: wechatPublisher.ready ? 'live' : 'developer', connected: wechatPublisher.ready },
+  return response.json({
+    items: store.logs({
+      limit,
+      level: String(request.query.level ?? ''),
+      query: String(request.query.q ?? '').slice(0, 200),
+      before: String(request.query.before ?? ''),
+    }),
   });
 });
+app.delete('/api/logs', (_request, response) => response.json({ removed: store.clearLogs() }));
 
-app.get('/api/features', (_request, response) => response.json(features.list()));
-app.get('/api/topics', (_request, response) => response.json(store.topics()));
-app.get('/api/topic-modes', (_request, response) => response.json(
-  features.list().filter(item => item.manifest.type === 'topic-generator' && item.manifest.id !== 'topic-rss').map(item => ({ manifest: item.manifest, enabled: true })),
-));
-app.get('/api/topics/generators', (_request,response)=>response.json(features.list().filter(item=>item.manifest.type==='topic-generator' && item.manifest.id !== 'topic-rss')));
-app.get('/api/topics/research', (_request,response)=>response.json(store.topicResearchRuns()));
-app.post('/api/topics/discover', (request,response)=>{
-  try { return response.status(202).json({run:topicResearch.start(request.body)}); }
-  catch(error){ return response.status(400).json({error:error.message}); }
+// 账号信息只用于给数据打标签，不再涉及发布凭据与发布模式。
+app.get('/api/settings/account', (_request, response) => {
+  const account = store.getSetting('account', { name: '我的公众号', type: '订阅号', profile: '' });
+  return response.json({ name: account.name ?? '我的公众号', type: account.type ?? '订阅号', profile: account.profile ?? '' });
 });
-const batchTopicLimit = 200;
-const batchGenerateLimit = 10;
-const batchActionLabels = { collect: '收藏', ignore: '忽略', restore: '恢复', delete: '删除' };
-
-// 批量接口共用的 ids 校验：数组、非空、有上限、每项是非空字符串。
-function batchTopicIds(rawIds, limit) {
-  if (!Array.isArray(rawIds) || rawIds.length === 0) throw new Error('请选择要批量操作的选题');
-  if (rawIds.length > limit) throw new Error(`一次最多处理 ${limit} 个选题`);
-  if (rawIds.some(id => typeof id !== 'string' || id.trim() === '')) throw new Error('选题 ID 无效');
-  return rawIds;
-}
-
-// 批量操作只写一条汇总审计，避免 200 条批量记录把审计流冲掉。
-function auditTopicBatch(action, detail) {
-  store.addAudit({ id: randomUUID(), action, actor: 'workspace-owner', targetId: 'batch', detail, createdAt: new Date().toISOString() });
-}
-
-app.post('/api/topics/batch', (request, response) => {
-  const action = String(request.body?.action ?? '');
-  let ids;
-  try { ids = batchTopicIds(request.body?.ids, batchTopicLimit); }
-  catch (error) { return response.status(400).json({ error: error.message }); }
-  if (!Object.hasOwn(batchActionLabels, action)) return response.status(400).json({ error: '不支持的批量操作' });
-
-  const updated = [];
-  const failed = [];
-  for (const id of ids) {
-    const topic = store.getTopic(id);
-    // 部分失败：不存在的 id 计入 failed，其余照常处理，整体仍返回 200。
-    if (!topic) { failed.push({ id, reason: '选题不存在' }); continue; }
-    if (action === 'delete') {
-      store.deleteTopic(topic.id);
-      updated.push(id);
-      continue;
-    }
-    if (action === 'collect') topic.status = '已收藏';
-    if (action === 'ignore') {
-      if (topic.status !== '忽略') topic.statusBeforeIgnore = topic.status || '待评估';
-      topic.status = '忽略';
-    }
-    if (action === 'restore') {
-      topic.status = topic.statusBeforeIgnore || '待评估';
-      delete topic.statusBeforeIgnore;
-    }
-    store.saveTopic(topic);
-    updated.push(id);
-  }
-
-  auditTopicBatch(`topic.batch_${action}`, `批量${batchActionLabels[action]} ${updated.length} 个选题`);
-  return response.json({ action, updated, failed });
+app.put('/api/settings/account', (request, response) => {
+  const current = store.getSetting('account', { name: '我的公众号', type: '订阅号', profile: '' });
+  const account = {
+    name: String(request.body?.name ?? current.name).trim().slice(0, 80) || current.name,
+    type: ['服务号', '订阅号'].includes(request.body?.type) ? request.body.type : current.type,
+    profile: String(request.body?.profile ?? current.profile ?? '').slice(0, 500),
+  };
+  store.saveSetting('account', account);
+  store.addAudit({ id: randomUUID(), action: 'account.settings_updated', actor: 'workspace-owner', targetId: 'wechat-account', detail: `${account.name} · ${account.type}`, createdAt: new Date().toISOString() });
+  return response.json(account);
 });
 
-app.post('/api/topics/batch/generate', async (request, response) => {
-  let ids;
-  try { ids = batchTopicIds(request.body?.ids, batchGenerateLimit); }
-  catch (error) { return response.status(400).json({ error: error.message }); }
-  let articleOptions;
-  try { articleOptions = validateArticleOptions(request.body?.articleOptions, features); }
-  catch (error) { return response.status(400).json({ error: error.message }); }
-
-  // 串行启动由 generateBatchTopics 保证（并有其行为级单测）：createTask 会立即占用模型网关。
-  const { created, failed } = await generateBatchTopics({
-    ids,
-    articleOptions,
-    getTopic: id => store.getTopic(id),
-    createTask: input => agent.createTask(input),
-  });
-
-  auditTopicBatch('topic.batch_generated', `批量创建 ${created.length} 个写作任务`);
-  return response.status(202).json({ created, failed });
+const credentialStatus = () => ({
+  appId: wechatPublisher.appId ?? '',
+  appIdHint: wechatPublisher.appId ? `****${String(wechatPublisher.appId).slice(-4)}` : '',
+  hasSecret: Boolean(wechatPublisher.appSecret),
+  configured: wechatPublisher.configured,
+  source: wechatCredentialSource,
 });
-
-app.post('/api/topics/:id/ignore', (request, response) => {
-  const topic = store.getTopic(request.params.id);
-  if (!topic) return response.status(404).json({ error: '选题不存在' });
-  topic.status = '忽略';
-  store.saveTopic(topic);
-  return response.json(topic);
-});
-app.post('/api/topics/:id/collect', (request, response) => {
-  const topic = store.getTopic(request.params.id);
-  if (!topic) return response.status(404).json({ error: '选题不存在' });
-  topic.status = '已收藏';
-  store.saveTopic(topic);
-  store.addAudit({ id: randomUUID(), action: 'topic.collected', actor: 'workspace-owner', targetId: topic.id, detail: topic.title, createdAt: new Date().toISOString() });
-  return response.json(topic);
-});
-app.delete('/api/topics/:id', (request, response) => {
-  const topic = store.getTopic(request.params.id);
-  if (!topic) return response.status(404).json({ error: '选题不存在' });
-  store.deleteTopic(topic.id);
-  store.addAudit({ id: randomUUID(), action: 'topic.deleted', actor: 'workspace-owner', targetId: topic.id, detail: topic.title, createdAt: new Date().toISOString() });
-  return response.json({ ok: true });
-});
-
-app.get('/api/articles', (_request, response) => response.json(store.articles()));// 列表摘要：文章库和工作台轮询只需要元数据，正文按 ID 单独读取。
-app.get('/api/articles/summary', (_request, response) => response.json({
-  items: store.articleSummaries(),
-  statuses: store.articleStatuses(),
-}));
-app.get('/api/articles/page', (request, response) => {
-  const limit = Math.min(100, Math.max(1, Number.parseInt(request.query.limit, 10) || 20));
-  const offset = Math.max(0, Number.parseInt(request.query.offset, 10) || 0);
-  const query = String(request.query.q ?? '').trim().slice(0, 200);
-  const status = String(request.query.status ?? '').trim().slice(0, 40);
-  return response.json(store.articlePage({ limit, offset, query, status }));
-});
-app.post('/api/articles', (request, response) => {
+app.get('/api/settings/wechat-credentials', (_request, response) => response.json(credentialStatus()));
+app.post('/api/settings/wechat-credentials', (request, response) => {
+  const appId = String(request.body?.appId ?? '').trim();
+  const suppliedSecret = String(request.body?.appSecret ?? '').trim();
+  const appSecret = suppliedSecret || String(wechatPublisher.appSecret ?? '').trim();
+  if (!appId || !appSecret) return response.status(400).json({ error: 'AppID 和 AppSecret 都不能为空' });
   try {
-    const fields = normalizeArticleInput({ author: '稿序编辑部', ...(request.body ?? {}) }, { status: '草稿' });
-    const article = store.saveArticle({
-      id: randomUUID(), ...fields, topicId: null, sourceReferences: [], cover: '',
+    saveWechatCredentials(dataDir, { appId, appSecret });
+    wechatPublisher.setCredentials({ appId, appSecret });
+    wechatCredentialSource = 'settings';
+    store.addAudit({
+      id: randomUUID(),
+      action: 'wechat.credentials_updated',
+      actor: 'workspace-owner',
+      targetId: 'wechat-credentials',
+      detail: `AppID ${appId.slice(0, 4)}****${appId.slice(-4)}`,
+      createdAt: new Date().toISOString(),
     });
-    store.addAudit({ id: randomUUID(), action: 'article.created', actor: 'workspace-owner', targetId: article.id, detail: article.title, createdAt: new Date().toISOString() });
-    return response.status(201).json(article);
+    logger.info('wechat', '公众号接口凭据已保存', `AppID ${appId.slice(0, 4)}****${appId.slice(-4)}`);
+    return response.json({ ok: true, ...credentialStatus() });
   } catch (error) {
-    return response.status(400).json({ error: error.message });
-  }
-});
-app.get('/api/articles/:id', (request, response) => {
-  const article = store.getArticle(request.params.id);
-  return article ? response.json(article) : response.status(404).json({ error: '文章不存在' });
-});
-app.delete('/api/articles/:id', (request, response) => {
-  const article = store.getArticle(request.params.id);
-  if (!article) return response.status(404).json({ error: '文章不存在' });
-  store.deleteArticle(article.id);
-  store.addAudit({ id: randomUUID(), action: 'article.deleted', actor: 'workspace-owner', targetId: article.id, detail: article.title, createdAt: new Date().toISOString() });
-  return response.json({ ok: true });
-});
-
-// ===== 导出与多平台适配 =====
-
-// 热点趋势：对比最近两次选题研究抓取的热点快照。
-app.get('/api/hots/trends', (_request, response) => response.json(hotspotTrends(store)));
-
-// 可导出的多平台目标清单。
-app.get('/api/export/platforms', (_request, response) => response.json({ platforms: platformTargets }));
-
-// 粘贴公众号 HTML：渲染内联样式 HTML + 完整性校验结果；不做下载文件，前端复制到剪贴板。
-app.get('/api/articles/:id/export/wechat-html', (request, response) => {
-  const article = store.getArticle(request.params.id);
-  if (!article) return response.status(404).json({ error: '文章不存在' });
-  try {
-    const result = buildWechatPasteHtml(article);
-    store.addAudit({ id: randomUUID(), action: 'article.exported_html', actor: 'workspace-owner', targetId: article.id, detail: article.title, createdAt: new Date().toISOString() });
-    return response.json(result);
-  } catch (error) {
-    // 校验不通过（外链图片等）：200 + ok:false，前端展示校验问题而不是笼统报错。
-    const integrity = checkWechatHtmlIntegrity(article);
-    return response.json({ ok: false, html: null, integrity, warning: '', error: error.message });
+    return response.status(500).json({ error: error.message || '保存公众号接口凭据失败' });
   }
 });
 
-// 导出 Markdown 文件下载。
-app.get('/api/articles/:id/export/markdown', (request, response) => {
-  const article = store.getArticle(request.params.id);
-  if (!article) return response.status(404).json({ error: '文章不存在' });
-  const markdown = buildMarkdownExport(article);
-  const safeTitle = (article.title || '未命名文章').replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 60);
-  response.set('Content-Type', 'text/markdown; charset=utf-8');
-  response.set('Content-Disposition', `attachment; filename="${encodeURIComponent(safeTitle)}.md"`);
-  store.addAudit({ id: randomUUID(), action: 'article.exported_markdown', actor: 'workspace-owner', targetId: article.id, detail: article.title, createdAt: new Date().toISOString() });
-  return response.send(markdown);
+// 总览：文章数、指标汇总、覆盖率、最近采集、账号分布与趋势摘要。
+app.get('/api/overview', (request, response) => {
+  const days = Math.min(3650, Math.max(1, Number.parseInt(request.query.days, 10) || 30));
+  return response.json({ ...wechatOverview(store, { days }), account: store.getSetting('account', { name: '我的公众号', type: '订阅号' }) });
 });
 
-// 多平台文案适配：只生成可复制的平台文案，不自动发布。
-app.get('/api/articles/:id/export/platform', (request, response) => {
-  const article = store.getArticle(request.params.id);
-  if (!article) return response.status(404).json({ error: '文章不存在' });
-  const platform = String(request.query.platform ?? '').trim();
+// 文章列表：服务端排序、筛选与分页，MCP 与网页共用。
+app.get('/api/wechat/articles', (request, response) => {
   try {
-    const adapted = adaptArticleForPlatform(article, platform);
-    store.addAudit({ id: randomUUID(), action: 'article.exported_platform', actor: 'workspace-owner', targetId: article.id, detail: `${adapted.platformName} · ${article.title}`, createdAt: new Date().toISOString() });
-    return response.json(adapted);
+    return response.json(listWechatArticles(store, {
+      query: String(request.query.q ?? ''),
+      pageType: String(request.query.pageType ?? ''),
+      accountId: String(request.query.accountId ?? ''),
+      sort: String(request.query.sort ?? 'captured'),
+      minReads: Number(request.query.minReads ?? 0),
+      limit: Number(request.query.limit ?? 20),
+      offset: Number(request.query.offset ?? 0),
+    }));
   } catch (error) {
     return response.status(400).json({ error: error.message });
   }
 });
 
-// 单篇 AI 痕迹检测：编辑器工具栏入口，返回评分与命中明细。
-app.post('/api/articles/:id/ai-trace', (request, response) => {
-  const stored = store.getArticle(request.params.id);
-  if (!stored) return response.status(404).json({ error: '文章不存在' });
-  // 允许对未保存的编辑内容即时检测：body 带完整文章字段时优先使用。
-  const article = request.body && (request.body.content ?? request.body.title) ? { ...stored, ...request.body } : stored;
-  const result = detectAiTraces(article);
-  return response.json({ ...result, checks: aiTraceChecks(article) });
+app.get('/api/wechat/articles/:id', (request, response) => {
+  const limit = Math.min(200, Math.max(1, Number.parseInt(request.query.historyLimit, 10) || 60));
+  const detail = wechatArticleDetail(store, request.params.id, { snapshotLimit: limit });
+  if (!detail) return response.status(404).json({ error: '文章不存在或尚未采集' });
+  return response.json(detail);
 });
 
-// 字幕 / 讲稿导入：SRT、WebVTT 或纯文本口述稿 → 文章库草稿。
-app.post('/api/import/transcript', (request, response) => {
-  try {
-    const draft = transcriptToDraft({
-      source: request.body?.source,
-      title: String(request.body?.title ?? '').slice(0, 64),
-      author: '稿序编辑部',
-    });
-    const fields = normalizeArticleInput({ title: draft.title, digest: draft.digest, content: draft.content, author: draft.author }, { status: '草稿' });
-    const article = store.saveArticle({ id: randomUUID(), ...fields, topicId: null, sourceReferences: [], cover: '' });
-    store.addAudit({ id: randomUUID(), action: 'article.imported_transcript', actor: 'workspace-owner', targetId: article.id, detail: `${draft.kind === 'subtitle' ? '字幕' : '讲稿'}导入 · ${draft.paragraphCount} 段`, createdAt: new Date().toISOString() });
-    logger.info('media', '字幕/讲稿导入', `${draft.kind === 'subtitle' ? '字幕' : '讲稿'} · ${draft.paragraphCount} 段${draft.durationLabel ? ` · ${draft.durationLabel}` : ''}`);
-    return response.status(201).json({ article, import: { kind: draft.kind, paragraphCount: draft.paragraphCount, durationLabel: draft.durationLabel } });
-  } catch (error) {
-    return response.status(400).json({ error: error.message });
-  }
+app.get('/api/wechat/daily', (_request, response) => response.json(store.wechatDailyAnalytics()));
+app.get('/api/wechat/trend', (request, response) => {
+  const days = Math.min(3650, Math.max(0, Number.parseInt(request.query.days, 10) || 0));
+  return response.json(dailyTrend(store, {
+    days,
+    startDate: String(request.query.startDate ?? '').slice(0, 10),
+    endDate: String(request.query.endDate ?? '').slice(0, 10),
+    metric: String(request.query.metric ?? 'reads'),
+  }));
 });
 
+// 兼容旧版分析组件：返回带原始 metrics 的记录，供趋势卡片自行汇总。
 app.get('/api/wechat/content', (request, response) => {
   const limit = Math.min(500, Math.max(1, Number.parseInt(request.query.limit, 10) || 100));
-  const offset = Math.max(0, Number.parseInt(request.query.offset, 10) || 0);
-  const query = String(request.query.q ?? '').trim().slice(0, 200);
-  const accountId = String(request.query.accountId ?? '').trim().slice(0, 128);
-  const pageType = String(request.query.pageType ?? '').trim().slice(0, 80);
-  return response.json({ items: store.wechatContents({ accountId, pageType, query, limit, offset }), limit, offset });
+  const items = store.wechatContents({
+    accountId: String(request.query.accountId ?? ''),
+    pageType: String(request.query.pageType ?? ''),
+    query: String(request.query.q ?? ''),
+    limit,
+  });
+  return response.json({ items, total: items.length, limit });
 });
-app.get('/api/wechat/daily', (_request, response) => response.json(store.wechatDailyAnalytics()));
-
-function draftRecords() {
-  return store.workflows()
-    .filter(workflow => workflow.publication?.draftId)
-    .map(workflow => ({
-      mediaId: workflow.publication.draftId,
-      title: workflow.publication.title ?? store.getArticle(workflow.result?.articleId)?.title ?? workflow.prompt ?? '',
-      articleId: workflow.result?.articleId ?? null,
-      workflowId: workflow.id,
-      createdAt: workflow.publication.createdAt ?? workflow.createdAt,
-      status: workflow.publication.status ?? 'unknown',
-    }))
-    .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
-}
-
-app.get('/api/wechat/drafts', (_request, response) => {
-  response.json({ items: draftRecords(), configured: wechatPublisher.configured });
+app.get('/api/wechat/content/:id/snapshots', (request, response) => {
+  const limit = Math.min(500, Math.max(1, Number.parseInt(request.query.limit, 10) || 100));
+  return response.json(store.wechatContentSnapshots(request.params.id, { limit }));
+});
+app.get('/api/wechat/sync-runs', (request, response) => {
+  const limit = Math.min(200, Math.max(1, Number.parseInt(request.query.limit, 10) || 50));
+  return response.json(store.wechatSyncRuns({ limit }));
 });
 
-app.get('/api/wechat/covers', (_request, response) => {
-  response.json({ items: store.getSetting('wechat.covers', []) });
-});
+// 公众号草稿：只创建草稿，不发布。凭据来自设置页或环境变量。
+app.get('/api/wechat/publisher', (_request, response) => response.json({
+  configured: wechatPublisher.configured,
+  ready: wechatPublisher.ready,
+  appIdHint: wechatPublisher.appId ? `****${String(wechatPublisher.appId).slice(-4)}` : '',
+  credentialSource: wechatCredentialSource,
+  thumbMediaIdConfigured: Boolean(wechatPublisher.thumbMediaId),
+  covers: store.getSetting('wechat.covers', []),
+  drafts: store.wechatDrafts({ limit: 50 }),
+}));
+
+app.get('/api/wechat/covers', (_request, response) => response.json({ items: store.getSetting('wechat.covers', []) }));
 
 app.post('/api/wechat/cover', express.raw({ type: ['image/png', 'image/jpeg'], limit: '8mb' }), async (request, response) => {
-  if (!wechatPublisher.configured) return response.status(400).json({ error: '公众号接口未配置；请设置 WECHAT_APP_ID 和 WECHAT_APP_SECRET' });
+  if (!wechatPublisher.configured) return response.status(400).json({ error: '公众号接口未配置；请在设置页保存 AppID 和 AppSecret' });
   if (!Buffer.isBuffer(request.body) || request.body.length === 0) return response.status(400).json({ error: '请上传 PNG 或 JPEG 封面图片' });
   try {
     const uploaded = await wechatPublisher.execute('uploadCover', { buffer: request.body });
     const cover = { mediaId: uploaded.mediaId, url: uploaded.url, name: String(request.query.name ?? '').slice(0, 100), createdAt: new Date().toISOString() };
     const covers = [...store.getSetting('wechat.covers', []).filter(item => item.mediaId !== cover.mediaId), cover].slice(-50);
     store.saveSetting('wechat.covers', covers);
+    if (!wechatPublisher.thumbMediaId) {
+      wechatPublisher.thumbMediaId = cover.mediaId;
+      store.saveSetting('wechat.thumbMediaId', cover.mediaId);
+    }
     store.addAudit({ id: randomUUID(), action: 'wechat.cover_uploaded', actor: 'workspace-owner', targetId: cover.mediaId, detail: cover.name, createdAt: cover.createdAt });
     return response.status(201).json({ mediaId: cover.mediaId, url: cover.url, name: cover.name });
   } catch (error) {
@@ -463,8 +263,107 @@ app.post('/api/wechat/cover', express.raw({ type: ['image/png', 'image/jpeg'], l
   }
 });
 
+// MCP 投稿先进入本地待审核队列；用户通过后才写公众号草稿箱。
+app.get('/api/wechat/submissions', (request, response) => {
+  const status = ['pending', 'uploaded', 'rejected'].includes(String(request.query.status ?? '')) ? String(request.query.status) : '';
+  const limit = Math.min(200, Math.max(1, Number.parseInt(request.query.limit, 10) || 100));
+  return response.json({
+    ...listWechatSubmissions({ store, status, limit }),
+    configured: wechatPublisher.configured,
+    ready: wechatPublisher.ready,
+  });
+});
+
+app.get('/api/wechat/submissions/:id', (request, response) => {
+  try {
+    return response.json(getWechatSubmission({ store, id: request.params.id }));
+  } catch (error) {
+    return response.status(404).json({ error: error.message, code: error.code ?? '' });
+  }
+});
+
+app.post('/api/wechat/submissions', (request, response) => {
+  const input = request.body?.article && typeof request.body.article === 'object' ? request.body.article : request.body;
+  try {
+    const submission = createWechatSubmission({
+      store,
+      input,
+      source: String(request.body?.source ?? 'mcp') === 'page' ? 'page' : 'mcp',
+      actor: 'agent',
+    });
+    logger.info('wechat', '公众号文章已提交待审核', `${submission.article.title} · ${submission.id}`);
+    return response.status(201).json({
+      submissionId: submission.id,
+      status: submission.status,
+      reviewUrl: `${publicBase}/#review`,
+      warnings: submission.warnings,
+      submission,
+    });
+  } catch (error) {
+    const status = error.code === 'INVALID_DRAFT' ? 400 : 500;
+    return response.status(status).json({ error: error.message, errcode: error.errcode ?? null, action: error.action ?? '' });
+  }
+});
+
+app.patch('/api/wechat/submissions/:id', (request, response) => {
+  try {
+    const submission = updateWechatSubmission({ store, id: request.params.id, input: request.body ?? {}, actor: 'workspace-owner' });
+    logger.info('wechat', '待审核文章已修改', `${submission.article.title} · ${submission.id}`);
+    return response.json({ submission });
+  } catch (error) {
+    const status = error.code === 'SUBMISSION_NOT_FOUND' ? 404
+      : error.code === 'SUBMISSION_ALREADY_UPLOADED' || error.code === 'SUBMISSION_REJECTED' || error.code === 'SUBMISSION_BUSY' ? 409
+        : error.code === 'INVALID_DRAFT' ? 400
+          : 500;
+    return response.status(status).json({ error: error.message, code: error.code ?? '', errcode: error.errcode ?? null, action: error.action ?? '' });
+  }
+});
+
+app.post('/api/wechat/submissions/:id/approve', async (request, response) => {
+  try {
+    const result = await approveWechatSubmission({ store, publisher: wechatPublisher, id: request.params.id, actor: 'workspace-owner' });
+    logger.info('wechat', result.alreadyUploaded ? '待审核文章已在草稿箱' : '待审核文章已通过并入草稿箱', `${result.submission.article.title} · ${result.submission.mediaId}`);
+    return response.json(result);
+  } catch (error) {
+    const status = error.code === 'SUBMISSION_NOT_FOUND' ? 404
+      : error.code === 'SUBMISSION_BUSY' || error.code === 'SUBMISSION_REJECTED' ? 409
+        : error.code === 'WECHAT_NOT_CONFIGURED' || error.code === 'WECHAT_NOT_READY' ? 400
+          : 502;
+    return response.status(status).json({ error: error.message, errcode: error.errcode ?? null, action: error.action ?? '' });
+  }
+});
+
+app.post('/api/wechat/submissions/:id/reject', (request, response) => {
+  try {
+    const submission = rejectWechatSubmission({ store, id: request.params.id, note: request.body?.note ?? '', actor: 'workspace-owner' });
+    logger.info('wechat', '待审核文章已拒绝', submission.article.title);
+    return response.json({ submission });
+  } catch (error) {
+    const status = error.code === 'SUBMISSION_NOT_FOUND' ? 404 : error.code === 'SUBMISSION_ALREADY_UPLOADED' || error.code === 'SUBMISSION_BUSY' ? 409 : 400;
+    return response.status(status).json({ error: error.message, code: error.code ?? '' });
+  }
+});
+
+app.get('/api/wechat/drafts', (_request, response) => response.json({
+  items: store.wechatDrafts({ limit: 100 }),
+  configured: wechatPublisher.configured,
+  ready: wechatPublisher.ready,
+}));
+
+app.post('/api/wechat/drafts', async (request, response) => {
+  const input = request.body?.article && typeof request.body.article === 'object' ? request.body.article : request.body;
+  try {
+    const result = await uploadWechatDraft({ publisher: wechatPublisher, store, input, actor: 'workspace-owner' });
+    logger.info('wechat', '公众号草稿已上传', `${result.draft.title} · ${result.mediaId}`);
+    return response.status(201).json(result);
+  } catch (error) {
+    const status = error.code === 'INVALID_DRAFT' ? 400 : error.code === 'WECHAT_NOT_CONFIGURED' ? 400 : 502;
+    return response.status(status).json({ error: error.message, errcode: error.errcode ?? null, action: error.action ?? '' });
+  }
+});
+
 app.delete('/api/wechat/drafts/:mediaId', async (request, response) => {
-  if (!wechatPublisher.configured) return response.status(400).json({ error: '公众号接口未配置，无法删除草稿；请设置 WECHAT_APP_ID 和 WECHAT_APP_SECRET' });
+  if (!wechatPublisher.configured) return response.status(400).json({ error: '公众号接口未配置，无法删除草稿；请在设置页保存 AppID 和 AppSecret' });
   const mediaId = String(request.params.mediaId ?? '').trim();
   if (!mediaId) return response.status(400).json({ error: '缺少草稿 media_id' });
   try {
@@ -472,212 +371,206 @@ app.delete('/api/wechat/drafts/:mediaId', async (request, response) => {
   } catch (error) {
     return response.status(502).json({ error: error.message });
   }
-  const now = new Date().toISOString();
-  for (const workflow of store.workflows()) {
-    if (workflow.publication?.draftId !== mediaId) continue;
-    workflow.publication = { ...workflow.publication, status: 'deleted', deletedAt: now };
-    store.saveWorkflow(workflow);
-    store.addAudit({ id: randomUUID(), action: 'wechat.draft_deleted', actor: 'workspace-owner', targetId: workflow.id, detail: mediaId, createdAt: now });
-  }
-  return response.json({ ok: true });
+  store.markWechatDraftDeleted(mediaId);
+  store.addAudit({ id: randomUUID(), action: 'wechat.draft_deleted', actor: 'workspace-owner', targetId: mediaId, detail: '公众号草稿已删除', createdAt: new Date().toISOString() });
+  return response.json({ ok: true, mediaId });
 });
 
-app.get('/api/wechat/sync-runs', (request, response) => {
-  const limit = Math.min(200, Math.max(1, Number.parseInt(request.query.limit, 10) || 50));
-  return response.json(store.wechatSyncRuns({ limit }));
-});
-app.get('/api/wechat/content/:id/snapshots', (request, response) => {
-  const limit = Math.min(500, Math.max(1, Number.parseInt(request.query.limit, 10) || 100));
-  return response.json(store.wechatContentSnapshots(request.params.id, { limit }));
-});
-app.post('/api/wechat/sync', (request, response) => {
-  const expectedToken = process.env.WECHAT_DESKTOP_BRIDGE_TOKEN ?? '';
-  const providedToken = request.get('X-Desktop-Bridge-Token') ?? '';
-  if (!expectedToken || expectedToken.length !== providedToken.length || !timingSafeEqual(Buffer.from(expectedToken), Buffer.from(providedToken))) {
-    return response.status(403).json({ error: '桌面同步桥接未授权' });
-  }
-  const remoteAddress = request.socket.remoteAddress ?? '';
-  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remoteAddress)) {
-    return response.status(403).json({ error: '公众号同步只允许来自本机桌面应用' });
-  }
-  try {
-    const payload = validateWechatSyncPayload(request.body);
+function saveWechatCollection(payload) {
+  const aggregate = { itemCount: 0, insertedCount: 0, updatedCount: 0, skippedCount: 0, runIds: [] };
+  const batchSize = 500;
+  for (let offset = 0; offset < payload.items.length; offset += batchSize) {
+    const normalized = validateWechatSyncPayload({
+      sourceUrl: payload.sourceUrl,
+      sourcePageTitle: payload.sourcePageTitle,
+      pageType: payload.pageType,
+      accountId: payload.accountId,
+      capturedAt: payload.capturedAt,
+      items: payload.items.slice(offset, offset + batchSize),
+    });
     const runId = randomUUID();
-    const run = store.saveWechatSync(payload, runId);
-    store.addAudit({ id: randomUUID(), action: 'wechat.content_synced', actor: 'desktop-bridge', targetId: runId, detail: `采集 ${run.itemCount} 条公众号内容`, createdAt: run.createdAt });
-    return response.status(201).json(run);
-  } catch (error) {
-    return response.status(400).json({ error: error.message || '公众号同步数据无效' });
+    const run = store.saveWechatSync(normalized, runId);
+    store.addAudit({
+      id: randomUUID(),
+      action: 'wechat.content_synced',
+      actor: 'server-browser',
+      targetId: runId,
+      detail: `采集 ${run.itemCount} 条公众号内容`,
+      createdAt: run.createdAt,
+    });
+    for (const field of ['itemCount', 'insertedCount', 'updatedCount', 'skippedCount']) aggregate[field] += run[field] ?? 0;
+    aggregate.runIds.push(run.id);
   }
-});
-app.put('/api/articles/:id', (request, response) => {
-  const current = store.getArticle(request.params.id);
-  if (!current) return response.status(404).json({ error: '文章不存在' });
-  let patch;
+  logger.info('wechat', '公众号数据已保存', `${aggregate.itemCount} 条 · 新增 ${aggregate.insertedCount} · 更新 ${aggregate.updatedCount}`);
+  return { ...aggregate, id: aggregate.runIds.at(-1), pageCount: payload.pageCount, filteredOutCount: payload.filteredOutCount, undatedCount: payload.undatedCount, capped: payload.capped };
+}
+
+app.get('/api/wechat/browser/status', async (_request, response) => {
   try {
-    patch = normalizeArticlePatch(current, request.body ?? {});
+    return response.json({ ...(await wechatBrowser.refreshStatus()), automation: collectScheduler.status() });
   } catch (error) {
-    return response.status(400).json({ error: error.message });
+    return response.status(500).json({ error: error.message || '读取公众号浏览器状态失败' });
   }
-  const article = store.saveArticle({ ...current, ...patch });
-  store.addAudit({ id: randomUUID(), action: 'article.updated', actor: 'workspace-owner', targetId: article.id, detail: article.title, createdAt: new Date().toISOString() });
-  return response.json(article);
 });
 
-app.post('/api/tasks', async (request, response) => {
+app.get('/api/wechat/collect/schedule', (_request, response) => response.json(collectScheduler.status()));
+app.put('/api/wechat/collect/schedule', (request, response) => {
+  const raw = Number(request.body?.intervalMinutes);
+  if (!Number.isFinite(raw) || raw < 5 || raw > 10080) {
+    return response.status(400).json({ error: '采集间隔需在 5 分钟到 7 天之间' });
+  }
+  const intervalMinutes = Math.round(raw);
   try {
-    return response.status(202).json(await agent.createTask(request.body));
+    store.saveSetting('wechat.collectIntervalMinutes', intervalMinutes);
+    collectScheduler.setIntervalMinutes(intervalMinutes);
+    const status = collectScheduler.start();
+    store.addAudit({
+      id: randomUUID(),
+      action: 'wechat.collect_schedule_updated',
+      actor: 'workspace-owner',
+      targetId: 'wechat-collect-schedule',
+      detail: `每 ${intervalMinutes} 分钟`,
+      createdAt: new Date().toISOString(),
+    });
+    logger.info('wechat', '定时采集间隔已更新', `每 ${intervalMinutes} 分钟`);
+    return response.json(status);
   } catch (error) {
-    return response.status(400).json({ error: error.message });
+    return response.status(500).json({ error: error.message || '保存定时采集间隔失败' });
   }
 });
-app.get('/api/tasks', (_request, response) => response.json(store.workflows()));
-// 任务列表摘要：不含 steps / inputSnapshot / publication 明细，
-// 打开任务详情时按 ID 单独读取完整记录。
-app.get('/api/tasks/summary', (_request, response) => response.json({
-  items: store.workflowSummaries(),
-  awaitingApproval: store.workflowSummaries().filter(item => item.status === 'awaiting_approval').length,
-}));
-app.get('/api/tasks/:id', (request, response) => {
-  const workflow = store.getWorkflow(request.params.id);
-  return workflow ? response.json(workflow) : response.status(404).json({ error: '任务不存在' });
-});
-app.post('/api/tasks/:id/replay', async (request, response) => {
+
+app.post('/api/wechat/browser/open', async (_request, response) => {
   try {
-    return response.status(202).json(await agent.replayTask(request.params.id));
+    return response.json(await wechatBrowser.openPage());
   } catch (error) {
-    return response.status(404).json({ error: error.message });
+    return response.status(502).json({ error: error.message || '公众号后台打开失败', action: error.action ?? '' });
   }
 });
-app.post('/api/tasks/:id/reconcile', async (request, response) => {
-  const result = await agent.reconcileTask(request.params.id);
-  return response.status(result.httpStatus).json(result.body);
-});
-app.post('/api/tasks/:id/approval', async (request, response) => {
-  const decision = request.body.decision === 'reject' ? 'reject' : 'approve';
-  const rawScheduledAt = request.body.scheduledAt;
-  // 只有未来的合法时间才进入排期；空值、过去或非法时间保持原有的立即发布行为。
-  const scheduledAt = typeof rawScheduledAt === 'string' && rawScheduledAt.trim() ? rawScheduledAt.trim() : '';
-  if (decision === 'approve' && scheduledAt) {
-    const at = Date.parse(scheduledAt);
-    if (!Number.isFinite(at)) return response.status(400).json({ error: '定时发布时间格式无效，请使用 ISO 时间' });
-    if (at > Date.now()) {
-      // 仅草稿模式没有可调用的发布接口，排期到点也无法发布，直接拒绝而不是排进队列。
-      if (resolvePublishMode(store.getSetting('account', {})) === 'draft_only') {
-        return response.status(409).json({ error: '当前账号为仅草稿模式，不能设置定时发布；请确认草稿后到公众号后台手动发布。' });
-      }
-      const workflow = store.getWorkflow(request.params.id);
-      if (!workflow || workflow.status !== 'awaiting_approval') return response.status(409).json({ error: '任务当前不在待审批状态' });
-      const iso = new Date(at).toISOString();
-      workflow.status = 'scheduled';
-      workflow.scheduledAt = iso;
-      workflow.publication = { ...(workflow.publication ?? {}), status: 'scheduled', scheduledAt: iso };
-      workflow.approvals = workflow.approvals ?? [];
-      workflow.approvals.push({ id: randomUUID(), decision: 'schedule', actor: 'workspace-owner', at: new Date().toISOString(), scheduledAt: iso });
-      workflow.steps.push({ id: randomUUID(), at: new Date().toISOString(), name: '已排期', status: 'waiting', detail: `已排期至 ${iso}，到期后由定时发布服务提交公众号发布。` });
-      store.saveWorkflow(workflow);
-      store.addAudit({ id: randomUUID(), action: 'publication.scheduled', actor: 'workspace-owner', targetId: workflow.id, detail: iso, createdAt: new Date().toISOString() });
-      const saved = store.getWorkflow(workflow.id);
-      // 契约要求返回 {workflow}；前端审批回调直接使用整个响应体，因此同时展开任务字段。
-      return response.json({ ...saved, workflow: saved });
-    }
-  }
+
+app.post('/api/wechat/browser/reload', async (_request, response) => {
   try {
-    const workflow = await agent.approveTask(request.params.id, decision);
-    return response.json(workflow);
+    return response.json(await wechatBrowser.reloadPage());
   } catch (error) {
-    // 带上 errcode 与处置建议：前端直接展示 action，用户知道下一步该做什么。
-    return response.status(409).json({ error: error.message, errcode: error.errcode ?? null, action: error.action ?? '' });
+    return response.status(409).json({ error: error.message || '刷新二维码失败' });
   }
 });
 
-app.post('/api/tasks/:id/schedule/cancel', (request, response) => {
-  const workflow = store.getWorkflow(request.params.id);
-  if (!workflow) return response.status(404).json({ error: '任务不存在' });
-  if (workflow.status !== 'scheduled') return response.status(400).json({ error: `任务当前状态为「${workflow.status}」，只有已排期的任务可以取消排期` });
-  const at = new Date().toISOString();
-  const previous = workflow.publication?.scheduledAt ?? workflow.scheduledAt ?? null;
-  workflow.status = 'awaiting_approval';
-  delete workflow.scheduledAt;
-  workflow.publication = { ...(workflow.publication ?? {}), status: 'awaiting_approval' };
-  delete workflow.publication.scheduledAt;
-  workflow.steps.push({ id: randomUUID(), at, name: '取消排期', status: 'completed', detail: `已取消原定 ${previous ?? '未记录'} 的定时发布，任务回到待审批。` });
-  store.saveWorkflow(workflow);
-  store.addAudit({ id: randomUUID(), action: 'publication.schedule_cancelled', actor: 'workspace-owner', targetId: workflow.id, detail: previous ?? '', createdAt: at });
-  return response.json({ workflow: store.getWorkflow(workflow.id) });
-});
-
-app.get('/api/scheduler', (_request, response) => response.json(scheduler.status()));
-
-app.get('/api/plugins', (_request, response) => response.status(410).json({ error: '插件管理已移除，请使用软件内置功能。' }));
-app.get('/api/plugins/:id/source', (_request, response) => response.status(410).json({ error: '功能源码管理已移除。' }));
-app.post('/api/plugins/custom/validate', (_request, response) => response.status(410).json({ error: '用户自定义功能已移除。' }));
-app.post('/api/plugins/custom', (_request, response) => response.status(410).json({ error: '用户自定义功能已移除。' }));
-app.put('/api/plugins/custom/:id', (_request, response) => response.status(410).json({ error: '用户自定义功能已移除。' }));
-app.delete('/api/plugins/custom/:id', (_request, response) => response.status(410).json({ error: '用户自定义功能已移除。' }));
-app.patch('/api/plugins/:id', (_request, response) => response.status(410).json({ error: '功能启停管理已移除，软件内置功能始终由工作流管理。' }));
-
-app.get('/api/settings/prompts', (_request, response) => response.json(listPrompts(store)));
-app.put('/api/settings/prompts/:stage', (request, response) => { try { return response.json(savePrompt(request.params.stage, request.body?.text, store)); } catch (error) { return response.status(400).json({ error: error.message }); } });
-app.post('/api/settings/prompts/:stage/reset', (request, response) => { try { return response.json(resetPrompt(request.params.stage, store)); } catch (error) { return response.status(400).json({ error: error.message }); } });
-
-app.get('/api/settings/account', (_request, response) => {
-  const account = store.getSetting('account', { name: '稿序实验室', type: '服务号' });
-  return response.json({
-    ...account,
-    publishMode: resolvePublishMode(account),
-    mode: wechatPublisher.ready ? 'live' : 'developer',
-    connected: wechatPublisher.ready,
-    credentialConfigured: wechatPublisher.configured,
-    coverConfigured: Boolean(wechatPublisher.thumbMediaId),
-    publisherReady: wechatPublisher.ready,
-    modelConfigured: modelGateway.configured,
-  });
-});
-app.put('/api/settings/account', (request, response) => {
-  const current = store.getSetting('account', { name: '稿序实验室', type: '服务号' });
-  const flag = (value, fallback) => (value === 0 || value === 1 || value === '0' || value === '1' ? Number(value) : fallback);
-  const account = {
-    ...current,
-    name: String(request.body.name ?? current.name).slice(0, 80),
-    type: ['服务号', '订阅号'].includes(request.body.type) ? request.body.type : current.type,
-    publishMode: ['auto', 'draft_only'].includes(request.body.publishMode) ? request.body.publishMode : (current.publishMode === 'draft_only' ? 'draft_only' : 'auto'),
-    profile: String(request.body.profile ?? '').slice(0, 500),
-    needOpenComment: flag(request.body.needOpenComment, current.needOpenComment ?? 0),
-    onlyFansCanComment: flag(request.body.onlyFansCanComment, current.onlyFansCanComment ?? 0),
-    releaseApprovalRequired: true,
-  };
-  // 订阅号没有发布接口权限，存下来的模式也归一为仅草稿，避免设置页与实际行为不一致。
-  account.publishMode = resolvePublishMode(account);
-  store.saveSetting('account', account);
-  store.addAudit({ id: randomUUID(), action: 'account.settings_updated', actor: 'workspace-owner', targetId: 'wechat-account', detail: `${account.name} · ${account.type} · ${account.publishMode}`, createdAt: new Date().toISOString() });
-  return response.json({ ...account, publishMode: resolvePublishMode(account), mode: wechatPublisher.ready ? 'live' : 'developer', connected: wechatPublisher.ready, credentialConfigured: wechatPublisher.configured, coverConfigured: Boolean(wechatPublisher.thumbMediaId), publisherReady: wechatPublisher.ready, modelConfigured: modelGateway.configured });
-});
-
-app.get('/api/audit', (_request, response) => response.json(store.audit().slice(0, 100)));
-
-app.get('/api/settings/hot-platforms', (_request, response) => response.json({
-  platforms: hotPlatforms,
-  selected: normalizeHotPlatformIds(store.getSetting('hot.platforms', defaultHotPlatformIds)),
-  defaults: defaultHotPlatformIds,
-}));
-app.put('/api/settings/hot-platforms', (request, response) => {
+app.post('/api/wechat/browser/close', async (_request, response) => {
   try {
-    const selected = normalizeHotPlatformIds(request.body?.platforms ?? [], { strict: true });
-    store.saveSetting('hot.platforms', selected);
-    store.addAudit({ id: randomUUID(), action: 'hot.platforms_updated', actor: 'workspace-owner', targetId: 'hot-platforms', detail: selected.join(','), createdAt: new Date().toISOString() });
-    return response.json({ platforms: hotPlatforms, selected, defaults: defaultHotPlatformIds });
+    return response.json(await wechatBrowser.close());
   } catch (error) {
-    return response.status(400).json({ error: error.message });
+    return response.status(409).json({ error: error.message || '公众号后台关闭失败' });
   }
 });
 
-app.get('/api/settings/rss', (_request, response) => response.status(410).json({ error: 'RSS 订阅功能已移除，请使用热点来源。' }));
-app.put('/api/settings/rss', (_request, response) => response.status(410).json({ error: 'RSS 订阅功能已移除，请使用热点来源。' }));
+app.post('/api/wechat/browser/signout', async (_request, response) => {
+  try {
+    return response.json(await wechatBrowser.signOut());
+  } catch (error) {
+    return response.status(502).json({ error: error.message || '退出登录失败' });
+  }
+});
 
+app.get('/api/wechat/browser/qr', async (_request, response) => {
+  try {
+    const image = await wechatBrowser.qrImage();
+    response.set('Content-Type', 'image/png');
+    response.set('Cache-Control', 'no-store, max-age=0');
+    return response.send(image);
+  } catch (error) {
+    return response.status(error.code === 'WECHAT_ALREADY_LOGGED_IN' ? 409 : 404).json({ error: error.message || '二维码尚未生成' });
+  }
+});
+
+app.post('/api/wechat/collect', async (request, response) => {
+  try {
+    const pageType = String(request.body?.pageType ?? '');
+    const state = await wechatBrowser.startCollection({
+      pageType,
+      days: request.body?.days ?? null,
+      save: payload => saveWechatCollection(payload),
+    });
+    return response.status(202).json({ started: true, ...state });
+  } catch (error) {
+    return response.status(error.code === 'WECHAT_COLLECT_BUSY' || error.code === 'INVALID_PAGE_TYPE' ? 409 : 400).json({ error: error.message || '采集任务启动失败', action: error.action ?? '' });
+  }
+});
+
+app.post('/api/wechat/import', express.raw({
+  type: ['application/octet-stream', 'text/csv', 'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+  limit: '10mb',
+}), (request, response) => {
+  try {
+    if (!Buffer.isBuffer(request.body) || !request.body.length) throw new Error('请选择 CSV 或 XLSX 文件');
+    const pageType = String(request.query.pageType ?? '');
+    const fileName = String(request.query.name ?? 'import.csv').slice(0, 180);
+    const payload = parseWechatSpreadsheet(request.body, { fileName, pageType, days: request.query.days ?? null });
+    if (!payload.items.length) throw new Error('文件中没有符合范围的文章');
+    const result = saveWechatCollection(payload);
+    return response.status(201).json(result);
+  } catch (error) {
+    return response.status(400).json({ error: error.message || '文件导入失败' });
+  }
+});
+
+// 迁移包包含 SQLite 与文章素材，不包含 .env 和公众号登录态。
+app.get('/api/migration/export', (_request, response) => {
+  try {
+    const pkg = exportMigrationPackage({ store, dataDir, appVersion: serviceVersion });
+    response.set('Content-Type', 'application/zip');
+    response.set('Content-Disposition', `attachment; filename="${pkg.filename}"`);
+    response.set('Content-Length', String(pkg.bytes));
+    return response.send(pkg.buffer);
+  } catch (error) {
+    return response.status(500).json({ error: `迁移包导出失败：${error.message}` });
+  }
+});
+
+app.post('/api/migration/import', express.raw({
+  type: ['application/zip', 'application/octet-stream'],
+  limit: '250mb',
+}), async (request, response) => {
+  if (!Buffer.isBuffer(request.body) || !request.body.length) {
+    return response.status(400).json({ error: '请选择迁移 zip 文件' });
+  }
+  if (wechatBrowser.snapshot().collection?.status === 'running') {
+    return response.status(409).json({ error: '正在采集，完成后再导入迁移包' });
+  }
+  collectScheduler.stop();
+  try {
+    await wechatBrowser.close().catch(() => {});
+    const result = importMigrationPackage({ store, dataDir, buffer: request.body });
+    store.addAudit({
+      id: randomUUID(),
+      action: 'wechat.migration_imported',
+      actor: 'workspace-owner',
+      targetId: result.backupPath,
+      detail: `迁移包导入完成 · 备份 ${result.backupPath}`,
+      createdAt: new Date().toISOString(),
+    });
+    const importedInterval = Number(store.getSetting('wechat.collectIntervalMinutes', 0));
+    if (Number.isFinite(importedInterval) && importedInterval > 0) collectScheduler.setIntervalMinutes(importedInterval);
+    logger.info('wechat', '迁移包已导入', `${result.manifest?.exportedAt ?? ''} · 备份 ${result.backupPath}`);
+    return response.json(result);
+  } catch (error) {
+    logger.warn('wechat', '迁移包导入失败', error.message || String(error));
+    return response.status(400).json({ error: error.message || '迁移包导入失败' });
+  } finally {
+    collectScheduler.start();
+  }
+});
+
+// 导出只包含采集数据与设置，不包含任何密钥。
 app.get('/api/export', (_request, response) => {
   try {
-    const bundle = exportBundle(store);
+    const bundle = {
+      app: 'wechat-data',
+      version: serviceVersion,
+      exportedAt: new Date().toISOString(),
+      settings: { account: store.getSetting('account', { name: '我的公众号', type: '订阅号', profile: '' }) },
+      audit: store.audit(),
+      ...wechatDump(store),
+    };
     response.set('Content-Type', 'application/json; charset=utf-8');
     response.set('Content-Disposition', `attachment; filename="${exportFilename(new Date(bundle.exportedAt))}"`);
     return response.send(JSON.stringify(bundle, null, 2));
@@ -693,16 +586,30 @@ app.get('/api/backup', (_request, response) => {
   } catch (error) {
     return response.status(500).json({ error: `备份失败：${error.message}` });
   }
-  // 临时副本在响应发完之后删除，避免把用户数据留在系统临时目录。
   response.set('Content-Type', 'application/octet-stream');
   response.set('Content-Disposition', `attachment; filename="${backup.filename}"`);
   response.set('Content-Length', String(backup.bytes));
   return response.send(backup.buffer).once('finish', () => { backup.cleanup?.(); }).once('close', () => { backup.cleanup?.(); });
 });
 
+// MCP 接入信息：界面直接展示可复制的配置。
+app.get('/api/mcp', (_request, response) => response.json({
+  name: 'wechat-data',
+  version: serviceVersion,
+  instructions: '读取已采集的微信公众号文章数据，并可把文章提交到网页待审核队列；用户通过后才写入公众号草稿箱，不发布、不群发。',
+  transports: {
+    stdio: { command: process.execPath, args: [join(here, 'mcp-stdio.js')], env: { WECHAT_MCP_API: apiBase, ...(authHeader ? { WECHAT_MCP_AUTH: authHeader } : {}) } },
+    http: { url: `${publicBase}/mcp`, type: 'streamable-http' },
+  },
+  tools: mcpTools.map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })),
+}));
+app.post('/mcp', mcpHandler);
+app.get('/mcp', mcpHandler);
+app.delete('/mcp', mcpHandler);
+
 app.use(express.static(resolve(here, '../dist')));
 app.get('/{*path}', (request, response, next) => {
-  if (request.path.startsWith('/api/')) return next();
+  if (request.path.startsWith('/api/') || request.path === '/mcp') return next();
   return response.sendFile(resolve(here, '../dist/index.html'));
 });
 app.use((error, _request, response, _next) => {
@@ -710,8 +617,17 @@ app.use((error, _request, response, _next) => {
   response.status(500).json({ error: '服务器内部错误' });
 });
 
-// A restart cannot resume in-flight tasks, so mark them failed before accepting requests.
-recoverInterruptedWorkflows({ store });
-app.listen(port, host, () => console.log(`Publisher API listening on http://${host}:${port}`));
-// 启动立即 tick 一次：停机期间错过的排期在这里补发。SCHEDULER_DISABLED=1 供测试关闭。
-if (process.env.SCHEDULER_DISABLED !== '1') scheduler.start();
+const server = app.listen(port, host, () => {
+  console.log(`WeChat data API listening on http://${host}:${port} · MCP http://${host}:${port}/mcp`);
+  collectScheduler.start();
+});
+
+async function shutdown(signal) {
+  console.log(`收到 ${signal}，正在关闭服务`);
+  collectScheduler.stop();
+  await wechatBrowser.close().catch(async () => { await wechatBrowser.context?.close?.().catch(() => {}); });
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 5000).unref();
+}
+process.once('SIGINT', () => shutdown('SIGINT'));
+process.once('SIGTERM', () => shutdown('SIGTERM'));

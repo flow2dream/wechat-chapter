@@ -2,6 +2,8 @@ import { deflateSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { saveMedia, importMediaFromUrl } from './article-media.js';
 import { findRealPhoto } from './illustration-photos.js';
+import { buildImageGenerationPrompt, imageAspect } from './image-prompt.js';
+export { buildImageGenerationPrompt, imageAspect } from './image-prompt.js';
 
 /**
  * 文章配图：让文章生成链路自己给出检索词，联网查找高相关图片；
@@ -238,6 +240,7 @@ function fallbackImageSlots({ title = '', outline = [], imageBriefs = [], conten
     slots.push({
       section: Math.min(index, sections.length - 1),
       heading: sections[Math.min(index, sections.length - 1)]?.heading || '',
+      sectionText: sections[Math.min(index, sections.length - 1)]?.text?.slice(0, 500) || '',
       kind,
       query: compactQuery(brief) || compactQuery(title),
       brief,
@@ -256,7 +259,7 @@ export async function planImageSlots({ title = '', digest = '', outline = [], im
   }
   try {
     const call = Promise.resolve().then(() => model.articleJson(
-      `你是公众号配图编辑。请为文章决定哪些位置需要配图，以及每处应该用什么类型的图片。返回 JSON：slots 数组（最多 3 项），每项 {section:number, heading:string, kind:string, query:string, brief:string, source:string, reason:string}。section 0 表示标题后的引言，1..N 表示对应 ## 章节。kind 只能是 photo（真实场景照片）、screenshot（真实产品或网页界面截图）、diagram（流程/结构图）、chart（数据图表）、timeline（时间线）、concept（抽象概念插图）、none（不需要配图）。source 只能是 hotspot（热点/证据页面）、official（官方页面）、web（网络搜图）。${preferReal ? '用户要求真实配图优先：每个需要配图的位置优先标 photo 或 screenshot；只有明确要展示统计或时间顺序时才标 chart/timeline。找不到真实图片时程序会跳过该位置。' : ''}不要给纯文字章节凑图，不要输出其他字段。`,
+      `你是公众号配图编辑。请为文章决定少量、真正能帮助理解的配图位置，以及每处应该用什么类型的图片。返回 JSON：slots 数组（最多 3 项），每项 {section:number, heading:string, kind:string, query:string, brief:string, source:string, reason:string}。section 0 表示标题后的引言，1..N 表示对应 ## 章节。kind 只能是 photo（真实场景照片）、screenshot（真实产品或网页界面截图）、diagram（流程/结构图）、chart（数据图表）、timeline（时间线）、concept（抽象概念插图）、none（不需要配图）。source 只能是 hotspot（热点/证据页面）、official（官方页面）、web（网络搜图）。brief 必须是可直接交给图片模型的自包含视觉 brief，写清楚具体主体、动作/关系、场景和构图，不要只写“科技感”“概念图”“配一张图”；query 必须包含文章主体或明确产品/事件名，不能使用 agent evaluation、AI、工具调用等泛词。${preferReal ? '用户要求真实配图优先：每个需要配图的位置优先标 photo 或 screenshot；只有文章明确要展示统计或时间顺序时才标 chart/timeline。找不到真实图片时程序会跳过该位置。' : ''}不要给纯文字章节凑图，不要输出其他字段。`,
       {
         title, digest: String(digest || '').slice(0, 240),
         outline: (outline || []).slice(0, 8), imageBriefs: (imageBriefs || []).slice(0, 4),
@@ -285,7 +288,7 @@ export async function planImageSlots({ title = '', digest = '', outline = [], im
         kind = /DeepSeek|OpenClaw|Harness|MCP|Agent|API|工具|模型|界面|配置|评测|数据/.test(`${brief} ${title}`) ? 'screenshot' : 'photo';
       }
       slots.push({
-        section, heading, kind,
+        section, heading, sectionText: sections[section].text.slice(0, 500), kind,
         query: compactQuery(raw.query) || compactQuery(brief) || compactQuery(title),
         brief,
         source: imageSlotSources.includes(raw.source) ? raw.source : (kind === 'photo' || kind === 'screenshot' ? 'hotspot' : 'web'),
@@ -295,7 +298,7 @@ export async function planImageSlots({ title = '', digest = '', outline = [], im
     }
     return slots;
   } catch {
-    return fallbackImageSlots({ title, outline, imageBriefs, content, max });
+    return fallbackImageSlots({ title, outline, imageBriefs, content, max, preferReal });
   }
 }
 
@@ -409,11 +412,33 @@ function imageServiceConfig() {
 }
 
 /** 已配置图片服务时生成插图；服务报错直接回落到本地绘制。 */
-export async function generateWithImageService({ query, styleName = '', fetchImpl = fetch, importImpl = importMediaFromUrl } = {}) {
+export async function generateWithImageService({
+  query,
+  title = '',
+  sectionHeading = '',
+  sectionText = '',
+  brief = '',
+  kind = 'concept',
+  styleName = '',
+  color = '',
+  context = {},
+  fetchImpl = fetch,
+  importImpl = importMediaFromUrl,
+} = {}) {
   const config = imageServiceConfig();
   if (!config) return null;
-  const prompt = `${String(query || '').slice(0, 160)}。风格：${styleName}。不要添加文字或虚构数据。`;
   const size = /^\d{2,4}x\d{2,4}$/.test(String(process.env.IMAGE_SIZE || '')) ? process.env.IMAGE_SIZE : '1024x1024';
+  const prompt = buildImageGenerationPrompt({
+    title,
+    sectionHeading: sectionHeading || context.sectionHeading,
+    sectionText: sectionText || context.sectionText,
+    brief: brief || context.currentBrief,
+    query,
+    kind,
+    styleName,
+    color,
+    aspect: imageAspect(size),
+  });
   let payload;
   try {
     const response = await fetchImpl(`${config.baseUrl}/images/generations`, {
@@ -429,17 +454,17 @@ export async function generateWithImageService({ query, styleName = '', fetchImp
   if (typeof first?.b64_json === 'string' && first.b64_json) {
     const buffer = Buffer.from(first.b64_json, 'base64');
     try {
-      const item = saveMedia(buffer, { name: 'AI 配图', caption: '概念插图', source: `AI 生成 · ${config.model}` });
-      return { ...item, illustrationKey: `ai:${sha256(buffer)}`, illustrationOrigin: 'ai', illustrationRelevance: 0, illustrationQuery: String(query || '') };
+      const item = saveMedia(buffer, { name: 'AI 配图', caption: `${kind === 'concept' ? '概念插图' : `${kind} 示意图`}`, source: `AI 生成 · ${config.model}` });
+      return { ...item, illustrationKey: `ai:${sha256(buffer)}`, illustrationOrigin: 'ai', illustrationRelevance: 0, illustrationQuery: String(query || ''), illustrationPrompt: prompt };
     } catch { return null; }
   }
   if (typeof first?.url === 'string' && /^https:\/\//i.test(first.url)) {
     try {
       const item = await importImpl(first.url, {
-        name: 'AI 配图', caption: '概念插图', source: `AI 生成 · ${config.model} · 服务返回图片地址`,
+        name: 'AI 配图', caption: `${kind === 'concept' ? '概念插图' : `${kind} 示意图`}`, source: `AI 生成 · ${config.model} · 服务返回图片地址`,
         fetchImpl, timeoutMs: downloadTimeoutMs,
       });
-      return { ...item, illustrationKey: `ai:${imageKey(first.url)}`, illustrationOrigin: 'ai', illustrationRelevance: 0, illustrationQuery: String(query || '') };
+      return { ...item, illustrationKey: `ai:${imageKey(first.url)}`, illustrationOrigin: 'ai', illustrationRelevance: 0, illustrationQuery: String(query || ''), illustrationPrompt: prompt };
     } catch { return null; }
   }
   return null;
@@ -695,27 +720,31 @@ export function drawConceptPng({ width = 960, height = 540, seed = '', color = '
   ]);
 }
 
-/** 单张配图：在线高相关素材 → 图片服务 → 本地绘制；已用过的图片会跳过。 */
+/** 单张配图：真实图片走来源检索；概念/结构图走图片服务，再回落本地绘制。 */
 export async function createIllustration({ query = '', title = '', styleName = '', color = '#28765e', fetchImpl = fetch, importImpl = importMediaFromUrl, usedKeys = new Set(), variantIndex = 0, relevanceQuery = '', context = {}, model = null, onTrace = null, kind = 'concept', allowDrawn = false, brief = '' } = {}) {
   const trace = entry => { try { onTrace?.({ ...entry, query, kind }); } catch { /* 溯源不影响配图 */ } };
-  const online = await findOnlineImage(query, { fetchImpl, importImpl, usedKeys, relevanceQuery, context: { ...context, kind }, model, onTrace });
-  if (online && !usedKeys.has(online.illustrationKey)) return { ...online, illustrationKind: kind };
-  const catalog = process.env.ILLUSTRATION_PHOTO_CATALOG_ENABLED === '1'
-    ? await findRealPhoto({ query, brief, title, usedKeys, fetchImpl, importImpl, onTrace })
-    : null;
-  if (catalog && !usedKeys.has(catalog.illustrationKey)) return catalog;
+  const requiresRealSource = kind === 'photo' || kind === 'screenshot';
+  if (requiresRealSource) {
+    const online = await findOnlineImage(query, { fetchImpl, importImpl, usedKeys, relevanceQuery, context: { ...context, kind }, model, onTrace });
+    if (online && !usedKeys.has(online.illustrationKey)) return { ...online, illustrationKind: kind };
+    const catalog = kind === 'photo' && process.env.ILLUSTRATION_PHOTO_CATALOG_ENABLED === '1'
+      ? await findRealPhoto({ query, brief, title, usedKeys, fetchImpl, importImpl, onTrace })
+      : null;
+    if (catalog && !usedKeys.has(catalog.illustrationKey)) return catalog;
+  }
   if (!allowDrawn) {
     trace({ type: 'skipped', reason: '真实配图优先：没有找到可用真实图片，本节留空' });
     return null;
   }
   // 真实照片和界面截图必须来自真实页面；找不到就跳过，不用生成图伪造现场。
-  if (kind === 'photo' || kind === 'screenshot') {
+  if (requiresRealSource) {
     trace({ type: 'skipped', reason: `没有找到合适的真实${kind === 'photo' ? '照片' : '界面截图'}，本位置不配图` });
     return null;
   }
-  const generated = await generateWithImageService({ query, styleName, fetchImpl, importImpl });
+  // 概念图、流程图、图表和时间线不再先搜泛化图片，避免「标题相关但画面不对应」。
+  const generated = await generateWithImageService({ query, title, styleName, color, brief, kind, context, fetchImpl, importImpl });
   if (generated && !usedKeys.has(generated.illustrationKey)) {
-    trace({ type: 'ai-generated', reason: '没有采用网络素材' });
+    trace({ type: 'ai-generated', reason: '依据完整文章语境生成示意图' });
     return { ...generated, illustrationKind: kind };
   }
   const label = unique(asciiWords(`${query} ${title}`)).slice(0, 2).join(' ').toUpperCase();
@@ -727,8 +756,8 @@ export async function createIllustration({ query = '', title = '', styleName = '
   const item = saveMedia(buffer, {
     name: `${title || '文章'} ${kindLabel} ${variantIndex + 1}`,
     caption: query ? `依据「${query}」生成的${kindLabel}` : `依据文章要点生成的${kindLabel}`,
-    source: '本地绘制 · 没有找到高相关网络素材',
+    source: '本地绘制 · 图片服务不可用',
   });
-  trace({ type: 'drawn', label, kind, reason: '网络素材不达标且图片服务不可用' });
+  trace({ type: 'drawn', label, kind, reason: '图片服务不可用，使用确定性结构图兜底' });
   return { ...item, illustrationKey: `drawn:${sha256(buffer)}`, illustrationOrigin: 'drawn', illustrationRelevance: 0, illustrationQuery: String(query || ''), illustrationLabel: label, illustrationKind: kind };
 }

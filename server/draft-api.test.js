@@ -1,0 +1,260 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+function freePort() {
+  return Number(execFileSync(process.execPath, ['--input-type=module', '--eval',
+    "import {createServer} from 'node:net';const s=createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close();});"], { encoding: 'utf8' }).trim());
+}
+
+function readJson(request) {
+  return new Promise((resolveBody, reject) => {
+    let body = '';
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => { try { resolveBody(JSON.parse(body || '{}')); } catch (error) { reject(error); } });
+    request.on('error', reject);
+  });
+}
+
+async function withDraftServer(work, { thumbMediaId = 'thumb-test' } = {}) {
+  const draftBodies = [];
+  let draftCount = 0;
+  const wechat = createServer(async (request, response) => {
+    const url = new URL(request.url, 'http://local');
+    response.setHeader('Content-Type', 'application/json');
+    if (url.pathname === '/cgi-bin/token') return response.end(JSON.stringify({ access_token: 'test-token', expires_in: 7200 }));
+    if (url.pathname === '/cgi-bin/draft/add') {
+      const body = await readJson(request);
+      draftBodies.push(body);
+      draftCount += 1;
+      return response.end(JSON.stringify({ media_id: `draft-test-${draftCount}` }));
+    }
+    if (url.pathname === '/cgi-bin/draft/delete') return response.end(JSON.stringify({ errcode: 0, errmsg: 'ok' }));
+    if (url.pathname === '/cgi-bin/material/add_material') {
+      request.resume();
+      return response.end(JSON.stringify({ media_id: 'cover-test-1', url: 'http://mmbiz.qpic.cn/cover-test.png' }));
+    }
+    response.statusCode = 404;
+    return response.end(JSON.stringify({ errcode: 404, errmsg: 'not found' }));
+  });
+  await new Promise(done => wechat.listen(0, '127.0.0.1', done));
+  const wechatPort = wechat.address().port;
+
+  const dataDir = mkdtempSync(join(tmpdir(), 'draft-api-'));
+  const port = freePort();
+  const child = spawn(process.execPath, ['server/index.js'], {
+    cwd: projectRoot,
+    env: {
+      ...process.env,
+      DATA_DIR: dataDir,
+      PORT: String(port),
+      WECHAT_APP_ID: 'wx-test',
+      WECHAT_APP_SECRET: 'secret-test',
+      WECHAT_THUMB_MEDIA_ID: thumbMediaId,
+      WECHAT_API_BASE: `http://127.0.0.1:${wechatPort}`,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    let ready = false;
+    for (let attempt = 0; attempt < 80 && !ready; attempt += 1) {
+      try { ready = (await fetch(`${base}/api/health`)).ok; } catch { /* wait */ }
+      if (!ready) await new Promise(done => setTimeout(done, 100));
+    }
+    assert.ok(ready, '数据服务未启动');
+    await work({ base, draftBodies });
+  } finally {
+    child.kill('SIGKILL');
+    await new Promise(done => wechat.close(done));
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+}
+
+test('draft API uploads Markdown, strips remote images, records and deletes the draft', async () => {
+  await withDraftServer(async ({ base, draftBodies }) => {
+    const created = await fetch(`${base}/api/wechat/drafts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: '测试草稿',
+        author: '作者',
+        digest: '摘要',
+        content: '# 测试草稿\n\n正文段落。\n\n![外链](https://example.com/a.png)',
+      }),
+    });
+    assert.equal(created.status, 201);
+    const result = await created.json();
+    assert.equal(result.mediaId, 'draft-test-1');
+    assert.equal(result.warnings.length, 1);
+    assert.equal(result.draft.status, 'draft');
+    assert.equal(draftBodies.length, 1);
+    assert.equal(draftBodies[0].articles[0].title, '测试草稿');
+    assert.equal(draftBodies[0].articles[0].thumb_media_id, 'thumb-test');
+    assert.ok(!draftBodies[0].articles[0].content.includes('example.com'));
+
+    const listed = await (await fetch(`${base}/api/wechat/drafts`)).json();
+    assert.equal(listed.items.length, 1);
+    assert.equal(listed.items[0].mediaId, 'draft-test-1');
+    assert.equal(listed.configured, true);
+    assert.equal(listed.ready, true);
+
+    const status = await (await fetch(`${base}/api/wechat/publisher`)).json();
+    assert.equal(status.configured, true);
+    assert.equal(status.thumbMediaIdConfigured, true);
+
+    const removed = await fetch(`${base}/api/wechat/drafts/draft-test-1`, { method: 'DELETE' });
+    assert.equal(removed.status, 200);
+    const after = await (await fetch(`${base}/api/wechat/drafts`)).json();
+    assert.equal(after.items.length, 0);
+  });
+});
+
+test('HTTP MCP submits for review, then user approval writes the draft', async () => {
+  await withDraftServer(async ({ base, draftBodies }) => {
+    const submit = await (await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: 1, method: 'tools/call',
+        params: { name: 'wechat_submit_draft', arguments: { title: 'MCP 待审核', content: '# MCP 待审核\n\n由 Agent 提交。' } },
+      }),
+    })).json();
+    assert.equal(submit.result.isError, false);
+    const submitted = JSON.parse(submit.result.content[0].text);
+    assert.equal(submitted.status, 'pending');
+    assert.ok(submitted.submissionId);
+    assert.equal(submitted.mediaId, undefined);
+    assert.equal(draftBodies.length, 0);
+
+    const pending = await (await fetch(`${base}/api/wechat/submissions?status=pending`)).json();
+    assert.equal(pending.items.length, 1);
+    assert.equal(pending.items[0].article.title, 'MCP 待审核');
+    assert.equal(pending.configured, true);
+    assert.equal(pending.ready, true);
+
+    const approved = await fetch(`${base}/api/wechat/submissions/${pending.items[0].id}/approve`, { method: 'POST' });
+    assert.equal(approved.status, 200);
+    const result = await approved.json();
+    assert.equal(result.submission.status, 'uploaded');
+    assert.equal(result.submission.mediaId, 'draft-test-1');
+    assert.equal(draftBodies.length, 1);
+    assert.equal(draftBodies[0].articles[0].title, 'MCP 待审核');
+
+    const list = await (await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'wechat_list_submissions', arguments: { status: 'uploaded' } } }),
+    })).json();
+    const listed = JSON.parse(list.result.content[0].text);
+    assert.equal(listed.items.length, 1);
+    assert.equal(listed.items[0].title, 'MCP 待审核');
+    assert.equal(listed.items[0].mediaId, 'draft-test-1');
+    assert.equal(listed.items[0].article, undefined);
+  });
+});
+
+test('rejecting an MCP submission never calls the WeChat draft API', async () => {
+  await withDraftServer(async ({ base, draftBodies }) => {
+    const created = await (await fetch(`${base}/api/wechat/submissions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '退回稿', content: '# 退回稿\n\n需要修改。' }),
+    })).json();
+    const rejected = await fetch(`${base}/api/wechat/submissions/${created.submissionId}/reject`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ note: '标题需要调整' }),
+    });
+    assert.equal(rejected.status, 200);
+    const result = await rejected.json();
+    assert.equal(result.submission.status, 'rejected');
+    assert.equal(result.submission.reviewNote, '标题需要调整');
+    assert.equal(draftBodies.length, 0);
+    const drafts = await (await fetch(`${base}/api/wechat/drafts`)).json();
+    assert.equal(drafts.items.length, 0);
+  });
+});
+
+test('uploading the first cover makes it the default and marks the publisher ready', async () => {
+  await withDraftServer(async ({ base }) => {
+    const before = await (await fetch(`${base}/api/wechat/publisher`)).json();
+    assert.equal(before.configured, true);
+    assert.equal(before.ready, false);
+    assert.equal(before.thumbMediaIdConfigured, false);
+
+    const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(16, 1)]);
+    const uploaded = await fetch(`${base}/api/wechat/cover?name=cover.png`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/png' },
+      body: png,
+    });
+    assert.equal(uploaded.status, 201);
+    const cover = await uploaded.json();
+    assert.equal(cover.mediaId, 'cover-test-1');
+    assert.equal(cover.url, 'https://mmbiz.qpic.cn/cover-test.png');
+
+    const after = await (await fetch(`${base}/api/wechat/publisher`)).json();
+    assert.equal(after.ready, true);
+    assert.equal(after.thumbMediaIdConfigured, true);
+    assert.equal(after.covers.length, 1);
+  }, { thumbMediaId: '' });
+});
+
+test('submission cover allows approval when no default cover is configured', async () => {
+  await withDraftServer(async ({ base, draftBodies }) => {
+    const created = await (await fetch(`${base}/api/wechat/submissions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '带封面投稿', content: '# 带封面投稿\n\n正文。', cover: 'cover-article-1' }),
+    })).json();
+    const approved = await fetch(`${base}/api/wechat/submissions/${created.submissionId}/approve`, { method: 'POST' });
+    assert.equal(approved.status, 200);
+    const result = await approved.json();
+    assert.equal(result.submission.status, 'uploaded');
+    assert.equal(result.submission.mediaId, 'draft-test-1');
+    assert.equal(draftBodies[0].articles[0].thumb_media_id, 'cover-article-1');
+  }, { thumbMediaId: '' });
+});
+
+test('editing a pending submission changes the approved draft content', async () => {
+  await withDraftServer(async ({ base, draftBodies }) => {
+    const created = await (await fetch(`${base}/api/wechat/submissions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '待改标题', content: '# 旧正文', rationale: '**初始选题说明**\n\n热点和账号数据。' }),
+    })).json();
+    assert.equal(created.submission.rationale, '**初始选题说明**\n\n热点和账号数据。');
+    const edited = await fetch(`${base}/api/wechat/submissions/${created.submissionId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '改后标题', content: '# 改后正文\n\n审核页直接编辑。', digest: '改后摘要' }),
+    });
+    assert.equal(edited.status, 200);
+    const result = await edited.json();
+    assert.equal(result.submission.article.title, '改后标题');
+    assert.equal(result.submission.article.digest, '改后摘要');
+    assert.equal(result.submission.rationale, '**初始选题说明**\n\n热点和账号数据。');
+
+    const rationaleEdited = await (await fetch(`${base}/api/wechat/submissions/${created.submissionId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rationale: '**改后选题说明**\n\n只进入审核页。' }),
+    })).json();
+    assert.equal(rationaleEdited.submission.rationale, '**改后选题说明**\n\n只进入审核页。');
+    assert.ok(!rationaleEdited.submission.article.content.includes('改后选题说明'));
+
+    const approved = await fetch(`${base}/api/wechat/submissions/${created.submissionId}/approve`, { method: 'POST' });
+    assert.equal(approved.status, 200);
+    assert.equal(draftBodies.length, 1);
+    assert.equal(draftBodies[0].articles[0].title, '改后标题');
+    assert.ok(draftBodies[0].articles[0].content.includes('审核页直接编辑'));
+  });
+});

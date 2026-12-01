@@ -13,9 +13,9 @@ const version = (() => {
   try { return JSON.parse(readFileSync(join(here, '..', 'package.json'), 'utf8')).version ?? 'unknown'; }
   catch { return 'unknown'; }
 })();
-const baseUrl = process.env.GAOXU_API_BASE || `http://127.0.0.1:${process.env.PORT ?? 3001}`;
+const baseUrl = process.env.WECHAT_MCP_API || process.env.GAOXU_API_BASE || `http://127.0.0.1:${process.env.PORT ?? 3001}`;
 const server = createMcpServer({ tools: mcpTools, version });
-const request = createApiRequest({ baseUrl });
+const request = createApiRequest({ baseUrl, headers: process.env.WECHAT_MCP_AUTH ? { Authorization: process.env.WECHAT_MCP_AUTH } : {} });
 
 const write = payload => process.stdout.write(`${JSON.stringify(payload)}\n`);
 
@@ -42,4 +42,4 @@ let queue = Promise.resolve();
 const reader = createInterface({ input: process.stdin, crlfDelay: Infinity });
 reader.on('line', line => { queue = queue.then(() => handleLine(line)); });
 reader.on('close', () => { queue.finally(() => process.exit(0)); });
-process.stderr.write(`gaoxu-mcp ${version} → ${baseUrl}\n`);
+process.stderr.write(`wechat-data-mcp ${version} → ${baseUrl}\n`);

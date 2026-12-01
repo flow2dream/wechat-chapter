@@ -3,110 +3,96 @@ import assert from 'node:assert/strict';
 import { createMcpServer } from './mcp-server.js';
 import { createApiRequest, mcpTools } from './mcp-tools.js';
 
-function fakeApi(handler) {
-  const calls = [];
-  const request = async (method, path, body) => {
-    calls.push({ method, path, body });
-    return handler(method, path, body);
-  };
-  return { calls, request };
-}
+const names = mcpTools.map(tool => tool.name).sort();
 
 test('initialize negotiates the protocol version and advertises tools', async () => {
-  const { request } = fakeApi(async () => ({}));
-  const server = createMcpServer({ tools: mcpTools, version: '1.2.3' });
-  const response = await server.handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test' } } }, { request });
+  const server = createMcpServer({ tools: mcpTools, version: '2.0.0', instructions: '只读数据' });
+  const response = await server.handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test' } } });
   assert.equal(response.result.protocolVersion, '2025-06-18');
-  assert.equal(response.result.serverInfo.name, 'gaoxu-wechat');
-  assert.equal(response.result.serverInfo.version, '1.2.3');
+  assert.equal(response.result.serverInfo.name, 'wechat-data');
+  assert.equal(response.result.serverInfo.version, '2.0.0');
+  assert.equal(response.result.instructions, '只读数据');
   assert.ok(response.result.capabilities.tools, '必须声明 tools 能力');
 });
 
 test('initialize falls back to a supported version for unknown requests', async () => {
-  const server = createMcpServer({ tools: mcpTools, version: '1.2.3' });
+  const server = createMcpServer({ tools: mcpTools, version: '2.0.0' });
   const response = await server.handle({ jsonrpc: '2.0', id: 2, method: 'initialize', params: { protocolVersion: '2099-01-01' } });
   assert.equal(response.result.protocolVersion, '2024-11-05');
 });
 
-test('tools/list returns every tool with a JSON schema', async () => {
+test('tools/list exposes WeChat data tools and the draft upload tool', async () => {
   const server = createMcpServer({ tools: mcpTools });
   const response = await server.handle({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
-  const names = response.result.tools.map(tool => tool.name);
-  assert.deepEqual(names.sort(), [
-    'gaoxu_approve_task', 'gaoxu_cancel_schedule', 'gaoxu_create_task', 'gaoxu_get_account',
-    'gaoxu_get_article', 'gaoxu_get_task', 'gaoxu_list_articles', 'gaoxu_list_tasks',
-    'gaoxu_list_topics', 'gaoxu_reconcile_task',
+  assert.deepEqual(response.result.tools.map(tool => tool.name).sort(), names);
+  assert.deepEqual(names, [
+    'wechat_get_account', 'wechat_get_article', 'wechat_list_articles', 'wechat_list_drafts',
+    'wechat_list_submissions', 'wechat_list_sync_runs', 'wechat_overview', 'wechat_publisher_status',
+    'wechat_submit_draft', 'wechat_top_articles', 'wechat_trend', 'wechat_upload_draft',
   ]);
   for (const tool of response.result.tools) {
     assert.equal(tool.inputSchema.type, 'object', `${tool.name} 必须有对象入参`);
     assert.ok(tool.description.length > 10, `${tool.name} 需要给 Agent 可读的说明`);
   }
-  const create = response.result.tools.find(tool => tool.name === 'gaoxu_create_task');
-  assert.deepEqual(create.inputSchema.anyOf, [{ required: ['prompt'] }, { required: ['topicId'] }]);
 });
 
 test('unknown methods and notifications are handled per JSON-RPC', async () => {
   const server = createMcpServer({ tools: mcpTools });
-  const notification = await server.handle({ jsonrpc: '2.0', method: 'notifications/initialized' });
-  assert.equal(notification, null, '通知不应有响应');
+  assert.equal(await server.handle({ jsonrpc: '2.0', method: 'notifications/initialized' }), null);
   const unknown = await server.handle({ jsonrpc: '2.0', id: 4, method: 'resources/list' });
   assert.equal(unknown.error.code, -32601);
 });
 
-test('create_task maps arguments to the REST contract and returns JSON text', async () => {
-  const { calls, request } = fakeApi(async (method, path) => {
-    assert.equal(method, 'POST');
-    assert.equal(path, '/api/tasks');
-    return { workflow: { id: 'w-1', status: 'created' } };
-  });
+test('list_articles maps filters to the REST query', async () => {
+  const calls = [];
+  const request = async (method, path) => {
+    calls.push({ method, path });
+    return { total: 1, items: [{ id: 'a-1', title: '文章', reads: 10 }] };
+  };
   const server = createMcpServer({ tools: mcpTools });
   const response = await server.handle({
     jsonrpc: '2.0', id: 5, method: 'tools/call',
-    params: { name: 'gaoxu_create_task', arguments: { prompt: '写一篇日报', articleOptions: { styleId: 'clean' } } },
+    params: { name: 'wechat_list_articles', arguments: { query: 'AI', sort: 'reads', minReads: 5, limit: 500 } },
   }, { request });
   assert.equal(response.result.isError, false);
-  assert.deepEqual(JSON.parse(response.result.content[0].text), { workflow: { id: 'w-1', status: 'created' } });
-  assert.equal(calls[0].body.prompt, '写一篇日报');
-  assert.deepEqual(calls[0].body.articleOptions, { styleId: 'clean' });
+  const data = JSON.parse(response.result.content[0].text);
+  assert.equal(data.total, 1);
+  assert.equal(calls[0].method, 'GET');
+  const url = new URL(calls[0].path, 'http://local');
+  assert.equal(url.pathname, '/api/wechat/articles');
+  assert.equal(url.searchParams.get('q'), 'AI');
+  assert.equal(url.searchParams.get('sort'), 'reads');
+  assert.equal(url.searchParams.get('minReads'), '5');
+  assert.equal(url.searchParams.get('limit'), '200', 'limit 上限收敛到 200');
 });
 
-test('get_task hides step payloads unless asked', async () => {
-  const workflow = {
-    id: 'w-2', prompt: '任务', status: 'awaiting_approval', createdAt: '2026-11-01T00:00:00.000Z',
-    steps: [{ name: '创建草稿', status: 'completed', at: '2026-11-01T00:01:00.000Z', detail: 'ok', input: { big: 'payload' }, output: { media: 'id' } }],
-    publication: { draftId: 'd-2', status: 'awaiting_approval' }, result: { articleId: 'a-2' },
-  };
+test('get_article encodes the id and carries the history limit', async () => {
+  const calls = [];
+  const request = async (method, path) => { calls.push({ method, path }); return { article: { id: 'a/1' } }; };
   const server = createMcpServer({ tools: mcpTools });
-  const lean = await server.handle({
-    jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'gaoxu_get_task', arguments: { taskId: 'w-2' } },
-  }, { request: async () => workflow });
-  const leanTask = JSON.parse(lean.result.content[0].text);
-  assert.equal(leanTask.steps[0].input, undefined, '默认不返回步骤原始输入');
-  assert.equal(leanTask.steps[0].output, undefined, '默认不返回步骤原始输出');
-  assert.equal(leanTask.publication.draftId, 'd-2');
-
-  const detailed = await server.handle({
-    jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'gaoxu_get_task', arguments: { taskId: 'w-2', includeStepDetails: true } },
-  }, { request: async () => workflow });
-  const detailedTask = JSON.parse(detailed.result.content[0].text);
-  assert.deepEqual(detailedTask.steps[0].input, { big: 'payload' });
+  const response = await server.handle({
+    jsonrpc: '2.0', id: 6, method: 'tools/call',
+    params: { name: 'wechat_get_article', arguments: { articleId: 'a/1', historyLimit: 999 } },
+  }, { request });
+  assert.equal(response.result.isError, false);
+  assert.equal(calls[0].path, '/api/wechat/articles/a%2F1?historyLimit=200');
 });
 
 test('tool failures carry errcode and action back to the agent', async () => {
   const request = async () => {
-    const error = new Error('当前账号为仅草稿模式，不能设置定时发布');
-    error.errcode = 48001;
-    error.action = '改为仅生成草稿，到公众号后台手动发布';
+    const error = new Error('文章不存在或尚未采集');
+    error.errcode = 404;
+    error.action = '先用 wechat_list_articles 查找文章 ID';
     throw error;
   };
   const server = createMcpServer({ tools: mcpTools });
   const response = await server.handle({
-    jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'gaoxu_approve_task', arguments: { taskId: 'w-3' } },
+    jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'wechat_get_article', arguments: { articleId: 'missing' } },
   }, { request });
   assert.equal(response.result.isError, true);
   const payload = JSON.parse(response.result.content[0].text);
-  assert.equal(payload.errcode, 48001);
-  assert.match(payload.action, /后台手动发布/);
+  assert.equal(payload.errcode, 404);
+  assert.match(payload.action, /wechat_list_articles/);
 });
 
 test('unknown tool names are reported instead of crashing', async () => {
@@ -119,17 +105,17 @@ test('unknown tool names are reported instead of crashing', async () => {
 test('createApiRequest surfaces server error fields and parses JSON', async () => {
   const okFetch = async () => ({ ok: true, status: 200, json: async () => ({ items: [] }) });
   const request = createApiRequest({ baseUrl: 'http://127.0.0.1:3001', fetchImpl: okFetch });
-  assert.deepEqual(await request('GET', '/api/topics'), { items: [] });
+  assert.deepEqual(await request('GET', '/api/wechat/articles'), { items: [] });
 
   const failFetch = async () => ({
-    ok: false, status: 409,
-    json: async () => ({ error: '任务当前不在待审批状态', errcode: 88001, action: '到后台确认是否已发布' }),
+    ok: false, status: 404,
+    json: async () => ({ error: '文章不存在', errcode: 404, action: '检查文章 ID' }),
   });
   const failing = createApiRequest({ baseUrl: 'http://127.0.0.1:3001', fetchImpl: failFetch });
-  await assert.rejects(failing('POST', '/api/tasks/w/approval', {}), error => {
-    assert.equal(error.message, '任务当前不在待审批状态');
-    assert.equal(error.errcode, 88001);
-    assert.equal(error.action, '到后台确认是否已发布');
+  await assert.rejects(failing('GET', '/api/wechat/articles/none'), error => {
+    assert.equal(error.message, '文章不存在');
+    assert.equal(error.errcode, 404);
+    assert.equal(error.action, '检查文章 ID');
     return true;
   });
 });

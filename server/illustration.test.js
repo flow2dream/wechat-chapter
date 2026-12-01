@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  parseImageSearchHtml, findOnlineImage, generateWithImageService,
+  parseImageSearchHtml, findOnlineImage, generateWithImageService, buildImageGenerationPrompt, imageAspect,
   drawConceptPng, createIllustration, relevanceScore, tokenize,
   buildSearchQueries, rankCandidatesWithModel, planImageSlots, ensureSpecificQuery, loadUsedKeys, saveUsedKeys, imageKey,
 } from './illustration.js';
@@ -50,6 +50,27 @@ test('相关性打分区分高相关、弱相关与无关候选', () => {
   assert.equal(unrelated.accepted, false);
   assert.ok(high.score > slight.score);
   assert.ok(tokenize('DeepSeek Harness').has('deepseek'));
+});
+
+test('图片尺寸会映射为一致的构图方向', () => {
+  assert.equal(imageAspect('1024x1024'), 'square');
+  assert.equal(imageAspect('1792x1024'), 'landscape');
+  assert.equal(imageAspect('1024x1792'), 'portrait');
+  assert.equal(imageAspect('invalid'), 'square');
+});
+
+test('图片生成提示词包含完整语境、构图要求和负向约束', () => {
+  const prompt = buildImageGenerationPrompt({
+    title: '家庭采购群助手', sectionHeading: '配置步骤', sectionText: '在群聊中确认商品、数量和配送时间。',
+    brief: '家庭成员在群聊中共同确认采购清单，手机界面和清单卡片形成明确关系',
+    query: 'OpenClaw 家庭采购 配置', kind: 'concept', styleName: '实操教程', color: '#3267a8',
+  });
+  assert.match(prompt, /家庭采购群助手/);
+  assert.match(prompt, /配置步骤/);
+  assert.match(prompt, /手机界面和清单卡片/);
+  assert.match(prompt, /wide landscape/);
+  assert.match(prompt, /no words, Chinese characters/);
+  assert.match(prompt, /not a generic laptop/);
 });
 
 test('检索词由大纲生成，单词查询会补足为可区分短语', async () => {
@@ -168,6 +189,24 @@ test('在线检索失败时回落到已配置的图片服务', () => withTempDat
   assert.equal(item.illustrationOrigin, 'ai');
   assert.match(item.source, /AI 生成/);
   assert.equal(readMedia(item.id).buffer.length, png.length);
+}));
+
+test('概念图和结构图不再先走泛化搜图，而是直接使用图片服务', () => withTempData(async () => {
+  process.env.IMAGE_BASE_URL = 'https://img.example.test/v1';
+  process.env.IMAGE_API_KEY = 'key';
+  process.env.IMAGE_MODEL = 'fixture';
+  const calls = [];
+  const item = await createIllustration({
+    query: 'OpenClaw 家庭采购 配置', title: '家庭采购群助手', kind: 'concept', brief: '群聊里的采购清单与配置关系', allowDrawn: true,
+    fetchImpl: async (url, init) => {
+      calls.push({ url: String(url), body: init?.body ? JSON.parse(init.body) : null });
+      return { ok: true, json: async () => ({ data: [{ b64_json: png.toString('base64') }] }) };
+    },
+  });
+  assert.equal(item.illustrationOrigin, 'ai');
+  assert.deepEqual(calls.map(call => call.url), ['https://img.example.test/v1/images/generations']);
+  assert.match(calls[0].body.prompt, /家庭采购群助手/);
+  assert.match(calls[0].body.prompt, /群聊里的采购清单/);
 }));
 
 test('在线素材与图片服务都不可用时本地绘制一张有效 PNG', () => withTempData(async () => {

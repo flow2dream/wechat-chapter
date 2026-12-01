@@ -6,3 +6,9 @@ data/
 .DS_Store
 .agent-teams/
 .cache/
+
+# 本地生成的截图与交付物
+output/
+
+# 本地编辑器配置
+.claude/

@@ -284,7 +284,7 @@ export class ModelGateway {
     return parseJsonObject(content,'文章处理');
   }
   async planArticle(topic,profile,options){
-    const result=await this.articleJson(`${this.prompt('outline', { topic, profile, style: getArticleStyle(options.styleId), instruction: options.prompt })} 返回 JSON：outline 字符串数组（最多 8 项）、imageBriefs 字符串数组（最多 3 项）、reasoningSummary。`,{topic,profile,style:getArticleStyle(options.styleId),instruction:options.prompt});
+    const result=await this.articleJson(`${this.prompt('outline', { topic, profile, style: getArticleStyle(options.styleId), instruction: options.prompt })} 返回 JSON：outline 字符串数组（最多 8 项）、imageBriefs 字符串数组（最多 3 项）、reasoningSummary。每条 imageBrief 必须是可直接交给图片模型的自包含视觉 brief，包含具体主体、动作或关系、场景和构图；不要只写“科技感”“概念图”“配一张图”，不要虚构新闻照片、界面截图、数据或文字。`,{topic,profile,style:getArticleStyle(options.styleId),instruction:options.prompt});
     if(!Array.isArray(result.outline)||!result.outline.length)throw new Error('模型未返回可用大纲');
     return {outline:result.outline.filter(item=>typeof item==='string').slice(0,8),imageBriefs:(Array.isArray(result.imageBriefs)?result.imageBriefs:[]).filter(item=>typeof item==='string').slice(0,3),reasoningSummary:String(result.reasoningSummary||'').slice(0,500)};
   }

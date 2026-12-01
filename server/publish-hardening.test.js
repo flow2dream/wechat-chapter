@@ -235,67 +235,6 @@ test('agent passes idempotent:true to draft and publish calls',async()=>{
   assert.deepEqual(publish.input,{draftId:'draft-1'});
 });
 
-test('draft, cover, reconcile and settings routes follow the local-first contract',async()=>{
-  const dir=mkdtempSync(resolve(tmpdir(),'publish-routes-'));
-  const seed=`
-    import {store} from './server/store.js';
-    store.saveArticle({id:'article-1',title:'本地文章',status:'待审核',digest:'摘要',content:'正文'});
-    store.saveWorkflow({id:'flow-1',kind:'content_request',prompt:'任务',status:'unknown',steps:[],approvals:[],createdAt:'2026-11-07T00:00:00.000Z',result:{articleId:'article-1'},publication:{draftId:'draft-local',status:'awaiting_approval',draftIdempotencyKey:'k1',publishIdempotencyKey:null},inputSnapshot:{}});
-    store.saveWorkflow({id:'flow-2',kind:'content_request',prompt:'已中断',status:'drafting',steps:[{id:'s1',name:'生成初稿',status:'running',detail:'正在生成'}],approvals:[],createdAt:'2026-11-07T00:00:00.000Z',result:null,publication:null,inputSnapshot:{}});
-  `;
-  execFileSync(process.execPath,['--input-type=module','--eval',seed],{cwd:projectRoot,env:{...process.env,DATA_DIR:dir},stdio:'pipe'});
-  const port=await new Promise(done=>{const probe=execFileSync(process.execPath,['--input-type=module','--eval',"import {createServer} from 'node:net';const s=createServer();s.listen(0,'127.0.0.1',()=>{console.log(s.address().port);s.close();});"],{encoding:'utf8'});done(Number(probe.trim()));});
-  const child=spawn(process.execPath,['server/index.js'],{cwd:projectRoot,env:{...process.env,DATA_DIR:dir,PORT:String(port),HOST:'127.0.0.1',WECHAT_APP_ID:'',WECHAT_APP_SECRET:'',WECHAT_THUMB_MEDIA_ID:''},stdio:['ignore','pipe','pipe']});
-  let logs='';
-  child.stdout.on('data',chunk=>{logs+=chunk;});
-  child.stderr.on('data',chunk=>{logs+=chunk;});
-  const base=`http://127.0.0.1:${port}`;
-  const call=async(path,options={})=>{const response=await fetch(base+path,options);return {status:response.status,body:await response.json()};};
-  try{
-    let ready=false;
-    for(let i=0;i<80&&!ready;i++){
-      try{ready=(await fetch(`${base}/api/health`)).ok;}catch{}
-      if(!ready) await new Promise(delay=>setTimeout(delay,100));
-    }
-    assert.ok(ready,`server did not start: ${logs}`);
-
-    const drafts=await call('/api/wechat/drafts');
-    assert.equal(drafts.status,200);
-    assert.equal(drafts.body.configured,false);
-    assert.deepEqual(drafts.body.items,[{mediaId:'draft-local',title:'本地文章',articleId:'article-1',workflowId:'flow-1',createdAt:'2026-11-07T00:00:00.000Z',status:'awaiting_approval'}]);
-    assert.deepEqual((await call('/api/wechat/covers')).body,{items:[]});
-
-    const cover=await call('/api/wechat/cover?name=封面',{method:'POST',headers:{'Content-Type':'image/png'},body:png});
-    assert.equal(cover.status,400);
-    assert.match(cover.body.error,/公众号接口未配置/);
-    const remove=await call('/api/wechat/drafts/draft-local',{method:'DELETE'});
-    assert.equal(remove.status,400);
-    assert.match(remove.body.error,/公众号接口未配置/);
-
-    // A draft without a publicationId must never be resubmitted automatically.
-    const reconcile=await call('/api/tasks/flow-1/reconcile',{method:'POST'});
-    assert.equal(reconcile.status,409);
-    assert.match(reconcile.body.error,/草稿仍在，可人工重新提交发布/);
-    assert.equal(reconcile.body.workflow.status,'unknown');
-    assert.equal(reconcile.body.workflow.reconcileHint.draftId,'draft-local');
-
-    const saved=await call('/api/settings/account',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'账号',needOpenComment:1,onlyFansCanComment:'0'})});
-    assert.equal(saved.body.needOpenComment,1);
-    assert.equal(saved.body.onlyFansCanComment,0);
-    const rejected=await call('/api/settings/account',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({needOpenComment:2,onlyFansCanComment:'yes'})});
-    assert.equal(rejected.body.needOpenComment,1);
-    assert.equal(rejected.body.onlyFansCanComment,0);
-
-    // Startup recovery ran before the listener accepted connections.
-    const interrupted=await call('/api/tasks/flow-2');
-    assert.equal(interrupted.body.status,'failed');
-    assert.equal(interrupted.body.steps.at(-1).detail,'应用重启，任务已中断，请复制参数重新运行');
-  }finally{
-    child.kill();
-    await new Promise(resolveExit=>{child.once('exit',resolveExit);setTimeout(resolveExit,2000);});
-    rmSync(dir,{recursive:true,force:true});
-  }
-});
 test('scheduled release publishes without recording a human approval',async()=>{
   const store=memoryStore({
     workflows:[baseWorkflow({id:'flow-scheduled',status:'awaiting_approval',approvals:[],publication:{draftId:'draft-1',status:'awaiting_approval',draftIdempotencyKey:'draft-key',publishIdempotencyKey:null,scheduledAt:'2026-11-07T01:00:00.000Z'}})],

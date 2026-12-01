@@ -2,7 +2,7 @@
 // 传输层（stdio 或测试）只负责收发 JSON-RPC 消息，这里保持纯函数。
 const supportedVersions = ['2025-06-18', '2025-03-26', '2024-11-05'];
 
-export function createMcpServer({ tools, version = 'unknown', name = 'gaoxu-wechat' } = {}) {
+export function createMcpServer({ tools, version = 'unknown', name = 'wechat-data', instructions = '' } = {}) {
   if (!Array.isArray(tools) || !tools.length) throw new Error('createMcpServer 需要工具列表');
   const registry = new Map(tools.map(tool => [tool.name, tool]));
 
@@ -40,6 +40,7 @@ export function createMcpServer({ tools, version = 'unknown', name = 'gaoxu-wech
         protocolVersion: supportedVersions.includes(requested) ? requested : '2024-11-05',
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name, version },
+        ...(instructions ? { instructions } : {}),
       });
     }
     if (method === 'notifications/initialized' || method === 'notifications/cancelled') return null;
