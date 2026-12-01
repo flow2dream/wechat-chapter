@@ -317,7 +317,7 @@ function ArticlesPage({ externalQuery, onQueryChange, status, progress, busy, er
   const [keyword, setKeyword] = useState(externalQuery ?? '');
   const [applied, setApplied] = useState((externalQuery ?? '').trim());
   const [pageType, setPageType] = useState('');
-  const [sort, setSort] = useState('captured');
+  const [sort, setSort] = useState('published');
   const [page, setPage] = useState(1);
   const [result, setResult] = useState({ items: [], total: 0, summary: null });
   const [loading, setLoading] = useState(false);
@@ -389,7 +389,7 @@ function ArticlesPage({ externalQuery, onQueryChange, status, progress, busy, er
     {error && <div className="wechat-error"><CircleHelp size={15} /><span>{error}</span></div>}
     {summary && summary.articles > 0 && <div className="article-summary-strip"><span>本筛选共 {summary.articles} 篇</span><span>阅读次数 <strong>{summary.reads?.value?.toLocaleString('zh-CN') ?? '—'}</strong></span><span>阅读人数 <strong>{summary.readers?.value?.toLocaleString('zh-CN') ?? '—'}</strong></span><span>点赞 <strong>{summary.likes?.value?.toLocaleString('zh-CN') ?? '—'}</strong></span><span>分享 <strong>{summary.shares?.value?.toLocaleString('zh-CN') ?? '—'}</strong></span></div>}
     <section className="wechat-content-section">
-      <div className="article-toolbar"><div className="segmented">{[['', '全部'], ['published', '已发表'], ['drafts', '草稿'], ['analytics', '数据分析']].map(([value, label]) => <button key={value || 'all'} className={pageType === value ? 'selected' : ''} onClick={() => setPageType(value)}>{label}</button>)}</div><label className="inline-search"><Search size={15} /><input id="article-search" aria-label="搜索已采集文章" placeholder="搜索标题、摘要或作者" value={keyword} onChange={event => setKeyword(event.target.value)} /></label><select className="sort-select" aria-label="文章排序" value={sort} onChange={event => setSort(event.target.value)}><option value="captured">最近采集</option><option value="published">最近发表</option><option value="reads">阅读最多</option><option value="title">标题排序</option></select></div>
+      <div className="article-toolbar"><div className="segmented">{[['', '全部'], ['published', '已发表'], ['drafts', '草稿'], ['analytics', '数据分析']].map(([value, label]) => <button key={value || 'all'} className={pageType === value ? 'selected' : ''} onClick={() => setPageType(value)}>{label}</button>)}</div><label className="inline-search"><Search size={15} /><input id="article-search" aria-label="搜索已采集文章" placeholder="搜索标题、摘要或作者" value={keyword} onChange={event => setKeyword(event.target.value)} /></label><select className="sort-select" aria-label="文章排序" value={sort} onChange={event => setSort(event.target.value)}><option value="published">最近发表</option><option value="captured">最近采集</option><option value="reads">阅读最多</option><option value="title">标题排序</option></select></div>
       {loadError && <p className="article-page-note" role="alert">文章加载失败：{loadError}</p>}
       {loading ? <div className="empty-state"><div className="empty-icon"><LoaderCircle size={19} className="spin" /></div><strong>正在读取文章…</strong></div> : result.items.length ? <>
         <div className="data-article-table" role="table" aria-label="文章列表">

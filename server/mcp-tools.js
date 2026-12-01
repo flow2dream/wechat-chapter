@@ -30,7 +30,7 @@ export const mcpTools = [
       properties: {
         query: { type: 'string', description: '标题、摘要或作者关键词' },
         pageType: { type: 'string', enum: ['published', 'drafts', 'analytics'], description: '内容类型：已发表、草稿箱、数据分析；不填则全部' },
-        sort: { type: 'string', enum: ['reads', 'published', 'captured', 'title'], default: 'captured', description: '排序：阅读量、发布时间、采集时间或标题' },
+        sort: { type: 'string', enum: ['reads', 'published', 'captured', 'title'], default: 'published', description: '排序：阅读量、发布时间、采集时间或标题；默认最近发表' },
         minReads: { type: 'integer', minimum: 0, description: '只返回阅读次数（无次数时用阅读人数）不低于该值的文章' },
         limit: { type: 'integer', minimum: 1, maximum: 200, default: 20, description: '每页条数' },
         offset: { type: 'integer', minimum: 0, default: 0, description: '偏移量' },
@@ -41,7 +41,7 @@ export const mcpTools = [
       const params = new URLSearchParams({
         limit: String(clamp(args.limit, 1, 200, 20)),
         offset: String(clamp(args.offset, 0, 1_000_000, 0)),
-        sort: ['reads', 'published', 'captured', 'title'].includes(args.sort) ? args.sort : 'captured',
+        sort: ['reads', 'published', 'captured', 'title'].includes(args.sort) ? args.sort : 'published',
       });
       if (args.query) params.set('q', String(args.query).slice(0, 200));
       if (args.pageType) params.set('pageType', String(args.pageType));
