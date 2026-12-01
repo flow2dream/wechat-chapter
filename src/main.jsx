@@ -454,6 +454,11 @@ function ReviewPage({ notify, onOpenSettings }) {
   const covers = publisher.covers ?? [];
   const coverKey = value => covers.find(item => item.mediaId === value || item.localId === value || item.id === value);
   const selectedCover = coverKey(form.cover);
+  const defaultCover = coverKey(publisher.thumbMediaId || publisher.defaultMediaId || '')
+    || covers.find(item => item.mediaId || item.localId || item.id)
+    || null;
+  const previewCover = coverKey(article.cover) || defaultCover;
+  const previewCoverIsFallback = Boolean(previewCover) && !coverKey(article.cover);
   const publisherReady = Boolean(data.ready || publisher.ready);
   const coverReady = publisherReady || Boolean(editing ? form.cover : article.cover) || covers.some(item => item.mediaId || item.localId);
   const contentInputRef = useRef(null);
@@ -562,6 +567,25 @@ function ReviewPage({ notify, onOpenSettings }) {
     if (!selected) return;
     setBusy('approve'); setError('');
     try {
+      // 通过前把将使用的封面写回投稿，确保草稿箱拿到明确的 thumb_media_id。
+      const coverForUpload = article.cover
+        || previewCover?.mediaId
+        || previewCover?.localId
+        || previewCover?.id
+        || '';
+      if (!article.cover && coverForUpload) {
+        await api(`/wechat/submissions/${encodeURIComponent(selected.id)}`, {
+          method: 'PATCH',
+          body: {
+            title: article.title ?? '',
+            author: article.author ?? '',
+            digest: article.digest ?? '',
+            content: article.content ?? '',
+            rationale: selected.rationale ?? '',
+            cover: coverForUpload,
+          },
+        });
+      }
       const result = await api(`/wechat/submissions/${encodeURIComponent(selected.id)}/approve`, { method: 'POST' });
       notify?.(`已通过并写入公众号草稿箱：${result.submission?.mediaId ?? ''}`);
       setSelectedId(''); setNote(''); setEditing(false);
@@ -631,6 +655,28 @@ function ReviewPage({ notify, onOpenSettings }) {
             </div>
             <div className="review-actions"><div><button className="button secondary-button" onClick={() => { setEditing(false); setError(''); }} disabled={Boolean(busy)}>取消</button><button className="button primary-button" onClick={saveEdit} disabled={!canSave}>{busy === 'save' ? <LoaderCircle size={14} className="spin" /> : <Save size={14} />}保存修改</button></div></div>
           </div> : <>
+            <section className="review-cover-preview">
+              <div className="review-cover-preview-head">
+                <div>
+                  <strong>封面</strong>
+                  <span>{previewCover
+                    ? (previewCoverIsFallback ? '未单独指定，将使用默认/库中封面写入草稿箱' : '将随正文一起写入公众号草稿箱')
+                    : '还没有封面；请点「编辑」上传或选择后再通过审核'}</span>
+                </div>
+                <ImageIcon size={16} />
+              </div>
+              {previewCover
+                ? <div className="review-cover-preview-card">
+                    {(previewCover.localUrl || previewCover.url)
+                      ? <img src={previewCover.localUrl || previewCover.url} alt={previewCover.name || '封面'} />
+                      : <div className="review-cover-preview-fallback"><ImageIcon size={22} /></div>}
+                    <div>
+                      <strong>{previewCover.name || '未命名封面'}</strong>
+                      <span>{previewCover.synced || previewCover.mediaId ? '已同步微信' : '仅本机，写入草稿时同步'}{previewCoverIsFallback ? ' · 默认' : ''}</span>
+                    </div>
+                  </div>
+                : <div className="empty-small">暂无封面预览</div>}
+            </section>
             {selected.rationale ? <section className="review-rationale">
               <div className="review-rationale-head"><div><span className="review-rationale-kicker">选题说明 / WHY THIS</span><h3>为什么选这个题</h3></div><span className="review-rationale-note">只给审核看，不写入公众号正文</span></div>
               <div className="review-rationale-body" dangerouslySetInnerHTML={{ __html: rationaleHtml }} />

@@ -189,17 +189,23 @@ export class WechatPublisher {
         throw new Error(`正文包含外部图片：${external}。请先上传到本软件素材库，审核通过写入草稿时会自动转到微信。`);
       }
       const imageMap = new Map();
+      const remember = (localPath, wechatUrl) => {
+        imageMap.set(localPath, wechatUrl);
+        if (localPath.endsWith('/file')) imageMap.set(localPath.replace(/\/file$/, ''), wechatUrl);
+        else imageMap.set(`${localPath}/file`, wechatUrl);
+      };
       // 同一张本地素材上传过就复用微信 URL，避免每次创建草稿重复上传。
       const imageCache = this.store?.getSetting?.('wechat.imageUrls', {}) ?? {};
       const cacheDirty = { value: false };
-      for (const match of String(article.content).matchAll(/\/api\/media\/([a-f0-9-]{36})\/file/g)) {
-        if (imageMap.has(match[0])) continue;
-        const localId = match[1] || extractLocalMediaId(match[0]);
+      for (const match of String(article.content).matchAll(/\/api\/media\/([a-f0-9-]{36})(?:\/file)?/g)) {
+        const localPath = match[0];
+        if (imageMap.has(localPath)) continue;
+        const localId = match[1] || extractLocalMediaId(localPath);
         const image = readMedia(localId);
         const cacheKey = `${this.appId}:${image.id}`;
         const cached = imageCache?.[cacheKey];
         const wechatUrl = /^https:\/\/(?:[a-z0-9-]+\.)*qpic\.cn\//i.test(cached || '') ? cached : null;
-        if (wechatUrl) { imageMap.set(match[0], wechatUrl); continue; }
+        if (wechatUrl) { remember(localPath, wechatUrl); continue; }
         const uploaded = await this.#tokenRequest(token => {
           const body = new FormData();
           body.append('media', new Blob([image.buffer], { type: image.mime }), image.id + (image.mime === 'image/png' ? '.png' : '.jpg'));
@@ -210,16 +216,26 @@ export class WechatPublisher {
           }
           return payload.url.replace(/^http:/, 'https:');
         });
-        imageMap.set(match[0], uploaded);
+        remember(localPath, uploaded);
         if (this.store?.saveSetting && imageCache && typeof imageCache === 'object') {
           imageCache[cacheKey] = uploaded;
           cacheDirty.value = true;
         }
       }
       if (cacheDirty.value) this.store.saveSetting('wechat.imageUrls', imageCache);
-      const content = article.styleId || imageMap.size
-        ? renderArticle(article, { resolveImage: url => imageMap.get(url) || url })
-        : markdownToWechatHtml(article.content, article.title);
+      // 始终走 renderArticle，避免纯 qpic / 本地图被 markdownToWechatHtml 剥掉 img。
+      const content = renderArticle(
+        { ...article, styleId: article.styleId || 'clean' },
+        {
+          resolveImage: url => imageMap.get(url)
+            || imageMap.get(url.replace(/\/file$/, ''))
+            || imageMap.get(url.endsWith('/file') ? url : `${url}/file`)
+            || url,
+        },
+      );
+      if (/\/api\/media\/[a-f0-9-]{36}/i.test(content) || /图片尚未导入素材库/.test(content)) {
+        throw new Error('正文仍有未同步到微信的图片；请确认图片已上传到本软件素材库后重试');
+      }
       const result = await this.#post('draft/add', {
         articles: [{
           title: article.title,
@@ -233,7 +249,7 @@ export class WechatPublisher {
         }],
       });
       if (!result.media_id) throw new Error('微信公众号未返回草稿 media_id');
-      return { draftId: result.media_id, mode: 'live' };
+      return { draftId: result.media_id, thumbMediaId, mode: 'live' };
     }
     if (action === 'submitPublish') {
       this.#requireCredentials();

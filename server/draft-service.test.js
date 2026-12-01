@@ -39,7 +39,7 @@ test('uploadWechatDraft calls createDraft, saves the local record and audits onc
     configured: true,
     execute: async (action, input) => {
       calls.push({ action, input });
-      return { draftId: 'draft-1', mode: 'live' };
+      return { draftId: 'draft-1', thumbMediaId: 'cover-resolved', mode: 'live' };
     },
   };
   const result = await uploadWechatDraft({
@@ -48,11 +48,13 @@ test('uploadWechatDraft calls createDraft, saves the local record and audits onc
     input: { title: '标题', content: '# 标题\n\n正文', author: '作者', digest: '摘要' },
   });
   assert.equal(result.mediaId, 'draft-1');
+  assert.equal(result.thumbMediaId, 'cover-resolved');
   assert.equal(calls[0].action, 'createDraft');
   assert.equal(calls[0].input.article.content, '# 标题\n\n正文');
   assert.equal(drafts.length, 1);
   assert.equal(drafts[0].status, 'draft');
   assert.equal(drafts[0].mediaId, 'draft-1');
+  assert.equal(drafts[0].cover, 'cover-resolved');
   assert.equal(audits.length, 1);
   assert.equal(audits[0].action, 'wechat.draft_uploaded');
 });

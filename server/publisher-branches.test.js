@@ -474,6 +474,47 @@ test('正文图片复用已上传的微信 URL，首次上传会写入缓存', a
   }
 });
 
+test('createDraft 同步无 /file 后缀的本机图，并保留已有 qpic 图与 thumbMediaId', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { saveMedia } = await import('./article-media.js');
+  const previous = process.env.DATA_DIR;
+  const dir = mkdtempSync(join(tmpdir(), 'publisher-image-nofile-'));
+  process.env.DATA_DIR = dir;
+  try {
+    const image = saveMedia(png, { name: '插图' });
+    let uploads = 0;
+    let draftBody;
+    const { publisher } = publisherWith((url, options) => {
+      const route = url.pathname;
+      if (route.endsWith('/token')) return ok({ access_token: 't' });
+      if (route.endsWith('/uploadimg')) { uploads += 1; return ok({ url: 'https://mmbiz.qpic.cn/demo/new' }); }
+      draftBody = JSON.parse(options.body);
+      return ok({ media_id: 'draft-keep' });
+    });
+    const localOnly = await publisher.execute('createDraft', {
+      article: { ...article, content: `前言\n\n![说明](/api/media/${image.id})\n\n结尾` },
+    });
+    assert.equal(localOnly.draftId, 'draft-keep');
+    assert.equal(localOnly.thumbMediaId, 'thumb');
+    assert.equal(uploads, 1);
+    assert.match(draftBody.articles[0].content, /https:\/\/mmbiz\.qpic\.cn\/demo\/new/);
+    assert.doesNotMatch(draftBody.articles[0].content, /\/api\/media\//);
+
+    const qpicOnly = await publisher.execute('createDraft', {
+      article: { ...article, content: '已有图\n\n![旧图](https://mmbiz.qpic.cn/mmbiz_jpg/already.png)\n\n文字' },
+    });
+    assert.equal(qpicOnly.draftId, 'draft-keep');
+    assert.equal(uploads, 1, 'qpic 图不再重复上传');
+    assert.match(draftBody.articles[0].content, /https:\/\/mmbiz\.qpic\.cn\/mmbiz_jpg\/already\.png/);
+    assert.match(draftBody.articles[0].content, /<img /i);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    if (previous === undefined) delete process.env.DATA_DIR; else process.env.DATA_DIR = previous;
+  }
+});
+
 test('an unresolved submission schedules automatic reconciliation with a backoff', async () => {
   // 提交成功但首次状态查询仍是中间态：进入 unknown，并安排 3 分钟后自动核对。
   const store = memoryStore({
