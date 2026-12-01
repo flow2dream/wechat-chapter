@@ -60,6 +60,8 @@ async function withDraftServer(work, { thumbMediaId = 'thumb-test' } = {}) {
       WECHAT_APP_SECRET: 'secret-test',
       WECHAT_THUMB_MEDIA_ID: thumbMediaId,
       WECHAT_API_BASE: `http://127.0.0.1:${wechatPort}`,
+      WECHAT_BROWSER_PROBE_ON_START: 'false',
+      WECHAT_COLLECT_INTERVAL_MINUTES: '0',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });

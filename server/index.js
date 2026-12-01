@@ -19,7 +19,7 @@ import { WechatBrowserCollector } from './wechat-browser.js';
 import { createCollectionScheduler } from './collect-scheduler.js';
 import { exportMigrationPackage, importMigrationPackage } from './migration.js';
 import { loadWechatCredentials, saveWechatCredentials } from './wechat-credentials.js';
-import { deleteMedia, listMedia, mediaMarkdown, readMedia, saveMedia } from './article-media.js';
+import { deleteMedia, listMedia, mediaMarkdown, readMedia, saveMedia, updateMedia } from './article-media.js';
 import { createLocalCover, listWechatCovers, removeWechatCover, saveWechatCovers } from './wechat-covers.js';
 import { resolveImageBuffer } from './image-source.js';
 import { parseWechatSpreadsheet } from './wechat/csv.mjs';
@@ -175,6 +175,26 @@ app.get('/api/media/:id/file', (request, response) => {
     return response.type(item.mime).send(item.buffer);
   } catch {
     return response.status(404).json({ error: '素材不存在' });
+  }
+});
+
+app.patch('/api/media/:id', (request, response) => {
+  try {
+    const item = updateMedia(request.params.id, {
+      name: request.body?.name,
+      caption: request.body?.caption,
+    });
+    store.addAudit({
+      id: randomUUID(),
+      action: 'media.updated',
+      actor: 'workspace-owner',
+      targetId: item.id,
+      detail: item.name || item.id,
+      createdAt: item.updatedAt || new Date().toISOString(),
+    });
+    return response.json({ ...item, markdown: mediaMarkdown(item) });
+  } catch (error) {
+    return response.status(404).json({ error: error.message || '素材不存在' });
   }
 });
 
@@ -576,11 +596,18 @@ function saveWechatCollection(payload) {
   return { ...aggregate, id: aggregate.runIds.at(-1), pageCount: payload.pageCount, filteredOutCount: payload.filteredOutCount, undatedCount: payload.undatedCount, capped: payload.capped };
 }
 
-app.get('/api/wechat/browser/status', async (_request, response) => {
+app.get('/api/wechat/browser/status', async (request, response) => {
+  const ensure = ['1', 'true', 'yes'].includes(String(request.query.ensure ?? '').toLowerCase());
   try {
-    return response.json({ ...(await wechatBrowser.refreshStatus()), automation: collectScheduler.status() });
+    // ensure=1：若后台未打开则启动持久化会话并探测登录态（复用 DATA_DIR 里的扫码结果）。
+    // 普通轮询不加 ensure，避免每次请求都反复 goto。
+    const state = ensure && !wechatBrowser.open
+      ? await wechatBrowser.openPage()
+      : await wechatBrowser.refreshStatus();
+    return response.json({ ...state, automation: collectScheduler.status() });
   } catch (error) {
-    return response.status(500).json({ error: error.message || '读取公众号浏览器状态失败' });
+    const status = ensure ? 502 : 500;
+    return response.status(status).json({ error: error.message || '读取公众号浏览器状态失败', action: error.action ?? '' });
   }
 });
 
@@ -884,6 +911,15 @@ const server = app.listen(port, host, () => {
   console.log(`WeChat data API listening on http://${host}:${port} · MCP http://${host}:${port}/mcp`);
   collectScheduler.start();
   updateService.startAutoLoop();
+  // 启动后默认探测一次登录态：复用 DATA_DIR 持久化会话，无需先点「打开登录页」。
+  // 测试可设 WECHAT_BROWSER_PROBE_ON_START=false，避免无头拉起 Chromium。
+  if (process.env.WECHAT_BROWSER_PROBE_ON_START !== 'false') {
+    queueMicrotask(() => {
+      wechatBrowser.openPage().catch(error => {
+        logger.warn('wechat', '启动时探测公众号登录态失败', error.message || String(error));
+      });
+    });
+  }
 });
 
 async function shutdown(signal) {
