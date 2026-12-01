@@ -12,3 +12,6 @@ output/
 
 # 本地编辑器配置
 .claude/
+
+# 本地 Cursor Skills（不入库，仅本机审查）
+.cursor/skills/
