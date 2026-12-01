@@ -39,9 +39,9 @@ test('buildSkillBundleZip packs skill files', () => {
   bundle.cleanup();
 });
 
-test('isPublicSkillRequest only allows GET skill paths', () => {
+test('isPublicSkillRequest only allows GET/HEAD skill paths', () => {
   assert.equal(isPublicSkillRequest({ method: 'GET', path: '/api/skills' }), true);
-  assert.equal(isPublicSkillRequest({ method: 'GET', path: '/api/skills/wechat-article/download/SKILL.md' }), true);
+  assert.equal(isPublicSkillRequest({ method: 'HEAD', path: '/api/skills/wechat-article/download/SKILL.md' }), true);
   assert.equal(isPublicSkillRequest({ method: 'POST', path: '/api/skills' }), false);
   assert.equal(isPublicSkillRequest({ method: 'GET', path: '/api/overview' }), false);
 });

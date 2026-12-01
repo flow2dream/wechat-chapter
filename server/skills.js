@@ -208,7 +208,8 @@ function buildGuide({ id, name, description, downloads }) {
 }
 
 export function isPublicSkillRequest(request) {
-  if (String(request.method || '').toUpperCase() !== 'GET') return false;
+  const method = String(request.method || '').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') return false;
   const path = String(request.path || '');
   return path === '/api/skills' || path.startsWith('/api/skills/');
 }
