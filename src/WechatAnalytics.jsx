@@ -6,7 +6,7 @@ import { metricDefinitions, metricSummary, metricValue } from './wechat-metrics.
 const number = value => value === null ? '—' : value.toLocaleString('zh-CN');
 const date = time => new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric' }).format(new Date(time));
 
-export default function WechatAnalytics({ items, refreshKey, onInspect }) {
+export default function WechatAnalytics({ items, refreshKey, hideSummary = false, onInspect }) {
   const [mode, setMode] = useState('');
   const [metric, setMetric] = useState('');
   const [days, setDays] = useState(0);
@@ -39,12 +39,14 @@ export default function WechatAnalytics({ items, refreshKey, onInspect }) {
   const cards = ['reads', 'likes', 'shares'].map((id, index) => { const fallback = ['readers', 'likers', 'sharers'][index]; return metricDefinitions.find(item => item.id === (metricSummary(published, id).coverage ? id : metricSummary(published, fallback).coverage ? fallback : id)); });
   const icons = [Eye, Heart, Share2];
   return <>
-    <section className="insight-metrics" aria-label="公众号内容统计">
-      <div className="insight-stat"><span><BookOpenText size={18} />已发表文章</span><strong>{items.filter(item => item.pageType === 'published').length}</strong></div>
-      {cards.map((definition, index) => { const summary = metricSummary(published, definition.id); const Icon = icons[index]; return <div className={`insight-stat stat-${definition.id}`} key={definition.id}><span><Icon size={18} />{definition.label}</span><strong>{number(summary.value)}</strong></div>; })}
-    </section>
-    <details className="metric-methodology"><summary>统计口径</summary><p>上方概览为全部已采集内容的最新累计值，不限本月；下方趋势可独立选择日期范围。人数为各篇文章人数相加，未跨文章去重；次数为最近累计值之和。缺失指标不计为零。</p><p>{cards.map(definition => `${definition.label}：覆盖 ${metricSummary(published, definition.id).coverage} 篇`).join(' · ')}</p></details>
-    <details className="analytics-disclosure"><summary><span><TrendingUp size={17} />数据分析<small>每日阅读与日期详情</small></span><ChevronRight size={16} /></summary><div className="insight-grid">
+    {!hideSummary && <>
+      <section className="insight-metrics" aria-label="公众号内容统计">
+        <div className="insight-stat"><span><BookOpenText size={18} />已发表文章</span><strong>{items.filter(item => item.pageType === 'published').length}</strong></div>
+        {cards.map((definition, index) => { const summary = metricSummary(published, definition.id); const Icon = icons[index]; return <div className={`insight-stat stat-${definition.id}`} key={definition.id}><span><Icon size={18} />{definition.label}</span><strong>{number(summary.value)}</strong></div>; })}
+      </section>
+      <details className="metric-methodology"><summary>统计口径</summary><p>上方概览为全部已采集内容的最新累计值，不限本月；下方趋势可独立选择日期范围。人数为各篇文章人数相加，未跨文章去重；次数为最近累计值之和。缺失指标不计为零。</p><p>{cards.map(definition => `${definition.label}：覆盖 ${metricSummary(published, definition.id).coverage} 篇`).join(' · ')}</p></details>
+    </>}
+    <details className="analytics-disclosure" open={hideSummary || undefined}><summary><span><TrendingUp size={17} />数据分析<small>每日阅读与日期详情</small></span><ChevronRight size={16} /></summary><div className="insight-grid">
       <section className="insight-panel trend-panel">
         <header className="insight-heading"><div><h2>每日阅读趋势</h2><p>{activeMode === 'daily' ? '按统计日期汇总已采集数据' : '按日期汇总各篇文章当天最后一次累计读数'}</p></div><TrendingUp size={22} /></header>
         <div className="trend-controls"><div className="period-tabs" aria-label="统计方式">{[['daily','当天阅读'],['cumulative','累计阅读']].map(([value,text]) => <button key={value} aria-pressed={activeMode===value} className={activeMode===value?'active':''} onClick={()=>setMode(value)}>{text}</button>)}</div><div className="period-tabs" aria-label="趋势时间范围">{[[7,'7 天'],[30,'30 天'],[90,'90 天'],[0,'全部历史'],['custom','自定义']].map(([value,text])=><button key={value} aria-pressed={days===value} className={days===value?'active':''} onClick={()=>{setDays(value);if(value==='custom'){setStartDate(startDate || daily[0]?.day || '');setEndDate(endDate || daily.at(-1)?.day || '');}}}>{text}</button>)}</div></div>
