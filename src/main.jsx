@@ -1018,7 +1018,7 @@ function UpdateSection({ notify }) {
   const badge = status?.updateAvailable ? '有新版本' : status?.remote ? '已是最新' : '未检查';
   return <section className="settings-section update-section">
     <div className="settings-heading">
-      <div><h2>软件更新</h2><p>检查 GitHub 上的新版本；在 git 部署下可一键拉取、重建并重启。数据目录不会被覆盖。</p></div>
+      <div><h2>软件更新</h2><p>检查远程版本（含国内镜像回退）；git / Docker Compose 部署都可一键更新。数据目录不会被覆盖。</p></div>
       <span className={`account-state ${status?.updateAvailable ? '' : status?.remote ? 'is-connected' : ''}`}><i />{badge}</span>
     </div>
     {loading ? <div className="empty-small"><LoaderCircle size={16} className="spin" />正在读取更新状态…</div> : <>

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import {
   compareSemver,
   detectUpdateCapability,
+  fetchRemoteVersion,
   readPackageVersion,
   createUpdateService,
 } from './app-update.js';
@@ -21,12 +22,50 @@ test('detectUpdateCapability recognizes git and docker modes', () => {
   try {
     assert.equal(detectUpdateCapability(dir, {}).mode, 'unknown');
     mkdirSync(join(dir, '.git'));
-    assert.deepEqual(detectUpdateCapability(dir, {}).canApply, true);
+    assert.equal(detectUpdateCapability(dir, {}).canApply, true);
     assert.equal(detectUpdateCapability(dir, { WECHAT_UPDATE_IN_DOCKER: '1' }).canApply, false);
     assert.equal(detectUpdateCapability(dir, { WECHAT_UPDATE_IN_DOCKER: '1', UPDATE_ALLOW_DOCKER: 'true' }).canApply, true);
+    writeFileSync(join(dir, 'docker-compose.prod.yml'), 'services: {}\n');
+    const compose = detectUpdateCapability('/app', {
+      WECHAT_UPDATE_IN_DOCKER: '1',
+      UPDATE_SOURCE_DIR: dir,
+      UPDATE_COMPOSE_FILE: 'docker-compose.prod.yml',
+      DOCKER_HOST: 'unix:///var/run/docker.sock',
+    });
+    assert.equal(compose.mode, 'docker-compose');
+    assert.equal(compose.canApply, true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('fetchRemoteVersion falls back across mirrors when GitHub fails', async () => {
+  const calls = [];
+  const fetchImpl = async url => {
+    calls.push(String(url));
+    if (String(url).includes('api.github.com')) {
+      throw new Error('fetch failed');
+    }
+    if (String(url).includes('raw.githubusercontent.com')) {
+      return new Response('nope', { status: 502 });
+    }
+    if (String(url).includes('cdn.jsdelivr.net')) {
+      return new Response(JSON.stringify({ name: 'wechat-data-console', version: '2.1.1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    throw new Error(`unexpected ${url}`);
+  };
+  const remote = await fetchRemoteVersion({
+    repo: 'flow2dream/wechat-chapter',
+    branch: 'main',
+    fetchImpl,
+  });
+  assert.equal(remote.version, '2.1.1');
+  assert.match(remote.source, /jsdelivr/);
+  assert.ok(calls.some(url => url.includes('api.github.com')));
+  assert.ok(calls.some(url => url.includes('cdn.jsdelivr.net')));
 });
 
 test('createUpdateService tracks autoApply setting and up-to-date apply', async () => {
@@ -44,17 +83,17 @@ test('createUpdateService tracks autoApply setting and up-to-date apply', async 
     repo: 'flow2dream/wechat-chapter',
     branch: 'main',
     restart: () => {},
+    fetchImpl: async () => new Response(JSON.stringify({ version: '9.9.9' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    }),
   });
   assert.equal(service.status().autoApply, false);
   assert.equal(service.setAutoApply(true).autoApply, true);
   assert.equal(readPackageVersion(dir), '9.9.9');
 
-  // Mock remote by stubbing check via applying when already newest after injecting remote
-  service.status().remote = null;
   const checked = await service.check();
-  assert.ok(checked.remote?.version);
-  if (compareSemver(checked.localVersion, checked.remote.version) >= 0) {
-    await assert.rejects(() => service.apply(), error => error.code === 'UPDATE_UP_TO_DATE' || /最新版本/.test(error.message));
-  }
+  assert.equal(checked.remote?.version, '9.9.9');
+  await assert.rejects(() => service.apply(), error => error.code === 'UPDATE_UP_TO_DATE' || /最新版本/.test(error.message));
   rmSync(dir, { recursive: true, force: true });
 });

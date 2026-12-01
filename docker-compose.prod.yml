@@ -1,0 +1,30 @@
+services:
+  wechat-data:
+    build: .
+    image: wechat-data-console:${IMAGE_TAG:-2.1.1}
+    container_name: wechat-data-console
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3001
+      DATA_DIR: /data
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://bangnote.cn}
+      WECHAT_UPDATE_IN_DOCKER: "1"
+      UPDATE_SOURCE_DIR: /deploy
+      UPDATE_COMPOSE_FILE: docker-compose.prod.yml
+      UPDATE_GIT_MIRROR: ${UPDATE_GIT_MIRROR:-https://ghproxy.net/https://github.com/}
+    ports:
+      - "127.0.0.1:3001:3001"
+    volumes:
+      - /srv/wechat-data:/data
+      # 供容器内一键更新：拉取宿主机仓库并 docker compose 重建
+      - /opt/wechat-data-console:/deploy
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /usr/bin/docker:/usr/bin/docker:ro
+      - /usr/libexec/docker/cli-plugins:/usr/libexec/docker/cli-plugins:ro
+    group_add:
+      # 宿主机 `getent group docker` 的 GID；容器内才能访问 docker.sock
+      - ${DOCKER_GID:-983}
+    shm_size: "1gb"
