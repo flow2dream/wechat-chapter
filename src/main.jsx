@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Activity, ArrowUpRightFromSquare, BookOpenText, Check, ChevronDown, ChevronRight, CircleHelp,
-  Copy, DatabaseBackup, Download, Eye, Gauge, Globe2, Heart, Image as ImageIcon, Inbox, Layers3, LoaderCircle, LogOut, Menu,
+  ArrowUpCircle, Copy, DatabaseBackup, Download, Eye, Gauge, Globe2, Heart, Image as ImageIcon, Inbox, Layers3, LoaderCircle, LogOut, Menu,
   PanelLeftClose, Pencil, Plug, RefreshCw, Save, Search, Settings2, ShieldCheck, Terminal, Trash2, TrendingUp, Upload, X,
 } from 'lucide-react';
 import { marked } from 'marked';
@@ -752,6 +752,108 @@ function WechatCredentialSection({ notify }) {
   </section>;
 }
 
+function UpdateSection({ notify }) {
+  const [status, setStatus] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const refresh = async () => {
+    const data = await api('/update');
+    setStatus(data);
+    return data;
+  };
+  useEffect(() => {
+    let stopped = false;
+    setLoading(true);
+    refresh()
+      .catch(err => { if (!stopped) setError(err.message); })
+      .finally(() => { if (!stopped) setLoading(false); });
+    return () => { stopped = true; };
+  }, []);
+  useEffect(() => {
+    if (!status?.job || !['checking', 'applying', 'restarting'].includes(status.job.status)) return undefined;
+    const timer = window.setInterval(() => {
+      refresh().catch(() => {});
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [status?.job?.status]);
+  const runCheck = async () => {
+    setBusy('check'); setError('');
+    try {
+      const data = await api('/update/check', { method: 'POST', body: {} });
+      setStatus(data);
+      notify?.(data.updateAvailable ? `发现新版本 v${data.remote?.version}` : '当前已是最新版本');
+    } catch (err) {
+      setError(err.message);
+      notify?.(err.message, 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+  const runApply = async () => {
+    setBusy('apply'); setError('');
+    try {
+      const data = await api('/update/apply', { method: 'POST', body: {} });
+      setStatus(data);
+      notify?.('正在更新并重启服务，请稍后刷新页面');
+      window.setTimeout(() => {
+        window.location.reload();
+      }, 5000);
+    } catch (err) {
+      setError(err.message);
+      notify?.(err.message, 'error');
+      refresh().catch(() => {});
+    } finally {
+      setBusy('');
+    }
+  };
+  const toggleAuto = async event => {
+    const enabled = event.target.checked;
+    setBusy('auto'); setError('');
+    try {
+      const data = await api('/update/auto', { method: 'PUT', body: { enabled } });
+      setStatus(data);
+      notify?.(enabled ? '已开启自动更新' : '已关闭自动更新');
+    } catch (err) {
+      setError(err.message);
+      notify?.(err.message, 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+  const applying = busy === 'apply' || status?.job?.status === 'applying' || status?.job?.status === 'restarting';
+  const badge = status?.updateAvailable ? '有新版本' : status?.remote ? '已是最新' : '未检查';
+  return <section className="settings-section update-section">
+    <div className="settings-heading">
+      <div><h2>软件更新</h2><p>检查 GitHub 上的新版本；在 git 部署下可一键拉取、重建并重启。数据目录不会被覆盖。</p></div>
+      <span className={`account-state ${status?.updateAvailable ? '' : status?.remote ? 'is-connected' : ''}`}><i />{badge}</span>
+    </div>
+    {loading ? <div className="empty-small"><LoaderCircle size={16} className="spin" />正在读取更新状态…</div> : <>
+      <div className="update-version-row">
+        <div><span className="update-label">当前版本</span><strong>v{status?.localVersion || '—'}</strong></div>
+        <div><span className="update-label">最新版本</span><strong>{status?.remote?.version ? `v${status.remote.version}` : '—'}</strong></div>
+        <div><span className="update-label">来源</span><strong>{status?.repo || '—'}/{status?.branch || 'main'}</strong></div>
+      </div>
+      <label className="update-auto-toggle">
+        <input type="checkbox" checked={Boolean(status?.autoApply)} disabled={Boolean(busy) || !status?.capability?.canApply} onChange={toggleAuto} />
+        <span>有新版本时自动更新（定时检查，约每 {status?.checkHours ?? 6} 小时）</span>
+      </label>
+      {!status?.capability?.canApply && <p className="settings-data-note">{status?.capability?.reason || '当前环境不支持就地更新。'}</p>}
+      {status?.job?.phase && <p className="settings-data-note">进度：{status.job.phase}</p>}
+      {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
+      {status?.job?.error && !error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{status.job.error}</span></div>}
+      <div className="settings-data-actions update-actions">
+        <button type="button" className="button secondary-button" onClick={runCheck} disabled={Boolean(busy) || applying}><RefreshCw size={14} className={busy === 'check' ? 'spin' : ''} />检查更新</button>
+        <button type="button" className="button primary-button" onClick={runApply} disabled={!status?.updateAvailable || !status?.capability?.canApply || Boolean(busy) || applying}>
+          {applying ? <LoaderCircle size={14} className="spin" /> : <ArrowUpCircle size={14} />}
+          {applying ? '更新中…' : '立即更新'}
+        </button>
+      </div>
+      {status?.remote?.htmlUrl && <p className="settings-data-note">发布说明：<a href={status.remote.htmlUrl} target="_blank" rel="noreferrer">{status.remote.htmlUrl}</a></p>}
+    </>}
+  </section>;
+}
+
 function MigrationSection({ notify }) {
   const [file, setFile] = useState(null);
   const [importing, setImporting] = useState(false);
@@ -827,6 +929,7 @@ function SettingsPage({ mcpInfo, account, onAccountSaved, notify, onOpenLogs }) 
       <div className="settings-main">
         <AccountSection account={account} onSaved={onAccountSaved} notify={notify} />
         <WechatCredentialSection notify={notify} />
+        <UpdateSection notify={notify} />
         <MigrationSection notify={notify} />
         <section className="settings-section">
           <div className="settings-heading"><div><h2>高级备份</h2><p>需要单独拿走 JSON 或 SQLite 时再用；换机器优先用上方迁移包。</p></div><DatabaseBackup size={17} /></div>
