@@ -8,9 +8,11 @@ import {fileURLToPath} from 'node:url';
 import {PluginRegistry} from './plugin-registry.js';
 import {WechatPublisher} from './wechat-publisher.js';
 import {createAgentService,recoverInterruptedWorkflows} from './agent.js';
+import {drawConceptPng} from './illustration.js';
 
 const projectRoot=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j9ZkAAAAASUVORK5CYII=','base64');
+const coverPng=drawConceptPng({width:400,height:220,label:'COVER'});
 const article={title:'发布链路文章',digest:'摘要',content:'## 实践\n\n保留 12 个案例。',author:'稿序编辑部'};
 
 // The store module is bound to DATA_DIR at import time, so each database case runs in its own process.
@@ -185,7 +187,7 @@ test('publisher uses the article cover, passes comment settings and falls back t
   const bare=new WechatPublisher({appId:'id',appSecret:'secret',fetchImpl:async()=>({ok:true,json:async()=>({access_token:'token'})})});
   await assert.rejects(bare.execute('createDraft',{article}),/缺少草稿封面/);
 
-  const cover=await publisher.execute('uploadCover',{buffer:png});
+  const cover=await publisher.execute('uploadCover',{buffer:coverPng});
   assert.deepEqual(cover,{mediaId:'cover-media',url:'https://mmbiz.qpic.cn/demo/cover',mode:'live'});
   assert.equal(formPosts,1);
 });

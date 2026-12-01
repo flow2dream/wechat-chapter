@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { drawConceptPng } from './illustration.js';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -211,7 +212,7 @@ test('uploading the first cover makes it the default and marks the publisher rea
     assert.equal(before.ready, false);
     assert.equal(before.thumbMediaIdConfigured, false);
 
-    const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(16, 1)]);
+    const png = drawConceptPng({ width: 400, height: 220, label: 'COVER' });
     const uploaded = await fetch(`${base}/api/wechat/cover?name=cover.png`, {
       method: 'POST',
       headers: { 'Content-Type': 'image/png' },
@@ -282,7 +283,7 @@ test('editing a pending submission changes the approved draft content', async ()
 });
 
 test('MCP can upload a cover by base64 and bind it when submitting', async () => {
-  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j9ZkAAAAASUVORK5CYII=', 'base64');
+  const png = drawConceptPng({ width: 400, height: 220, label: 'AGENT' });
   await withDraftServer(async ({ base }) => {
     const uploaded = await (await fetch(`${base}/mcp`, {
       method: 'POST',

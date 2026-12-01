@@ -14,13 +14,64 @@ function validateHttpsImageUrl(value) {
   return url;
 }
 
+function isPng(buffer) {
+  return Buffer.isBuffer(buffer) && buffer.length >= 8
+    && buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+}
+
+function isJpeg(buffer) {
+  return Buffer.isBuffer(buffer) && buffer.length >= 3
+    && buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255;
+}
+
 function assertPngOrJpeg(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 12) throw new Error('图片须为 8MB 以内的 PNG/JPEG');
   if (buffer.length > 8 * 1024 * 1024) throw new Error('图片须为 8MB 以内的 PNG/JPEG');
-  const png = buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-  const jpeg = buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255;
-  if (!png && !jpeg) throw new Error('仅接受 PNG/JPEG 图片');
+  if (!isPng(buffer) && !isJpeg(buffer)) throw new Error('仅接受 PNG/JPEG 图片');
   return buffer;
+}
+
+/** 读取 PNG/JPEG 宽高；损坏或不支持的结构会抛错。 */
+export function readImageDimensions(buffer) {
+  assertPngOrJpeg(buffer);
+  if (isPng(buffer)) {
+    if (buffer.length < 24 || buffer.subarray(12, 16).toString('ascii') !== 'IHDR') {
+      throw new Error('PNG 图片损坏，无法读取尺寸');
+    }
+    return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20), format: 'png' };
+  }
+  // JPEG：扫描 SOF0/SOF2 标记拿宽高。
+  let offset = 2;
+  while (offset + 9 < buffer.length) {
+    if (buffer[offset] !== 0xff) { offset += 1; continue; }
+    const marker = buffer[offset + 1];
+    if (marker === 0xd9 || marker === 0xda) break;
+    const size = buffer.readUInt16BE(offset + 2);
+    if (size < 2 || offset + 2 + size > buffer.length) break;
+    if ((marker >= 0xc0 && marker <= 0xc3) || (marker >= 0xc5 && marker <= 0xc7)
+      || (marker >= 0xc9 && marker <= 0xcb) || (marker >= 0xcd && marker <= 0xcf)) {
+      return {
+        height: buffer.readUInt16BE(offset + 5),
+        width: buffer.readUInt16BE(offset + 7),
+        format: 'jpeg',
+      };
+    }
+    offset += 2 + size;
+  }
+  throw new Error('JPEG 图片损坏，无法读取尺寸');
+}
+
+/**
+ * 封面额外校验：微信永久素材会拒绝过小/损坏图（常见 40113）。
+ * 建议 900×500；硬门槛避免 1×1 冒烟图进入封面库。
+ */
+export function assertCoverImage(buffer, { minWidth = 200, minHeight = 170 } = {}) {
+  assertPngOrJpeg(buffer);
+  const { width, height, format } = readImageDimensions(buffer);
+  if (width < minWidth || height < minHeight) {
+    throw new Error(`封面过小（${width}×${height}），至少 ${minWidth}×${minHeight}，建议 900×500 的 ${format.toUpperCase()}`);
+  }
+  return { buffer, width, height, format };
 }
 
 export function decodeBase64Image(imageBase64) {

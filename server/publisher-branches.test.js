@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WechatPublisher } from './wechat-publisher.js';
 import { createAgentService, recoverInterruptedWorkflows } from './agent.js';
+import { drawConceptPng } from './illustration.js';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j9ZkAAAAASUVORK5CYII=', 'base64');
+const coverPng = drawConceptPng({ width: 400, height: 220, label: 'COVER' });
 const jpeg = Buffer.concat([Buffer.from([255, 216, 255]), Buffer.from('jpeg-fixture-body')]);
 const article = { title: '标题', author: '作者', digest: '摘要', content: '## 正文\n\n内容。' };
 
@@ -230,18 +232,18 @@ test('uploadCover enforces size, magic bytes and WeChat acceptance', async () =>
   });
   await assert.rejects(publisher.execute('uploadCover', { buffer: Buffer.alloc(0) }), /8MB 以内的 PNG\/JPEG/);
   await assert.rejects(publisher.execute('uploadCover', { buffer: Buffer.alloc(11) }), /8MB 以内的 PNG\/JPEG/);
-  await assert.rejects(publisher.execute('uploadCover', { buffer: Buffer.from('this is not an image at all') }), /仅支持 PNG\/JPEG/);
+  await assert.rejects(publisher.execute('uploadCover', { buffer: Buffer.from('this is not an image at all') }), /仅接受 PNG\/JPEG|仅支持 PNG\/JPEG/);
   await assert.rejects(publisher.execute('uploadCover', { buffer: Buffer.alloc(8 * 1024 * 1024 + 1) }), /8MB 以内/);
+  await assert.rejects(publisher.execute('uploadCover', { buffer: png }), /封面过小/);
+  await assert.rejects(publisher.execute('uploadCover', { buffer: jpeg }), /JPEG 图片损坏|封面过小/);
 
-  const uploadedPng = await publisher.execute('uploadCover', { buffer: png });
+  const uploadedPng = await publisher.execute('uploadCover', { buffer: coverPng });
   assert.equal(uploadedPng.mediaId, 'cover-1');
   // http 一律升级到 https
   assert.equal(uploadedPng.url, 'https://mmbiz.qpic.cn/x');
-  const uploadedJpeg = await publisher.execute('uploadCover', { buffer: jpeg });
-  assert.equal(uploadedJpeg.mediaId, 'cover-1');
 
   const formPosts = requests.filter(item => item.url.includes('add_material'));
-  assert.equal(formPosts.length, 2);
+  assert.equal(formPosts.length, 1);
   assert.ok(formPosts[0].options.body instanceof FormData);
 
   // 微信拒绝时必须把原因透出
@@ -249,13 +251,13 @@ test('uploadCover enforces size, magic bytes and WeChat acceptance', async () =>
     if (url.pathname.endsWith('/token')) return ok({ access_token: 't' });
     return ok({ errcode: 40004, errmsg: 'invalid file type' });
   });
-  await assert.rejects(rejected.publisher.execute('uploadCover', { buffer: png }), /invalid file type/);
+  await assert.rejects(rejected.publisher.execute('uploadCover', { buffer: coverPng }), /invalid file type/);
   // 成功但缺 media_id 也是失败
   const noId = publisherWith(url => {
     if (url.pathname.endsWith('/token')) return ok({ access_token: 't' });
     return ok({ errcode: 0 });
   });
-  await assert.rejects(noId.publisher.execute('uploadCover', { buffer: png }), /封面素材上传失败/);
+  await assert.rejects(noId.publisher.execute('uploadCover', { buffer: coverPng }), /封面素材上传失败/);
 });
 
 test('an unsupported publisher action is rejected explicitly', async () => {
