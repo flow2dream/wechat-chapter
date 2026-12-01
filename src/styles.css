@@ -2257,6 +2257,10 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .cover-manager-meta strong, .media-library-meta strong { color: #2d4a39; font-size: 13px; }
 .cover-manager-meta span, .media-library-meta span { color: #8b9890; font-size: 11px; line-height: 1.5; }
 .cover-manager-actions, .media-library-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.media-page-stack { display: flex; flex-direction: column; gap: 16px; }
+.media-page-stack .cover-manager-section,
+.media-page-stack .media-body-section { margin: 0; }
+.media-body-empty { margin-top: 8px; }
 .media-page-layout { display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); gap: 16px; align-items: start; }
 .media-page-list, .media-page-detail { margin: 0; }
 .media-page-items { display: grid; gap: 8px; max-height: min(70vh, 720px); overflow: auto; }
