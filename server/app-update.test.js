@@ -68,6 +68,44 @@ test('fetchRemoteVersion falls back across mirrors when GitHub fails', async () 
   assert.ok(calls.some(url => url.includes('cdn.jsdelivr.net')));
 });
 
+test('fetchRemoteVersion picks the newest version when some mirrors are stale', async () => {
+  const fetchImpl = async url => {
+    const text = String(url);
+    if (text.includes('/releases/latest')) {
+      return new Response('{"message":"Not Found"}', { status: 404, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (text.includes('/contents/package.json')) {
+      return new Response(JSON.stringify({ version: '2.1.2' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (text.includes('raw.githubusercontent.com')) {
+      return new Response(JSON.stringify({ version: '2.1.1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (text.includes('cdn.jsdelivr.net')) {
+      return new Response(JSON.stringify({ version: '2.1.0' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (text.includes('fastly.jsdelivr.net') || text.includes('ghproxy.net')) {
+      return new Response('nope', { status: 502 });
+    }
+    throw new Error(`unexpected ${url}`);
+  };
+  const remote = await fetchRemoteVersion({
+    repo: 'flow2dream/wechat-chapter',
+    branch: 'main',
+    fetchImpl,
+  });
+  assert.equal(remote.version, '2.1.2');
+  assert.equal(remote.source, 'github-contents');
+});
+
 test('createUpdateService tracks autoApply setting and up-to-date apply', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'update-svc-'));
   const settings = new Map();

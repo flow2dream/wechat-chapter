@@ -115,7 +115,13 @@ export async function fetchRemoteVersion({
     }
   };
 
-  const release = await trySource('github-release', async () => {
+  const candidates = [];
+  const remember = remote => {
+    if (remote?.version) candidates.push(remote);
+    return remote;
+  };
+
+  remember(await trySource('github-release', async () => {
     const { response, json } = await fetchJson(`https://api.github.com/repos/${repo}/releases/latest`, {
       headers: apiHeaders,
       timeoutMs,
@@ -132,29 +138,58 @@ export async function fetchRemoteVersion({
       htmlUrl: json.html_url ?? `https://github.com/${repo}/releases`,
       sha: json.target_commitish ?? '',
     };
-  });
-  if (release) return release;
+  }));
 
+  // Contents API 通常比 raw / jsDelivr 更新鲜，优先尝试；国内偶发 raw/CDN 仍返回旧 package.json。
+  remember(await trySource('github-contents', async () => {
+    const { response, json } = await fetchJson(
+      `https://api.github.com/repos/${repo}/contents/package.json?ref=${encodeURIComponent(branch)}`,
+      {
+        headers: {
+          ...apiHeaders,
+          Accept: 'application/vnd.github.raw',
+          'Cache-Control': 'no-cache',
+        },
+        timeoutMs,
+        fetchImpl,
+      },
+    );
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return packageFromJson(json, {
+      source: 'github-contents',
+      htmlUrl: `https://github.com/${repo}/tree/${branch}`,
+    });
+  }));
+
+  const cacheBust = `t=${Date.now()}`;
   const packageUrls = [
-    ['raw.githubusercontent', `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/package.json`],
+    ['raw.githubusercontent', `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/package.json?${cacheBust}`],
     ['cdn.jsdelivr', `https://cdn.jsdelivr.net/gh/${repo}@${encodeURIComponent(branch)}/package.json`],
     ['fastly.jsdelivr', `https://fastly.jsdelivr.net/gh/${repo}@${encodeURIComponent(branch)}/package.json`],
-    ['ghproxy-raw', `https://ghproxy.net/https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/package.json`],
+    ['ghproxy-raw', `https://ghproxy.net/https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/package.json?${cacheBust}`],
   ];
 
   for (const [label, url] of packageUrls) {
-    const result = await trySource(label, async () => {
-      const { response, json } = await fetchJson(url, { headers: ua, timeoutMs, fetchImpl });
+    remember(await trySource(label, async () => {
+      const { response, json } = await fetchJson(url, {
+        headers: { ...ua, 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
+        timeoutMs,
+        fetchImpl,
+      });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return packageFromJson(json, {
         source: label === 'raw.githubusercontent' ? 'branch' : `mirror:${label}`,
         htmlUrl: `https://github.com/${repo}/tree/${branch}`,
       });
-    });
-    if (result) return result;
+    }));
   }
 
-  throw new Error(`读取远程版本失败（已尝试多个源）。${errors.join('；')}。可配置 GITHUB_TOKEN，或检查服务器出网。`);
+  if (!candidates.length) {
+    throw new Error(`读取远程版本失败（已尝试多个源）。${errors.join('；')}。可配置 GITHUB_TOKEN，或检查服务器出网。`);
+  }
+
+  // 取各源里最高的 semver，避免命中仍缓存旧版本的 raw / jsDelivr 后误判「已是最新」。
+  return candidates.reduce((best, item) => (compareSemver(best.version, item.version) < 0 ? item : best));
 }
 
 async function runCommand(command, args, { cwd, onLog, env = process.env } = {}) {
