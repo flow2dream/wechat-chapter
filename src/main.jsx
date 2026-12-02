@@ -325,7 +325,7 @@ function OverviewPage({ overview, account, topArticles, analyticsItems, status, 
           : <StatCard label="分享" value={metrics.shares?.value} note={coverage(metrics.shares)} icon={TrendingUp} tone="orange" />}
         <StatCard label="点赞" value={metrics.likes?.value} note={hasReads ? `分享 ${metrics.shares?.value?.toLocaleString('zh-CN') ?? '—'}` : coverage(metrics.likes)} icon={Heart} tone="purple" />
       </div>
-      <div className="overview-analytics"><WechatAnalytics items={analyticsItems} hideSummary refreshKey={`${overview?.latestCapturedAt ?? ''}:${overview?.snapshots ?? ''}`} /></div>
+      <div className="overview-analytics"><WechatAnalytics items={analyticsItems} hideSummary variant="overview" refreshKey={`${overview?.latestCapturedAt ?? ''}:${overview?.snapshots ?? ''}`} /></div>
       <div className="dashboard-grid">
         <section className="content-section topic-section">
           <div className="section-heading"><div><div className="eyebrow">阅读排行</div><h2>阅读最高的文章</h2></div><button className="text-action" onClick={() => onNavigate('articles')}>全部文章<ChevronRight size={15} /></button></div>
@@ -1017,8 +1017,8 @@ function CoverManagerSection({ notify, onChanged }) {
             <span>{synced ? '已同步微信' : '仅本机'}{isDefault(item) ? ' · 默认' : ''}</span>
           </div>
           <div className="cover-manager-actions">
-            <button type="button" className="button secondary-button" disabled={Boolean(busy) || isDefault(item)} onClick={() => setDefault(item)}>{busy === key ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}设为默认</button>
-            <button type="button" className="button secondary-button danger-quiet" disabled={Boolean(busy)} onClick={() => remove(item)}>{busy === `del-${key}` ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}删除</button>
+            <button type="button" className="button secondary-button" disabled={Boolean(busy) || isDefault(item)} onClick={() => setDefault(item)} title="设为默认">{busy === key ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}<span>默认</span></button>
+            <button type="button" className="button secondary-button danger-quiet" disabled={Boolean(busy)} onClick={() => remove(item)} title="删除">{busy === `del-${key}` ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}<span>删除</span></button>
           </div>
         </article>;
       })}</div>
@@ -1158,13 +1158,13 @@ function MediaPage({ notify }) {
         </div>
         {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
         {loading ? <div className="empty-small"><LoaderCircle size={16} className="spin" />正在读取素材…</div>
-          : bodyItems.length ? <div className="media-page-layout">
+          : bodyItems.length ? <div className="media-page-layout is-gallery">
             <section className="media-page-list" aria-label="正文图片列表">
-              <div className="settings-heading"><div><h2>全部正文图片</h2><p>共 {bodyItems.length} 张</p></div><span className="count-label">{bodyItems.length}</span></div>
-              <div className="media-page-items">{bodyItems.map(item => (
-                <button type="button" key={item.id} className={`media-page-item ${selectedId === item.id ? 'is-selected' : ''}`} onClick={() => setSelectedId(item.id)}>
-                  <span className="media-page-item-thumb"><img src={item.url} alt="" /></span>
-                  <span className="media-page-item-copy"><strong>{item.name || '未命名图片'}</strong><small>{formatBytes(item.size)} · {item.source || '本机'}</small></span>
+              <div className="settings-heading"><div><h2>全部正文图片</h2><p>共 {bodyItems.length} 张 · 点选后可编辑</p></div><span className="count-label">{bodyItems.length}</span></div>
+              <div className="media-page-grid">{bodyItems.map(item => (
+                <button type="button" key={item.id} className={`media-page-tile ${selectedId === item.id ? 'is-selected' : ''}`} onClick={() => setSelectedId(item.id)} title={item.name || '未命名图片'}>
+                  <span className="media-page-tile-thumb"><img src={item.url} alt="" /></span>
+                  <span className="media-page-tile-copy"><strong>{item.name || '未命名图片'}</strong></span>
                 </button>
               ))}</div>
             </section>
@@ -1181,13 +1181,42 @@ function MediaPage({ notify }) {
                   <button type="button" className="button secondary-button" disabled={Boolean(busy)} onClick={copyMarkdown}><Copy size={14} />复制 Markdown</button>
                   <button type="button" className="button secondary-button danger-quiet" disabled={Boolean(busy)} onClick={remove}>{busy === 'delete' ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}删除</button>
                 </div>
-              </> : <div className="empty-small">选择左侧一张图片进行预览和编辑。</div>}
+              </> : <div className="empty-small">选择上方一张图片进行预览和编辑。</div>}
             </section>
           </div>
             : <div className="empty-state media-body-empty"><div className="empty-icon"><ImageIcon size={22} /></div><strong>还没有正文图片</strong><span>上传 PNG/JPEG 后可在待审核正文中插入；通过审核写入草稿箱时会同步到微信。</span></div>}
       </section>
     </div>
   </div>;
+}
+
+function updateProgressPercent(job, capabilityMode) {
+  const status = String(job?.status || '');
+  const phase = String(job?.phase || '');
+  if (status === 'checking') return { percent: 12, indeterminate: true, label: phase || '正在检查远程版本' };
+  if (!['applying', 'restarting'].includes(status) && !phase) return null;
+  const docker = {
+    '准备更新': 8,
+    '拉取代码': 22,
+    '重建 Docker 镜像': 58,
+    '切换到新容器': 82,
+    '容器已切换，服务即将就绪': 96,
+  };
+  const git = {
+    '准备更新': 8,
+    '拉取代码': 24,
+    '安装依赖': 48,
+    '构建前端': 72,
+    '即将重启服务': 92,
+  };
+  const map = capabilityMode === 'docker-compose' ? docker : git;
+  let percent = map[phase];
+  if (percent == null) {
+    if (status === 'restarting') percent = 96;
+    else if (status === 'applying') percent = 30;
+    else percent = 10;
+  }
+  return { percent, indeterminate: false, label: phase || (status === 'restarting' ? '即将就绪' : '更新中') };
 }
 
 function UpdateSection({ notify }) {
@@ -1260,6 +1289,12 @@ function UpdateSection({ notify }) {
     }
   };
   const applying = busy === 'apply' || status?.job?.status === 'applying' || status?.job?.status === 'restarting';
+  const checking = busy === 'check' || status?.job?.status === 'checking';
+  const progress = updateProgressPercent(
+    checking && status?.job?.status !== 'checking' ? { status: 'checking', phase: '正在检查远程版本' } : status?.job,
+    status?.capability?.mode,
+  );
+  const showProgress = Boolean(progress && (applying || checking || status?.job?.phase));
   const badge = status?.updateAvailable ? '有新版本' : status?.remote ? '已是最新' : '未检查';
   return <section className="settings-section update-section">
     <div className="settings-heading">
@@ -1277,7 +1312,10 @@ function UpdateSection({ notify }) {
         <span>有新版本时自动更新（定时检查，约每 {status?.checkHours ?? 6} 小时）</span>
       </label>
       {!status?.capability?.canApply && <p className="settings-data-note">{status?.capability?.reason || '当前环境不支持就地更新。'}</p>}
-      {status?.job?.phase && <p className="settings-data-note">进度：{status.job.phase}</p>}
+      {showProgress && <div className={`update-progress ${progress.indeterminate ? 'is-indeterminate' : ''}`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.indeterminate ? undefined : progress.percent} aria-label={progress.label}>
+        <div className="update-progress-copy"><strong>{progress.label}</strong><span>{progress.indeterminate ? '检查中' : `${progress.percent}%`}</span></div>
+        <div className="update-progress-track"><i style={progress.indeterminate ? undefined : { width: `${progress.percent}%` }} /></div>
+      </div>}
       {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
       {status?.job?.error && !error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{status.job.error}</span></div>}
       <div className="settings-data-actions update-actions">
