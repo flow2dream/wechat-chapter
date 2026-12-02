@@ -35,7 +35,7 @@ description: >-
 ## 总流程（按顺序）
 
 ```text
-1. 读账号与数据  →  2. 拉热点 + 时间戳自检  →  3. 选题（或请用户点候选）
+1. 读账号与数据 + 复盘拒稿  →  2. 拉热点 + 时间戳自检  →  3. 选题（或请用户点候选）
         ↓
 4. 按六段式写正文（author=BANG）  →  5. 取源/生成配图并上传（封面必填）
         ↓
@@ -52,11 +52,13 @@ description: >-
 | --- | --- |
 | 账号定位 | `wechat_get_account` |
 | 整体数据 | `wechat_overview` |
+| 拒稿复盘 | `wechat_list_rejected_feedback`（原文 + 拒绝理由）；单篇再用 `wechat_get_submission` |
 | 高阅读 / 近期文 | `wechat_top_articles` / `wechat_list_articles`（`sort=published` 看近作） |
 | 发布器 | `wechat_publisher_status` |
 | 已有封面 | `wechat_list_covers` |
 
-记下：高阅读题材、近 10 篇标题（防重复）、可复用封面 id。
+记下：高阅读题材、近 10 篇标题（防重复）、可复用封面 id。  
+若有拒稿：吸收 `reviewNote` 后再写，**不要**原样重提同一篇或复用旧 `submissionId`。
 
 ### 1.1 BANG 选题边界（硬默认）
 
@@ -313,6 +315,7 @@ high detail, natural light
 ## 自检清单（提交前）
 
 - [ ] `author` = BANG  
+- [ ] 已复盘最近拒稿（若有），对照拒绝理由改写  
 - [ ] 时间戳自检完整；P0 或（用户已点选的）P1  
 - [ ] 题在 BANG 边界内；与近文不重复  
 - [ ] 六段式 + 1800–2400 字；标题/摘要合规  

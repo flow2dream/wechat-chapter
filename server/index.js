@@ -960,7 +960,7 @@ app.get('/api/mcp', (_request, response) => {
   return response.json({
     name: 'wechat-data',
     version: serviceVersion,
-    instructions: '读取已采集的微信公众号文章数据，并可把文章提交到网页待审核队列；用户通过后才写入公众号草稿箱，不发布、不群发。',
+    instructions: '读取已采集的微信公众号文章数据，并可把文章提交到网页待审核队列；用户通过后才写入公众号草稿箱，不发布、不群发。写稿前可用 wechat_list_rejected_feedback / wechat_get_submission 复盘拒稿原文与拒绝理由。',
     recommended: 'http',
     transports: {
       http: { url: httpUrl, type: 'streamable-http' },

@@ -26,8 +26,8 @@ test('tools/list exposes WeChat data tools and the draft upload tool', async () 
   const response = await server.handle({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
   assert.deepEqual(response.result.tools.map(tool => tool.name).sort(), names);
   assert.deepEqual(names, [
-    'wechat_get_account', 'wechat_get_article', 'wechat_list_articles', 'wechat_list_covers',
-    'wechat_list_drafts', 'wechat_list_submissions', 'wechat_list_sync_runs', 'wechat_overview',
+    'wechat_get_account', 'wechat_get_article', 'wechat_get_submission', 'wechat_list_articles', 'wechat_list_covers',
+    'wechat_list_drafts', 'wechat_list_rejected_feedback', 'wechat_list_submissions', 'wechat_list_sync_runs', 'wechat_overview',
     'wechat_publisher_status', 'wechat_submit_draft', 'wechat_top_articles', 'wechat_trend',
     'wechat_upload_cover', 'wechat_upload_draft', 'wechat_upload_image',
   ]);
@@ -101,6 +101,54 @@ test('unknown tool names are reported instead of crashing', async () => {
   const response = await server.handle({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'nope', arguments: {} } });
   assert.equal(response.result.isError, true);
   assert.match(JSON.parse(response.result.content[0].text).error, /未知工具/);
+});
+
+test('rejected feedback tools return original article and review note', async () => {
+  const rejected = {
+    id: 'sub-1',
+    status: 'rejected',
+    reviewNote: '标题党，且缺少可核实来源',
+    rationale: '想蹭机器人热点',
+    createdAt: '2026-12-02T01:00:00.000Z',
+    reviewedAt: '2026-12-02T02:00:00.000Z',
+    article: {
+      title: '机器人爆了',
+      author: 'BANG',
+      digest: '摘要',
+      content: '## 开头\n\n正文内容',
+      cover: 'cover-1',
+    },
+  };
+  const calls = [];
+  const request = async (method, path) => {
+    calls.push({ method, path });
+    if (path.startsWith('/api/wechat/submissions?')) {
+      return { items: [rejected], counts: { pending: 0, uploaded: 0, rejected: 1 } };
+    }
+    if (path === '/api/wechat/submissions/sub-1') return rejected;
+    throw new Error(`unexpected ${method} ${path}`);
+  };
+  const server = createMcpServer({ tools: mcpTools });
+
+  const listed = await server.handle({
+    jsonrpc: '2.0', id: 20, method: 'tools/call',
+    params: { name: 'wechat_list_rejected_feedback', arguments: { limit: 3 } },
+  }, { request });
+  assert.equal(listed.result.isError, false);
+  const listedPayload = JSON.parse(listed.result.content[0].text);
+  assert.equal(listedPayload.items[0].id, 'sub-1');
+  assert.equal(listedPayload.items[0].reviewNote, '标题党，且缺少可核实来源');
+  assert.equal(listedPayload.items[0].article.content, '## 开头\n\n正文内容');
+  assert.match(calls[0].path, /status=rejected/);
+
+  const got = await server.handle({
+    jsonrpc: '2.0', id: 21, method: 'tools/call',
+    params: { name: 'wechat_get_submission', arguments: { submissionId: 'sub-1' } },
+  }, { request });
+  const gotPayload = JSON.parse(got.result.content[0].text);
+  assert.equal(gotPayload.feedback.rejected, true);
+  assert.match(gotPayload.feedback.reason, /标题党/);
+  assert.equal(gotPayload.article.title, '机器人爆了');
 });
 
 test('createApiRequest surfaces server error fields and parses JSON', async () => {
