@@ -95,7 +95,7 @@ function App() {
       api('/overview?days=30'),
       api('/wechat/articles?sort=reads&limit=6'),
       api('/wechat/content?limit=500'),
-      api('/wechat/sync-runs?limit=100'),
+      api('/wechat/sync-runs?limit=10'),
       api('/settings/account'),
       api('/mcp'),
       api('/health'),
@@ -839,7 +839,7 @@ function SyncPage({ runs, status, onRefresh, onCollect, onSaveSchedule, notify }
   const automation = status?.automation;
   const collectionRunning = status?.collection?.status === 'running' || automation?.running;
   const last = automation?.lastRun;
-  const lastLabel = !last ? '尚未运行' : last.status === 'succeeded' ? `成功 · ${last.itemCount ?? 0} 篇` : last.status === 'skipped' ? '跳过 · 已有采集在跑' : '失败';
+  const recentRuns = useMemo(() => (Array.isArray(runs) ? runs : []).slice(0, 10), [runs]);
   const [scheduleValue, setScheduleValue] = useState('60');
   const [scheduleUnit, setScheduleUnit] = useState('minutes');
   const [savingSchedule, setSavingSchedule] = useState(false);
@@ -864,12 +864,12 @@ function SyncPage({ runs, status, onRefresh, onCollect, onSaveSchedule, notify }
     finally { setSavingSchedule(false); }
   };
   return <>
-    <SectionTitle title="采集记录" subtitle="定时采集设置，以及每次读取或导入的留痕" action={<div className="wechat-toolbar-actions"><button className="button secondary-button" onClick={onRefresh}><RefreshCw size={14} />刷新</button>{runs.length > 0 && <button className="button primary-button" onClick={onCollect}><Download size={14} />去采集</button>}</div>} />
-    <div className="sync-status-line"><span className={status.loggedIn ? 'online-label' : 'offline-label'}><i />{status.loggedIn ? '后台已登录' : '后台未登录'}</span><span>最近 {runs.length} 次记录</span></div>
+    <SectionTitle title="采集记录" subtitle="定时采集设置，以及最近 10 次读取或导入留痕" action={<div className="wechat-toolbar-actions"><button className="button secondary-button" onClick={onRefresh}><RefreshCw size={14} />刷新</button>{recentRuns.length > 0 && <button className="button primary-button" onClick={onCollect}><Download size={14} />去采集</button>}</div>} />
+    <div className="sync-status-line"><span className={status.loggedIn ? 'online-label' : 'offline-label'}><i />{status.loggedIn ? '后台已登录' : '后台未登录'}</span><span>最近 {recentRuns.length} 次记录</span></div>
     <section className="settings-section">
       <div className="settings-heading"><div><h2>定时采集</h2><p>服务运行期间自动读取「已发表文章」。</p></div><span className={`account-state ${automation?.enabled ? 'is-connected' : ''} ${collectionRunning ? 'is-running' : ''}`}><i />{automation?.enabled ? (collectionRunning ? '采集中' : '已开启') : '未开启'}</span></div>
       <CollectionLive collection={status?.collection} automation={automation} />
-      <div className="sync-summary-card"><div><span className="sync-summary-label">频率</span><strong>{automation?.enabled ? `每 ${formatInterval(automation.intervalMinutes)}` : '—'}</strong></div><div><span className="sync-summary-label">下次运行</span><strong>{automation?.nextRunAt ? formatDate(automation.nextRunAt) : '—'}</strong></div><div><span className="sync-summary-label">最近定时结果</span><strong>{lastLabel}</strong></div></div>
+      <div className="sync-summary-card"><div><span className="sync-summary-label">频率</span><strong>{automation?.enabled ? `每 ${formatInterval(automation.intervalMinutes)}` : '—'}</strong></div><div><span className="sync-summary-label">下次运行</span><strong>{automation?.nextRunAt ? formatDate(automation.nextRunAt) : '—'}</strong></div></div>
       <div className="schedule-editor">
         <div className="schedule-editor-copy"><span>采集间隔</span><small>5 分钟到 7 天，保存后重新计时。</small></div>
         <div className="schedule-editor-controls">
@@ -882,7 +882,7 @@ function SyncPage({ runs, status, onRefresh, onCollect, onSaveSchedule, notify }
       {scheduleError && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{scheduleError}</span></div>}
       {last?.error && <p className="settings-data-note">最近失败：{last.error}</p>}
     </section>
-    {runs.length ? <div className="sync-run-table"><div className="sync-run-head"><span>时间</span><span>页面</span><span>状态</span><span>发现</span><span>新增</span><span>更新</span><span>跳过</span></div>{runs.map(run => <div className="sync-run-row" key={run.id}><span>{formatDate(run.capturedAt ?? run.createdAt)}</span><span>{run.sourcePageTitle || pageTypeLabel(run.pageType)}</span><span className={`sync-status ${run.status}`}>{run.status === 'succeeded' ? '完成' : run.status === 'partial' ? '部分完成' : '失败'}</span><span>{run.itemCount ?? 0}</span><span>{run.insertedCount ?? 0}</span><span>{run.updatedCount ?? 0}</span><span>{run.skippedCount ?? 0}</span></div>)}</div> : <div className="empty-state"><div className="empty-icon"><Activity size={19} /></div><strong>还没有采集记录</strong><span>登录公众号后台采集，或导入 CSV/XLSX 后，这里会留下每次结果。</span><button className="button primary-button" onClick={onCollect}><Download size={15} />去采集</button></div>}
+    {recentRuns.length ? <div className="sync-run-table"><div className="sync-run-head"><span>时间</span><span>页面</span><span>状态</span><span>发现</span><span>新增</span><span>更新</span><span>跳过</span></div>{recentRuns.map(run => <div className="sync-run-row" key={run.id}><span>{formatDate(run.capturedAt ?? run.createdAt)}</span><span>{run.sourcePageTitle || pageTypeLabel(run.pageType)}</span><span className={`sync-status ${run.status}`}>{run.status === 'succeeded' ? '完成' : run.status === 'partial' ? '部分完成' : '失败'}</span><span>{run.itemCount ?? 0}</span><span>{run.insertedCount ?? 0}</span><span>{run.updatedCount ?? 0}</span><span>{run.skippedCount ?? 0}</span></div>)}</div> : <div className="empty-state"><div className="empty-icon"><Activity size={19} /></div><strong>还没有采集记录</strong><span>登录公众号后台采集，或导入 CSV/XLSX 后，这里会留下每次结果。</span><button className="button primary-button" onClick={onCollect}><Download size={15} />去采集</button></div>}
     <details className="settings-section sync-notes-disclosure"><summary><span>采集口径说明</span><ChevronDown size={15} /></summary><ul className="data-notes"><li>同一账号、同一文章按规范化链接识别；已有文章原位更新，历史快照保留。</li><li>本次没读取到的字段与指标保留原值，较旧的导入不会覆盖较新的数据。</li><li>不保存 Cookie、原始 HTML 或后台 token；只保存标题、链接、时间与统计指标。</li><li>微信后台统计有更新延迟，采集结果不等于实时数据。</li></ul></details>
   </>;
 }
