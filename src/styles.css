@@ -1141,10 +1141,13 @@ button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
 .trend-chart svg { display: block; width: 100%; overflow: visible; margin: 10px 0; }
 .trend-chart svg text { fill: #91a095; font-size: 10px; }
 .chart-gridline { stroke: #ebf0ec; stroke-dasharray: 4 5; }
-.chart-line { stroke: #3d8a68; stroke-width: 2.5; fill: none; stroke-linejoin: round; stroke-linecap: round; animation: chart-reveal .55s ease-out; }
+.chart-line { stroke: #2f7a58; stroke-width: 3; fill: none; stroke-linejoin: round; stroke-linecap: round; animation: chart-reveal .55s ease-out; }
+.trend-chart.is-emphasis .chart-line { stroke-width: 3.5; }
 @keyframes chart-reveal { from { opacity: 0; } to { opacity: 1; } }
-.chart-point { fill: #fff; stroke: #3d8a68; stroke-width: 2; }
+.chart-point { fill: #fff; stroke: #2f7a58; stroke-width: 2.25; }
+.trend-chart.is-emphasis .chart-point { stroke-width: 2.5; }
 .chart-cursor { stroke: #9dbbaa; stroke-dasharray: 4 4; }
+.chart-hint { margin: 8px 0 0; color: #8c9990; font-size: 11px; }
 .chart-empty { min-height: 280px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 13px; text-align: center; padding: 24px; color: #99aaa0; background: linear-gradient(#fff,#f9fbf9); border-radius: 10px; }
 .chart-empty strong { font-size: 14px; color: #60786a; font-weight: 500; }
 .chart-empty span { font-size: 12px; line-height: 1.8; max-width: 270px; }
@@ -2294,11 +2297,50 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .media-page-list, .media-page-detail { margin: 0; }
 .media-page-items { display: grid; gap: 8px; max-height: min(70vh, 720px); overflow: auto; }
 .media-page-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
-.media-page-tile { display: grid; gap: 6px; width: 100%; padding: 6px; border: 1px solid var(--line); border-radius: 9px; background: #fff; text-align: left; cursor: pointer; }
-.media-page-tile.is-selected { border-color: #4f8a63; box-shadow: 0 0 0 2px #e3f0e7; }
-.media-page-tile-thumb { aspect-ratio: 1.35; overflow: hidden; border-radius: 6px; background: #eef2ef; }
+.media-page-tile { display: grid; gap: 6px; width: 100%; padding: 6px; border: 1px solid var(--line); border-radius: 9px; background: #fff; text-align: left; position: relative; }
+.media-page-tile.is-editing { border-color: #4f8a63; box-shadow: 0 0 0 2px #e3f0e7; }
+.media-page-tile-thumb { position: relative; aspect-ratio: 1.35; overflow: hidden; border-radius: 6px; background: #eef2ef; }
 .media-page-tile-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.media-page-tile-actions {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px;
+  background: linear-gradient(180deg, #1c2b2288 0%, #1c2b22cc 100%);
+  opacity: 0;
+  transition: opacity .16s ease;
+}
+.media-page-tile:hover .media-page-tile-actions,
+.media-page-tile:focus-within .media-page-tile-actions { opacity: 1; }
+.media-page-tile-actions .button {
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 11px;
+  background: #fff;
+  border-color: transparent;
+}
 .media-page-tile-copy strong { display: block; color: #2d4a39; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.media-page-tile-copy small { color: #8b9890; font-size: 10px; }
+.media-page-tile-editor { display: grid; gap: 6px; }
+.media-page-tile-editor input {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 7px 8px;
+  background: #fff;
+  color: #2d4a39;
+  font: inherit;
+  font-size: 12px;
+}
+.media-page-tile-editor-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.media-page-tile-editor-actions .button { min-height: 28px; padding: 0 8px; font-size: 11px; }
+@media (hover: none) {
+  .media-page-tile-actions { opacity: 1; background: linear-gradient(180deg, transparent 35%, #1c2b22d0 100%); align-items: flex-end; }
+}
 .media-page-item { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 10px; align-items: center; width: 100%; padding: 8px; border: 1px solid var(--line); border-radius: 9px; background: #fff; text-align: left; cursor: pointer; }
 .media-page-item.is-selected { border-color: #4f8a63; box-shadow: 0 0 0 2px #e3f0e7; }
 .media-page-item-thumb { aspect-ratio: 1.4; overflow: hidden; border-radius: 6px; background: #eef2ef; }

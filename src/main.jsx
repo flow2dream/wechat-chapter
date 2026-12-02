@@ -1038,23 +1038,22 @@ function MediaPage({ notify }) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const [selectedId, setSelectedId] = useState('');
+  const [editingId, setEditingId] = useState('');
   const [draft, setDraft] = useState({ name: '', caption: '' });
   const [coverTick, setCoverTick] = useState(0);
   const bodyItems = useMemo(() => items.filter(item => !isCoverMediaSource(item.source)), [items]);
-  const selected = bodyItems.find(item => item.id === selectedId) || null;
+  const editing = bodyItems.find(item => item.id === editingId) || null;
 
   const refresh = async () => {
     const data = await api('/media');
-    const next = (data.items ?? []).filter(item => !isCoverMediaSource(item.source));
     const all = data.items ?? [];
     setItems(all);
-    setSelectedId(current => {
+    setEditingId(current => {
       const visible = all.filter(item => !isCoverMediaSource(item.source));
       if (current && visible.some(item => item.id === current)) return current;
-      return visible[0]?.id || '';
+      return '';
     });
-    return next;
+    return all.filter(item => !isCoverMediaSource(item.source));
   };
 
   useEffect(() => {
@@ -1067,12 +1066,12 @@ function MediaPage({ notify }) {
   }, [coverTick]);
 
   useEffect(() => {
-    if (!selected) {
+    if (!editing) {
       setDraft({ name: '', caption: '' });
       return;
     }
-    setDraft({ name: selected.name || '', caption: selected.caption || '' });
-  }, [selectedId, selected?.name, selected?.caption, selected?.updatedAt]);
+    setDraft({ name: editing.name || '', caption: editing.caption || '' });
+  }, [editingId, editing?.name, editing?.caption, editing?.updatedAt]);
 
   const upload = async event => {
     const file = event.target.files?.[0];
@@ -1087,7 +1086,7 @@ function MediaPage({ notify }) {
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || '图片上传失败');
       await refresh();
-      setSelectedId(result.id);
+      setEditingId(result.id);
       notify?.('图片已上传到本软件素材库');
     } catch (err) {
       setError(err.message);
@@ -1098,15 +1097,17 @@ function MediaPage({ notify }) {
     }
   };
 
-  const saveMeta = async () => {
-    if (!selected) return;
-    setBusy('save'); setError('');
+  const saveMeta = async item => {
+    const target = item || editing;
+    if (!target) return;
+    setBusy(`save-${target.id}`); setError('');
     try {
-      const updated = await api(`/media/${encodeURIComponent(selected.id)}`, {
+      const updated = await api(`/media/${encodeURIComponent(target.id)}`, {
         method: 'PATCH',
         body: { name: draft.name, caption: draft.caption },
       });
-      setItems(current => current.map(item => (item.id === updated.id ? { ...item, ...updated } : item)));
+      setItems(current => current.map(row => (row.id === updated.id ? { ...row, ...updated } : row)));
+      setEditingId('');
       notify?.('素材信息已保存');
     } catch (err) {
       setError(err.message);
@@ -1114,12 +1115,13 @@ function MediaPage({ notify }) {
     } finally { setBusy(''); }
   };
 
-  const remove = async () => {
-    if (!selected) return;
-    setBusy('delete'); setError('');
+  const remove = async item => {
+    if (!item) return;
+    setBusy(`delete-${item.id}`); setError('');
     try {
-      await api(`/media/${encodeURIComponent(selected.id)}`, { method: 'DELETE' });
-      setItems(current => current.filter(row => row.id !== selected.id));
+      await api(`/media/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+      setItems(current => current.filter(row => row.id !== item.id));
+      if (editingId === item.id) setEditingId('');
       notify?.('素材已删除');
     } catch (err) {
       setError(err.message);
@@ -1127,9 +1129,9 @@ function MediaPage({ notify }) {
     } finally { setBusy(''); }
   };
 
-  const copyMarkdown = async () => {
-    if (!selected) return;
-    const text = `![${draft.caption || draft.name || selected.name || '图片'}](${selected.url})`;
+  const copyMarkdown = async item => {
+    if (!item) return;
+    const text = `![${item.caption || item.name || '图片'}](${item.url})`;
     try {
       await navigator.clipboard.writeText(text);
       notify?.('Markdown 已复制，可粘贴到待审核正文');
@@ -1138,7 +1140,10 @@ function MediaPage({ notify }) {
     }
   };
 
-  const dirty = selected && (draft.name !== (selected.name || '') || draft.caption !== (selected.caption || ''));
+  const beginEdit = item => {
+    setEditingId(item.id);
+    setDraft({ name: item.name || '', caption: item.caption || '' });
+  };
 
   return <div className="wechat-page media-page">
     <SectionTitle
@@ -1149,7 +1154,7 @@ function MediaPage({ notify }) {
       <CoverManagerSection notify={notify} onChanged={() => setCoverTick(value => value + 1)} />
       <section className="settings-section media-body-section" aria-label="正文图片">
         <div className="settings-heading">
-          <div><h2>正文图片</h2><p>上传、预览并编辑名称与图注；可在待审核正文中插入。</p></div>
+          <div><h2>正文图片</h2><p>悬停图片即可复制、改名或删除；可在待审核正文中插入。</p></div>
           <label className={`button primary-button cover-upload-button ${busy === 'upload' ? 'is-busy' : ''}`}>
             {busy === 'upload' ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}
             {busy === 'upload' ? '上传中…' : '上传图片'}
@@ -1158,31 +1163,29 @@ function MediaPage({ notify }) {
         </div>
         {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
         {loading ? <div className="empty-small"><LoaderCircle size={16} className="spin" />正在读取素材…</div>
-          : bodyItems.length ? <div className="media-page-layout is-gallery">
-            <section className="media-page-list" aria-label="正文图片列表">
-              <div className="settings-heading"><div><h2>全部正文图片</h2><p>共 {bodyItems.length} 张 · 点选后可编辑</p></div><span className="count-label">{bodyItems.length}</span></div>
-              <div className="media-page-grid">{bodyItems.map(item => (
-                <button type="button" key={item.id} className={`media-page-tile ${selectedId === item.id ? 'is-selected' : ''}`} onClick={() => setSelectedId(item.id)} title={item.name || '未命名图片'}>
-                  <span className="media-page-tile-thumb"><img src={item.url} alt="" /></span>
-                  <span className="media-page-tile-copy"><strong>{item.name || '未命名图片'}</strong></span>
-                </button>
-              ))}</div>
-            </section>
-            <section className="media-page-detail" aria-label="正文图片详情">
-              {selected ? <>
-                <div className="media-page-preview"><img src={selected.url} alt={selected.name || '图片预览'} /></div>
-                <div className="media-page-fields">
-                  <label><span>名称</span><input value={draft.name} maxLength={100} onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} placeholder="素材名称" /></label>
-                  <label><span>图注</span><textarea value={draft.caption} maxLength={300} rows={3} onChange={event => setDraft(current => ({ ...current, caption: event.target.value }))} placeholder="写入正文时可用的说明，不要写 AI 生成等制作信息" /></label>
-                  <p className="settings-data-note">地址：<code>{selected.url}</code> · {selected.mime || 'image'} · {formatBytes(selected.size)}</p>
+          : bodyItems.length ? <div className="media-page-grid" aria-label="正文图片列表">
+            {bodyItems.map(item => {
+              const isEditing = editingId === item.id;
+              const tileBusy = busy === `save-${item.id}` || busy === `delete-${item.id}`;
+              return <article key={item.id} className={`media-page-tile ${isEditing ? 'is-editing' : ''}`}>
+                <div className="media-page-tile-thumb">
+                  <img src={item.url} alt={item.name || '图片'} />
+                  {!isEditing && <div className="media-page-tile-actions">
+                    <button type="button" className="button secondary-button" disabled={Boolean(busy)} onClick={() => copyMarkdown(item)} title="复制 Markdown"><Copy size={13} /><span>复制</span></button>
+                    <button type="button" className="button secondary-button" disabled={Boolean(busy)} onClick={() => beginEdit(item)} title="改名称与图注"><Pencil size={13} /><span>改名</span></button>
+                    <button type="button" className="button secondary-button danger-quiet" disabled={Boolean(busy)} onClick={() => remove(item)} title="删除">{busy === `delete-${item.id}` ? <LoaderCircle size={13} className="spin" /> : <Trash2 size={13} />}<span>删除</span></button>
+                  </div>}
                 </div>
-                <div className="media-library-actions">
-                  <button type="button" className="button primary-button" disabled={!dirty || Boolean(busy)} onClick={saveMeta}>{busy === 'save' ? <LoaderCircle size={14} className="spin" /> : <Save size={14} />}保存修改</button>
-                  <button type="button" className="button secondary-button" disabled={Boolean(busy)} onClick={copyMarkdown}><Copy size={14} />复制 Markdown</button>
-                  <button type="button" className="button secondary-button danger-quiet" disabled={Boolean(busy)} onClick={remove}>{busy === 'delete' ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}删除</button>
-                </div>
-              </> : <div className="empty-small">选择上方一张图片进行预览和编辑。</div>}
-            </section>
+                {isEditing ? <div className="media-page-tile-editor" onClick={event => event.stopPropagation()}>
+                  <input value={draft.name} maxLength={100} aria-label="素材名称" placeholder="素材名称" onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} />
+                  <input value={draft.caption} maxLength={300} aria-label="图注" placeholder="图注（可选）" onChange={event => setDraft(current => ({ ...current, caption: event.target.value }))} />
+                  <div className="media-page-tile-editor-actions">
+                    <button type="button" className="button primary-button" disabled={tileBusy} onClick={() => saveMeta(item)}>{busy === `save-${item.id}` ? <LoaderCircle size={13} className="spin" /> : <Save size={13} />}保存</button>
+                    <button type="button" className="button secondary-button" disabled={tileBusy} onClick={() => setEditingId('')}>取消</button>
+                  </div>
+                </div> : <div className="media-page-tile-copy"><strong>{item.name || '未命名图片'}</strong><small>{formatBytes(item.size)}</small></div>}
+              </article>;
+            })}
           </div>
             : <div className="empty-state media-body-empty"><div className="empty-icon"><ImageIcon size={22} /></div><strong>还没有正文图片</strong><span>上传 PNG/JPEG 后可在待审核正文中插入；通过审核写入草稿箱时会同步到微信。</span></div>}
       </section>
