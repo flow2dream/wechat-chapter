@@ -164,3 +164,42 @@ test('createUpdateService tracks autoApply setting and up-to-date apply', async 
   await assert.rejects(() => service.apply(), error => error.code === 'UPDATE_UP_TO_DATE' || /最新版本/.test(error.message));
   rmSync(dir, { recursive: true, force: true });
 });
+
+test('apply returns applying snapshot immediately instead of blocking on rebuild', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'update-async-'));
+  try {
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'demo', version: '1.0.0' }));
+    mkdirSync(join(dir, '.git'));
+    const service = createUpdateService({
+      rootDir: dir,
+      currentVersion: '1.0.0',
+      store: {
+        getSetting: (_key, fallback) => fallback,
+        saveSetting: () => {},
+      },
+      repo: 'flow2dream/wechat-chapter',
+      branch: 'main',
+      restart: () => {},
+      fetchImpl: async () => new Response(JSON.stringify({ version: '1.0.1' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    });
+    const started = Date.now();
+    const snapshot = await service.apply();
+    assert.ok(Date.now() - started < 3000, 'apply should return quickly');
+    assert.equal(snapshot.job.status, 'applying');
+    assert.equal(snapshot.updateAvailable, true);
+    // 后台会因假 .git 失败；等它落到 error，确认不会一直卡死。
+    const deadline = Date.now() + 5000;
+    let latest = service.status();
+    while (Date.now() < deadline && latest.job.status === 'applying') {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      latest = service.status();
+    }
+    assert.equal(latest.job.status, 'error');
+    assert.match(String(latest.job.error || ''), /./);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
