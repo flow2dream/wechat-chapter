@@ -1356,10 +1356,7 @@ function UpdateSection({ notify }) {
     try {
       const data = await api('/update/apply', { method: 'POST', body: {} });
       setStatus(data);
-      notify?.('正在更新并重启服务，请稍后刷新页面');
-      window.setTimeout(() => {
-        window.location.reload();
-      }, 5000);
+      notify?.('已开始后台更新，完成后会自动刷新');
     } catch (err) {
       setError(err.message);
       notify?.(err.message, 'error');
@@ -1368,6 +1365,18 @@ function UpdateSection({ notify }) {
       setBusy('');
     }
   };
+  useEffect(() => {
+    if (status?.job?.status !== 'restarting') return undefined;
+    notify?.('更新完成，即将刷新页面');
+    const timer = window.setTimeout(() => {
+      window.location.reload();
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [status?.job?.status]);
+  useEffect(() => {
+    if (status?.job?.status !== 'error' || !status?.job?.error) return;
+    setError(status.job.error);
+  }, [status?.job?.status, status?.job?.error]);
   const toggleAuto = async event => {
     const enabled = event.target.checked;
     setBusy('auto'); setError('');

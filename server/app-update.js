@@ -274,6 +274,7 @@ export function createUpdateService({
   };
   let timer = null;
   let running = false;
+  let applyPromise = null;
 
   const pushLog = line => {
     const text = String(line ?? '').trim();
@@ -363,35 +364,8 @@ export function createUpdateService({
     await runGit(workDir, ['merge', '--ff-only', `origin/${branch}`], { onLog: pushLog });
   }
 
-  async function apply() {
-    if (running) {
-      throw Object.assign(new Error('已有更新任务在进行中'), { code: 'UPDATE_BUSY' });
-    }
-    const gate = canStartUpdate();
-    if (!gate?.ok) {
-      throw Object.assign(new Error(gate?.reason || '当前不能更新'), { code: 'UPDATE_BLOCKED' });
-    }
-    if (!capability.canApply) {
-      throw Object.assign(new Error(capability.reason || '当前环境不支持自动更新'), { code: 'UPDATE_UNSUPPORTED' });
-    }
-
-    running = true;
-    job = {
-      ...job,
-      status: 'applying',
-      phase: '准备更新',
-      startedAt: new Date().toISOString(),
-      finishedAt: null,
-      error: '',
-      log: [],
-    };
-
+  async function runApplyJob(status) {
     try {
-      const status = await check({ quiet: true });
-      if (!status.updateAvailable) {
-        throw Object.assign(new Error('当前已是最新版本，无需更新'), { code: 'UPDATE_UP_TO_DATE' });
-      }
-
       if (capability.mode === 'docker-compose') {
         const workDir = capability.sourceDir;
         await applyGitUpdate(workDir);
@@ -408,11 +382,16 @@ export function createUpdateService({
           env: composeEnv,
         });
         job = { ...job, phase: '切换到新容器' };
-        await runCommand('docker', composeCliArgs({ ...composeOpts, command: ['up', '-d'] }), {
-          cwd: workDir,
-          onLog: pushLog,
-          env: composeEnv,
-        });
+        // force-recreate：避免旧容器名占用导致新容器停在 Created，站点直接挂掉。
+        await runCommand(
+          'docker',
+          composeCliArgs({ ...composeOpts, command: ['up', '-d', '--remove-orphans', '--force-recreate'] }),
+          {
+            cwd: workDir,
+            onLog: pushLog,
+            env: composeEnv,
+          },
+        );
         job = {
           ...job,
           status: 'restarting',
@@ -420,7 +399,7 @@ export function createUpdateService({
           finishedAt: new Date().toISOString(),
         };
         logger?.info?.('update', 'Docker 更新完成', status.remote?.version || '');
-        return snapshot();
+        return;
       }
 
       await applyGitUpdate(rootDir);
@@ -441,7 +420,6 @@ export function createUpdateService({
           logger?.error?.('update', '重启失败', error.message);
         }
       }, 800);
-      return snapshot();
     } catch (error) {
       let message = error.message || '更新失败';
       if (/dubious ownership/i.test(message) && !/safe\.directory/.test(message)) {
@@ -455,10 +433,44 @@ export function createUpdateService({
         finishedAt: new Date().toISOString(),
       };
       logger?.error?.('update', '软件更新失败', job.error);
-      throw Object.assign(error, { message });
     } finally {
       running = false;
     }
+  }
+
+  async function apply() {
+    if (running) {
+      throw Object.assign(new Error('已有更新任务在进行中'), { code: 'UPDATE_BUSY' });
+    }
+    const gate = canStartUpdate();
+    if (!gate?.ok) {
+      throw Object.assign(new Error(gate?.reason || '当前不能更新'), { code: 'UPDATE_BLOCKED' });
+    }
+    if (!capability.canApply) {
+      throw Object.assign(new Error(capability.reason || '当前环境不支持自动更新'), { code: 'UPDATE_UNSUPPORTED' });
+    }
+
+    // 先同步检查版本，避免无更新时也进后台任务。
+    const status = await check({ quiet: true });
+    if (!status.updateAvailable) {
+      throw Object.assign(new Error('当前已是最新版本，无需更新'), { code: 'UPDATE_UP_TO_DATE' });
+    }
+
+    running = true;
+    job = {
+      ...job,
+      status: 'applying',
+      phase: '准备更新',
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+      error: '',
+      log: [],
+      remote: status.remote,
+    };
+
+    // Docker 重建可能数分钟；若同步等待，反代会 502，前端只会看到「请求失败」。
+    applyPromise = runApplyJob(status);
+    return snapshot();
   }
 
   function setAutoApply(enabled) {
@@ -475,6 +487,7 @@ export function createUpdateService({
     if (status.updateAvailable) {
       logger?.info?.('update', '检测到新版本，开始自动更新', status.remote?.version || '');
       await apply().catch(() => {});
+      if (applyPromise) await applyPromise.catch(() => {});
     }
   }
 
