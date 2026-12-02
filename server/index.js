@@ -1,7 +1,7 @@
 // 公众号文章数据台 API：服务端浏览器采集、查询文章与指标、导出备份、创建公众号草稿和 MCP。
 // 写作、选题、发布链路已移除；草稿上传需要公众号 AppID 与 AppSecret。
 import express from 'express';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,6 +26,12 @@ import { parseWechatSpreadsheet } from './wechat/csv.mjs';
 import { hasExistingWechatContent, resolveCollectionDays } from './wechat/collection.mjs';
 import { createUpdateService } from './app-update.js';
 import { buildSkillBundleZip, getSkill, isPublicSkillRequest, listSkills, readSkillFile } from './skills.js';
+import {
+  createAuthService,
+  isPublicAuthPath,
+  readSessionToken,
+  requestWantsSecureCookie,
+} from './app-auth.js';
 
 const app = express();
 const logger = createLogger({ store });
@@ -43,9 +49,19 @@ const apiBase = `http://127.0.0.1:${port}`;
 // PUBLIC_BASE_URL 为空字符串时仍回退到本机地址，避免界面复制出相对路径 `/mcp`。
 const publicBase = String(process.env.PUBLIC_BASE_URL || apiBase).replace(/\/$/, '');
 const dataDir = resolve(process.env.DATA_DIR ?? 'data');
-const appPassword = String(process.env.APP_PASSWORD ?? '');
-const authHeader = appPassword ? `Basic ${Buffer.from(`admin:${appPassword}`).toString('base64')}` : '';
-const mcpHandler = createMcpHttpHandler({ baseUrl: apiBase, version: serviceVersion, headers: authHeader ? { Authorization: authHeader } : {} });
+const auth = createAuthService({
+  dataDir,
+  envPassword: String(process.env.APP_PASSWORD ?? ''),
+});
+const mcpAuthHeaders = () => {
+  const header = auth.authHeader();
+  return header ? { Authorization: header } : {};
+};
+const mcpHandler = createMcpHttpHandler({
+  baseUrl: apiBase,
+  version: serviceVersion,
+  headers: mcpAuthHeaders,
+});
 const savedWechatCredentials = loadWechatCredentials(dataDir);
 let wechatCredentialSource = savedWechatCredentials ? 'settings' : (process.env.WECHAT_APP_ID && process.env.WECHAT_APP_SECRET ? 'env' : '');
 const wechatPublisher = new WechatPublisher({
@@ -87,15 +103,79 @@ const updateService = createUpdateService({
 });
 
 app.use(express.json({ limit: '2mb' }));
-// 可选 Basic Auth：设置 APP_PASSWORD 后，除健康检查与写稿 Skill 下载外，页面 / API / MCP 都需要认证。
-// Skill 文本对跨电脑 Agent 公开可读，不含密钥。
+
+app.get('/api/auth/session', (request, response) => response.json(auth.snapshot(request)));
+app.post('/api/auth/login', (request, response) => {
+  try {
+    const secure = requestWantsSecureCookie(request, publicBase);
+    const result = auth.login(String(request.body?.password ?? ''), { secure });
+    if (result.cookie) response.setHeader('Set-Cookie', result.cookie);
+    return response.json({
+      ok: true,
+      authRequired: result.authRequired,
+      authenticated: result.authenticated,
+      username: result.username,
+      hasPassword: result.hasPassword,
+    });
+  } catch (error) {
+    const status = error.code === 'AUTH_INVALID' ? 401 : 400;
+    return response.status(status).json({ error: error.message || '登录失败' });
+  }
+});
+app.post('/api/auth/logout', (request, response) => {
+  const secure = requestWantsSecureCookie(request, publicBase);
+  const result = auth.logout(request, { secure });
+  if (result.cookie) response.setHeader('Set-Cookie', result.cookie);
+  return response.json({
+    ok: true,
+    authRequired: result.authRequired,
+    authenticated: false,
+    username: result.username,
+    hasPassword: result.hasPassword,
+  });
+});
+app.get('/api/auth/password', (request, response) => {
+  if (!auth.isAuthorized(request)) return response.status(401).json({ error: '需要登录' });
+  return response.json(auth.snapshot(request));
+});
+app.put('/api/auth/password', (request, response) => {
+  if (!auth.isAuthorized(request)) return response.status(401).json({ error: '需要登录' });
+  try {
+    const keepToken = readSessionToken(request);
+    const status = auth.setPassword(String(request.body?.password ?? ''), {
+      currentPassword: String(request.body?.currentPassword ?? ''),
+      keepToken,
+    });
+    // 新设密码且当前还没有会话时，直接签发 Cookie，避免改完密码被踢回登录页。
+    if (status.authRequired && !auth.isSessionAuthorized(request)) {
+      const secure = requestWantsSecureCookie(request, publicBase);
+      const loggedIn = auth.login(String(request.body?.password ?? ''), { secure });
+      if (loggedIn.cookie) response.setHeader('Set-Cookie', loggedIn.cookie);
+    }
+    return response.json({
+      ok: true,
+      ...auth.snapshot(request),
+      mcpNote: status.authRequired
+        ? '访问密码已更新；请重新复制 MCP 配置里的 Authorization。'
+        : '已关闭访问密码。',
+    });
+  } catch (error) {
+    const statusCode = error.code === 'AUTH_INVALID' ? 401 : error.code === 'AUTH_WEAK' ? 400 : 400;
+    return response.status(statusCode).json({ error: error.message || '保存访问密码失败' });
+  }
+});
+
+// 访问控制：浏览器走登录页 Cookie；MCP / 脚本仍可用 Basic Auth。
+// 不再发送 WWW-Authenticate，避免浏览器每次弹出系统账号框。
+// 静态页面放行，由前端展示登录页；Skill 文本公开可读，不含密钥。
 app.use((request, response, next) => {
-  if (!appPassword || request.path === '/api/health' || isPublicSkillRequest(request)) return next();
-  const provided = String(request.get('authorization') ?? '');
-  const expected = authHeader;
-  if (provided.length === expected.length && timingSafeEqual(Buffer.from(provided), Buffer.from(expected))) return next();
-  response.set('WWW-Authenticate', 'Basic realm="wechat-data", charset="UTF-8"');
-  return response.status(401).send('需要访问密码');
+  const path = String(request.path ?? '');
+  const isApi = path.startsWith('/api/') || path === '/mcp';
+  if (!isApi) return next();
+  if (isPublicAuthPath(request) || isPublicSkillRequest(request)) return next();
+  if (!auth.snapshot().authRequired) return next();
+  if (auth.isAuthorized(request)) return next();
+  return response.status(401).json({ error: '需要登录', authRequired: true });
 });
 // 请求日志：记录方法、路径、状态码与耗时；不记录头信息与正文。
 app.use((request, response, next) => {
@@ -862,6 +942,7 @@ app.get('/api/skills/:id', (request, response) => {
 app.get('/api/mcp', (_request, response) => {
   const inDocker = existsSync('/.dockerenv') || String(process.env.WECHAT_UPDATE_IN_DOCKER ?? '') === '1';
   const httpUrl = `${publicBase}/mcp`;
+  const authHeader = auth.authHeader();
   const httpServer = {
     type: 'http',
     url: httpUrl,

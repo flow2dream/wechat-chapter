@@ -332,9 +332,10 @@ export function createApiRequest({ baseUrl, fetchImpl = fetch, timeoutMs = 60_00
   if (!baseUrl) throw new Error('createApiRequest 需要 baseUrl');
   return async function request(method, path, body) {
     const url = new URL(path, baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`);
+    const resolvedHeaders = typeof headers === 'function' ? headers() : headers;
     const response = await fetchImpl(url, {
       method,
-      headers: { ...headers, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      headers: { ...resolvedHeaders, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
     });

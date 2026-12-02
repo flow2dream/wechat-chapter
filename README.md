@@ -59,7 +59,7 @@ docker run -d --name wechat-data \
 
 ## 访问控制
 
-**服务本身没有账号体系，不能直接暴露在公网。** 默认监听 `127.0.0.1`；远程使用时至少加一层 HTTPS 和访问认证。可以设置 `APP_PASSWORD` 启用内置 Basic Auth（用户名 `admin`），也可以交给反向代理。Caddy 示例：
+**服务本身没有完整账号体系，不能直接暴露在公网。** 默认监听 `127.0.0.1`；远程使用时至少加一层 HTTPS 和访问认证。可以设置 `APP_PASSWORD`（或在设置页自定义）启用访问密码：浏览器进入登录页，不再弹系统账号框；MCP 仍使用 Basic Auth（用户名 `admin`）。也可以交给反向代理。Caddy 示例：
 
 ```caddyfile
 wechat.example.com {
@@ -216,7 +216,7 @@ MCP 读取本机数据 API，服务需要先运行。对外部署时把 `PUBLIC_
 | --- | --- | --- |
 | `HOST` | `127.0.0.1` | 监听地址；公网部署改 `0.0.0.0` 并加认证 |
 | `PORT` | `3001` | 服务端口 |
-| `APP_PASSWORD` | 空 | 设置后启用 Basic Auth，用户名 `admin`；为空则不加认证 |
+| `APP_PASSWORD` | 空 | 初始访问密码；浏览器用登录页，MCP 用 Basic Auth（`admin`）。也可在设置页修改 |
 | `PUBLIC_BASE_URL` | 本机地址 | 对外地址，用于 MCP 配置展示 |
 | `DATA_DIR` | `./data` | SQLite 与 Chromium 登录态目录 |
 | `WECHAT_BROWSER_HEADLESS` | `true` | 本地调试可设 `false` |
