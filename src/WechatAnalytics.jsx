@@ -37,6 +37,11 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
   const rangeValue = readingRangeSummary(points, activeMode);
   const selected = points.find(point => point.day === selectedDay) || points.at(-1);
   const label = `${activeMode === 'daily' ? '当天' : '累计'}${activeMetric === 'reads' ? '阅读量' : '阅读人数'}`;
+  // 累计曲线常接近水平；概览默认优先展示「当天」以便看出日变化。
+  useEffect(() => {
+    if (!overview || mode) return;
+    if (daily.some(day => Object.keys(day.daily || {}).length)) setMode('daily');
+  }, [overview, mode, daily]);
   const cards = ['reads', 'likes', 'shares'].map((id, index) => {
     const fallback = ['readers', 'likers', 'sharers'][index];
     return metricDefinitions.find(item => item.id === (metricSummary(published, id).coverage ? id : metricSummary(published, fallback).coverage ? fallback : id));
@@ -95,7 +100,7 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
       ? <div className="chart-empty" role="status"><LoaderCircle className="spin" size={24} /><strong>正在读取每日数据</strong></div>
       : error
         ? <div className="chart-empty" role="alert"><strong>{error}</strong><button type="button" className="button secondary-button" onClick={() => setRetry(value => value + 1)}>重新加载</button></div>
-        : <TrendChart points={points} label={label} selectedDay={selected?.day} onSelect={setSelectedDay} />}
+        : <TrendChart points={points} label={label} selectedDay={selected?.day} onSelect={setSelectedDay} emphasizeDelta={activeMode === 'daily' || overview} hideDateSlider />}
     {selected && <div className="trend-selected-bar">
       <div><span>{selected.day}</span><strong>{number(selected.value)}</strong><small>{label}</small></div>
       <p>覆盖 {selected.coverage} 篇已采集文章{activeMode === 'cumulative' ? ' · 为累计值，不代表当天新增' : ''}</p>
@@ -135,7 +140,7 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
   </>;
 }
 
-function TrendChart({ points, label, selectedDay, onSelect }) {
+function TrendChart({ points, label, selectedDay, onSelect, emphasizeDelta = false, hideDateSlider = false }) {
   const gradientId = useId().replace(/:/g, '');
   const selected = points.findIndex(point => point.day === selectedDay);
   const hostRef = useRef(null);
@@ -160,31 +165,38 @@ function TrendChart({ points, label, selectedDay, onSelect }) {
     return <div className="chart-empty"><TrendingUp size={30} /><strong>还没有可绘制的{label}数据</strong><span>请导入带统计日期的日数据，或切换累计阅读与时间范围。</span></div>;
   }
   const width = chartWidth;
-  const height = 240;
-  const left = 52;
+  const height = emphasizeDelta ? 280 : 240;
+  const left = 56;
   const right = 20;
   const top = 24;
-  const bottom = 36;
-  const max = Math.max(1, ...points.map(point => point.value)) * 1.15;
+  const bottom = 40;
+  const values = points.map(point => Number(point.value) || 0);
+  const rawMin = Math.min(...values);
+  const rawMax = Math.max(...values);
+  const span = Math.max(1, rawMax - rawMin);
+  // 日变化相对绝对值很小时，从接近最小值起缩放，避免曲线贴成一条横线。
+  const pad = emphasizeDelta ? Math.max(span * 0.18, rawMax * 0.02, 1) : rawMax * 0.15;
+  const yMin = emphasizeDelta ? Math.max(0, rawMin - pad) : 0;
+  const yMax = Math.max(yMin + 1, rawMax + pad);
   const start = points[0].time;
   const end = points.at(-1).time;
   const x = point => points.length === 1 ? (width + left - right) / 2 : left + (point.time - start) / (end - start) * (width - left - right);
-  const y = point => height - bottom - point.value / max * (height - top - bottom);
+  const y = point => height - bottom - ((Number(point.value) || 0) - yMin) / (yMax - yMin) * (height - top - bottom);
   const path = points.map((point, index) => `${index ? 'L' : 'M'}${x(point)},${y(point)}`).join(' ');
   const current = points[selected < 0 ? points.length - 1 : selected] || points.at(-1);
-  return <div className="trend-chart" ref={hostRef}>
+  const ticks = [0, 1, 2, 3].map(index => yMin + (yMax - yMin) * index / 3);
+  return <div className={`trend-chart ${emphasizeDelta ? 'is-emphasis' : ''}`} ref={hostRef}>
     <div className="chart-readout" aria-live="polite"><strong>{number(current.value)}<small>{label}</small></strong><span>{date(current.time)}</span></div>
     <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${label}趋势，共 ${points.length} 天`}>
-      <defs><linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#3d8a68" stopOpacity=".2" /><stop offset="100%" stopColor="#3d8a68" stopOpacity="0" /></linearGradient></defs>
-      {[0, 1, 2, 3].map(index => {
-        const value = max * index / 3;
-        const yy = height - bottom - value / max * (height - top - bottom);
+      <defs><linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#3d8a68" stopOpacity=".28" /><stop offset="100%" stopColor="#3d8a68" stopOpacity="0" /></linearGradient></defs>
+      {ticks.map((value, index) => {
+        const yy = height - bottom - (value - yMin) / (yMax - yMin) * (height - top - bottom);
         return <g key={index}><line x1={left} x2={width - right} y1={yy} y2={yy} className="chart-gridline" /><text x={left - 10} y={yy + 4} textAnchor="end">{Math.round(value).toLocaleString('zh-CN')}</text></g>;
       })}
       {points.length > 1 && <><path d={`${path} L${x(points.at(-1))},${height - bottom} L${x(points[0])},${height - bottom} Z`} fill={`url(#${gradientId})`} /><path d={path} className="chart-line" /></>}
       <line x1={x(current)} x2={x(current)} y1={top} y2={height - bottom} className="chart-cursor" />
-      {points.map(point => <circle key={point.time} cx={x(point)} cy={y(point)} r={point === current ? 5 : 3} className="chart-point"><title>{date(point.time)}：{number(point.value)}</title></circle>)}
-      {[points[0], ...(points.length > 1 ? [points.at(-1)] : [])].map((point, index) => <text key={point.time} x={x(point)} y={height - 10} textAnchor={points.length === 1 ? 'middle' : index ? 'end' : 'start'}>{date(point.time)}</text>)}
+      {points.map(point => <circle key={point.time} cx={x(point)} cy={y(point)} r={point === current ? 6 : 4} className="chart-point"><title>{date(point.time)}：{number(point.value)}</title></circle>)}
+      {[points[0], ...(points.length > 1 ? [points.at(-1)] : [])].map((point, index) => <text key={point.time} x={x(point)} y={height - 12} textAnchor={points.length === 1 ? 'middle' : index ? 'end' : 'start'}>{date(point.time)}</text>)}
       <rect x={left} y={top} width={width - left - right} height={height - top - bottom} fill="transparent" onClick={event => {
         const rect = event.currentTarget.ownerSVGElement.getBoundingClientRect();
         const position = (event.clientX - rect.left) / rect.width * width;
@@ -195,6 +207,7 @@ function TrendChart({ points, label, selectedDay, onSelect }) {
         onSelect(points[closest].day);
       }} />
     </svg>
-    <div className="chart-access"><label>选择日期<input type="range" aria-label="选择日期" min="0" max={points.length - 1} value={selected < 0 ? points.length - 1 : selected} onChange={event => onSelect(points[Number(event.target.value)].day)} /></label><span>{points.length === 1 ? '仅 1 天数据' : `${points.length} 天数据`}</span></div>
+    {!hideDateSlider && <div className="chart-access"><label>选择日期<input type="range" aria-label="选择日期" min="0" max={points.length - 1} value={selected < 0 ? points.length - 1 : selected} onChange={event => onSelect(points[Number(event.target.value)].day)} /></label><span>{points.length === 1 ? '仅 1 天数据' : `${points.length} 天数据`}</span></div>}
+    {hideDateSlider && <p className="chart-hint">{points.length === 1 ? '仅 1 天数据 · 点击曲线可查看单日' : `${points.length} 天数据 · 点击曲线可查看单日`}</p>}
   </div>;
 }
