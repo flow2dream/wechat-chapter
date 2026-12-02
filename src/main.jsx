@@ -32,15 +32,95 @@ const searchShortcut = isApplePlatform ? '⌘ K' : 'Ctrl K';
 async function api(path, options = {}) {
   const response = await fetch(`/api${path}`, {
     ...options,
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', ...(options.headers ?? {}) },
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error ?? '请求失败');
+  if (!response.ok) {
+    const error = new Error(data.error ?? '请求失败');
+    error.status = response.status;
+    error.authRequired = Boolean(data.authRequired);
+    throw error;
+  }
   return data;
 }
 
-function App() {
+function LoginPage({ onSuccess }) {
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const submit = async event => {
+    event.preventDefault();
+    setBusy(true); setError('');
+    try {
+      const data = await api('/auth/login', { method: 'POST', body: { password } });
+      onSuccess?.(data);
+    } catch (err) {
+      setError(err.message || '登录失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <div className="login-page">
+    <div className="login-backdrop" aria-hidden="true" />
+    <form className="login-card" onSubmit={submit}>
+      <div className="login-brand">
+        <span className="brand-mark login-brand-mark"><ShieldCheck size={16} /></span>
+        <div>
+          <strong>稿序数据台</strong>
+          <span>输入访问密码进入控制台</span>
+        </div>
+      </div>
+      <label className="form-field">
+        <span>访问密码</span>
+        <input
+          type="password"
+          value={password}
+          autoFocus
+          autoComplete="current-password"
+          disabled={busy}
+          onChange={event => setPassword(event.target.value)}
+          placeholder="请输入访问密码"
+        />
+      </label>
+      {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
+      <button type="submit" className="button primary-button login-submit" disabled={busy || !password}>
+        {busy ? <LoaderCircle size={15} className="spin" /> : <ShieldCheck size={15} />}
+        进入数据台
+      </button>
+      <p className="login-footnote">密码可在登录后于「设置与 MCP」中修改。MCP 仍使用同一密码的 Basic Auth。</p>
+    </form>
+  </div>;
+}
+
+function AuthGate({ children }) {
+  const [auth, setAuth] = useState(null);
+  const [bootError, setBootError] = useState('');
+  useEffect(() => {
+    let stopped = false;
+    api('/auth/session')
+      .then(data => { if (!stopped) setAuth(data); })
+      .catch(err => {
+        if (stopped) return;
+        if (err.status === 401 || err.authRequired) setAuth({ authRequired: true, authenticated: false });
+        else setBootError(err.message || '无法检查登录状态');
+      });
+    return () => { stopped = true; };
+  }, []);
+  if (bootError) {
+    return <div className="login-page"><div className="login-card"><strong>无法连接服务</strong><p className="login-footnote">{bootError}</p></div></div>;
+  }
+  if (!auth) {
+    return <div className="login-page"><div className="login-card login-loading"><LoaderCircle size={18} className="spin" /><span>正在检查登录状态…</span></div></div>;
+  }
+  if (auth.authRequired && !auth.authenticated) {
+    return <LoginPage onSuccess={data => setAuth({ ...data, authenticated: true })} />;
+  }
+  return typeof children === 'function' ? children({ auth, setAuth }) : children;
+}
+
+function App({ onAuthChange } = {}) {
   const [page, setPage] = useState(initialPage);
   const [account, setAccount] = useState(null);
   const [overview, setOverview] = useState(null);
@@ -114,7 +194,13 @@ function App() {
   useEffect(() => {
     refresh()
       .then(() => ensureWechatSession().catch(() => {}))
-      .catch(error => setToast(error.message, 'error'));
+      .catch(error => {
+        if (error.status === 401 || error.authRequired) {
+          onAuthChange?.({ authRequired: true, authenticated: false });
+          return;
+        }
+        setToast(error.message, 'error');
+      });
   }, []);
   // 采集状态轮询：概览 / 文章 / 采集记录页都能感知定时任务结束并刷新数据。
   useEffect(() => {
@@ -242,6 +328,7 @@ function App() {
     try {
       const params = new URLSearchParams({ pageType: pageType || '', name: file.name, ...(days ? { days: String(days) } : {}) });
       const response = await fetch(`/api/wechat/import?${params.toString()}`, {
+        credentials: 'same-origin',
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
         body: file,
@@ -283,7 +370,7 @@ function App() {
         {page === 'sync' && <SyncPage runs={syncRuns} status={wechatStatus} onRefresh={() => refresh().then(() => setToast('采集记录已刷新')).catch(error => setToast(error.message, 'error'))} onCollect={() => choosePage('articles')} onSaveSchedule={saveCollectSchedule} notify={setToast} />}
         {page === 'media' && <MediaPage notify={setToast} />}
         {page === 'review' && <ReviewPage notify={setToast} onOpenSettings={() => choosePage('settings')} />}
-        {page === 'settings' && <SettingsPage mcpInfo={mcpInfo} notify={setToast} onOpenLogs={() => choosePage('logs')} />}
+        {page === 'settings' && <SettingsPage mcpInfo={mcpInfo} notify={setToast} onOpenLogs={() => choosePage('logs')} onAuthChange={onAuthChange} />}
         {page === 'logs' && <LogsPage />}
         {page === 'admin' && <WechatAdminPage status={wechatStatus} error={wechatError} busy={wechatBusy} onOpen={openWechatLogin} onReload={reloadWechatLogin} onClose={closeWechat} onSignOut={signOutWechat} />}
       </div>
@@ -628,6 +715,7 @@ function ReviewPage({ notify, onOpenSettings }) {
     setCoverBusy(true); setError('');
     try {
       const response = await fetch(`/api/wechat/cover?name=${encodeURIComponent(file.name)}`, {
+        credentials: 'same-origin',
         method: 'POST',
         headers: { 'Content-Type': file.type || 'application/octet-stream' },
         body: file,
@@ -656,6 +744,7 @@ function ReviewPage({ notify, onOpenSettings }) {
     setCoverBusy(true); setError('');
     try {
       const response = await fetch(`/api/media?name=${encodeURIComponent(file.name)}`, {
+        credentials: 'same-origin',
         method: 'POST',
         headers: { 'Content-Type': file.type || 'application/octet-stream' },
         body: file,
@@ -950,6 +1039,7 @@ function CoverManagerSection({ notify, onChanged }) {
     setBusy('upload'); setError('');
     try {
       const response = await fetch(`/api/wechat/cover?name=${encodeURIComponent(file.name)}`, {
+        credentials: 'same-origin',
         method: 'POST',
         headers: { 'Content-Type': file.type || 'application/octet-stream' },
         body: file,
@@ -1079,6 +1169,7 @@ function MediaPage({ notify }) {
     setBusy('upload'); setError('');
     try {
       const response = await fetch(`/api/media?name=${encodeURIComponent(file.name)}`, {
+        credentials: 'same-origin',
         method: 'POST',
         headers: { 'Content-Type': file.type || 'application/octet-stream' },
         body: file,
@@ -1347,6 +1438,7 @@ function MigrationSection({ notify }) {
     setResult(null);
     try {
       const response = await fetch('/api/migration/import', {
+        credentials: 'same-origin',
         method: 'POST',
         headers: { 'Content-Type': 'application/zip' },
         body: file,
@@ -1379,7 +1471,91 @@ function MigrationSection({ notify }) {
   </section>;
 }
 
-function SettingsPage({ mcpInfo, notify, onOpenLogs }) {
+function AccessPasswordSection({ notify, onAuthChange }) {
+  const [status, setStatus] = useState(null);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const refresh = () => api('/auth/password')
+    .then(data => setStatus(data))
+    .catch(err => setError(err.message));
+  useEffect(() => { refresh(); }, []);
+  const save = async () => {
+    if (password && password !== confirm) {
+      setError('两次输入的新密码不一致');
+      return;
+    }
+    setBusy('save'); setError('');
+    try {
+      const data = await api('/auth/password', {
+        method: 'PUT',
+        body: { currentPassword, password },
+      });
+      setStatus(data);
+      setCurrentPassword('');
+      setPassword('');
+      setConfirm('');
+      notify?.(data.hasPassword ? '访问密码已保存' : '已关闭访问密码');
+      if (data.mcpNote) notify?.(data.mcpNote);
+      onAuthChange?.(data);
+    } catch (err) {
+      setError(err.message);
+      notify?.(err.message, 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+  const logout = async () => {
+    setBusy('logout'); setError('');
+    try {
+      const data = await api('/auth/logout', { method: 'POST', body: {} });
+      notify?.('已退出登录');
+      onAuthChange?.({ ...data, authenticated: false, authRequired: Boolean(data.hasPassword) });
+    } catch (err) {
+      setError(err.message);
+      notify?.(err.message, 'error');
+    } finally {
+      setBusy('');
+    }
+  };
+  return <section className="settings-section">
+    <div className="settings-heading">
+      <div><h2>访问密码</h2><p>用登录页代替浏览器弹窗；可随时自定义或关闭密码。MCP 仍走同一密码的 Basic Auth。</p></div>
+      <span className={`account-state ${status?.hasPassword ? 'is-connected' : ''}`}><i />{status?.hasPassword ? '已启用' : '未启用'}</span>
+    </div>
+    {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
+    <div className="form-grid">
+      {status?.hasPassword && <label className="form-field"><span>当前密码</span><input type="password" value={currentPassword} autoComplete="current-password" disabled={Boolean(busy)} onChange={event => setCurrentPassword(event.target.value)} placeholder="验证身份后才能修改" /></label>}
+      <label className="form-field"><span>{status?.hasPassword ? '新密码' : '设置密码'}</span><input type="password" value={password} autoComplete="new-password" disabled={Boolean(busy)} onChange={event => setPassword(event.target.value)} placeholder={status?.hasPassword ? '至少 4 位；留空则关闭密码' : '至少 4 位'} /></label>
+      <label className="form-field"><span>确认新密码</span><input type="password" value={confirm} autoComplete="new-password" disabled={Boolean(busy)} onChange={event => setConfirm(event.target.value)} placeholder="再输入一次" /></label>
+    </div>
+    <div className="settings-save">
+      <span>{status?.source === 'env' ? '当前密码来自环境变量 APP_PASSWORD；保存后改由本机设置接管。' : '密码只保存在本机数据目录，不会进迁移包。'}</span>
+      <div className="settings-save-actions">
+        {status?.hasPassword && <button type="button" className="button secondary-button" onClick={logout} disabled={Boolean(busy)}>{busy === 'logout' ? <LoaderCircle size={15} className="spin" /> : <LogOut size={15} />}退出登录</button>}
+        <button
+          type="button"
+          className="button primary-button"
+          onClick={save}
+          disabled={
+            Boolean(busy)
+            || (status?.hasPassword && !currentPassword)
+            || (!status?.hasPassword && !password)
+            || (Boolean(password) && password.length < 4)
+            || (Boolean(password) && password !== confirm)
+          }
+        >
+          {busy === 'save' ? <LoaderCircle size={15} className="spin" /> : <Save size={15} />}
+          {password ? '保存访问密码' : (status?.hasPassword ? '关闭访问密码' : '保存访问密码')}
+        </button>
+      </div>
+    </div>
+  </section>;
+}
+
+function SettingsPage({ mcpInfo, notify, onOpenLogs, onAuthChange }) {
   const httpUrl = useMemo(() => {
     const raw = String(mcpInfo?.transports?.http?.url ?? '').trim();
     if (!raw) return 'http://127.0.0.1:3001/mcp';
@@ -1424,6 +1600,7 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs }) {
     <SectionTitle title="设置与 MCP" subtitle="公众号接口、软件更新、数据迁移，以及 Agent MCP 接入" />
     <div className="settings-layout">
       <div className="settings-main">
+        <AccessPasswordSection notify={notify} onAuthChange={onAuthChange} />
         <WechatCredentialSection notify={notify} />
         <SkillGuideSection notify={notify} />
         <UpdateSection notify={notify} />
@@ -1709,4 +1886,10 @@ window.addEventListener('keydown', event => {
     (document.getElementById('article-search') || document.getElementById('global-search'))?.focus();
   }
 });
-createRoot(document.getElementById('root')).render(<React.StrictMode><App /></React.StrictMode>);
+createRoot(document.getElementById('root')).render(
+  <React.StrictMode>
+    <AuthGate>
+      {({ setAuth }) => <App onAuthChange={setAuth} />}
+    </AuthGate>
+  </React.StrictMode>,
+);
