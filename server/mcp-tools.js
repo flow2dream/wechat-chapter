@@ -277,7 +277,7 @@ export const mcpTools = [
   },
   {
     name: 'wechat_list_submissions',
-    description: '查看 MCP 提交的文章审核状态：pending 待审核、uploaded 已入草稿箱、rejected 已拒绝。返回标题、提交时间、字符数、mediaId 和审核备注，不返回完整正文。',
+    description: '查看 MCP 提交的文章审核状态：pending 待审核、uploaded 已入草稿箱、rejected 已拒绝。返回标题、提交时间、字符数、mediaId 和审核备注，不返回完整正文。若要学习拒稿：status=rejected 后，用 wechat_get_submission 或 wechat_list_rejected_feedback 拉取原文与拒绝理由。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -298,6 +298,104 @@ export const mcpTools = [
         contentLength: article?.content?.length ?? 0,
       }));
       return okText({ ...result, items });
+    },
+  },
+  {
+    name: 'wechat_get_submission',
+    description: '按 submissionId 读取单篇投稿的完整内容：标题、作者、摘要、Markdown 正文、选题说明 rationale、封面、状态、拒绝理由 reviewNote。写下一篇前，应用它复盘 rejected 稿件，对照拒绝理由改进选题与写法，不要原样重提同一篇。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        submissionId: { type: 'string', description: '投稿 ID，来自 wechat_submit_draft / wechat_list_submissions / wechat_list_rejected_feedback' },
+      },
+      required: ['submissionId'],
+      additionalProperties: false,
+    },
+    handler: async (args, { request }) => {
+      const id = String(args.submissionId ?? '').trim();
+      if (!id) {
+        const error = new Error('缺少 submissionId');
+        error.action = '先用 wechat_list_submissions 或 wechat_list_rejected_feedback 找到投稿 ID';
+        throw error;
+      }
+      const submission = await request('GET', `/api/wechat/submissions/${encodeURIComponent(id)}`);
+      const article = submission.article ?? {};
+      return okText({
+        id: submission.id,
+        status: submission.status,
+        reviewNote: submission.reviewNote ?? '',
+        rationale: submission.rationale ?? '',
+        createdAt: submission.createdAt,
+        reviewedAt: submission.reviewedAt ?? null,
+        mediaId: submission.mediaId ?? '',
+        lastError: submission.lastError ?? '',
+        warnings: submission.warnings ?? [],
+        article: {
+          title: article.title ?? '',
+          author: article.author ?? '',
+          digest: article.digest ?? '',
+          content: article.content ?? '',
+          cover: article.cover ?? '',
+        },
+        feedback: submission.status === 'rejected'
+          ? {
+            rejected: true,
+            reason: submission.reviewNote || '（审核未填写拒绝理由）',
+            guidance: '根据拒绝理由改写后再 wechat_submit_draft 提交新稿；不要重复提交同一 submissionId。',
+          }
+          : {
+            rejected: false,
+            reason: '',
+            guidance: submission.status === 'pending'
+              ? '仍在待审核；可等待用户处理，或按用户要求修改后重新提交新稿。'
+              : '已通过并写入草稿箱；可用 wechat_list_drafts 查看。',
+          },
+      });
+    },
+  },
+  {
+    name: 'wechat_list_rejected_feedback',
+    description: '列出最近被拒绝的投稿，并返回每篇原文（Markdown）、选题说明与拒绝理由，供 Agent 复盘进化。写稿前优先调用；对照拒绝理由调整选题、标题、结构与措辞后再提交新稿。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 20, default: 5, description: '最多返回多少条拒稿反馈，默认 5' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { request }) => {
+      const limit = clamp(args.limit, 1, 20, 5);
+      const result = await request('GET', `/api/wechat/submissions?${new URLSearchParams({
+        status: 'rejected',
+        limit: String(limit),
+      }).toString()}`);
+      const items = (result.items ?? []).map(submission => {
+        const article = submission.article ?? {};
+        return {
+          id: submission.id,
+          status: 'rejected',
+          reviewNote: submission.reviewNote || '（审核未填写拒绝理由）',
+          rationale: submission.rationale ?? '',
+          createdAt: submission.createdAt,
+          reviewedAt: submission.reviewedAt ?? null,
+          article: {
+            title: article.title ?? '',
+            author: article.author ?? '',
+            digest: article.digest ?? '',
+            content: article.content ?? '',
+            cover: article.cover ?? '',
+          },
+          contentLength: String(article.content ?? '').length,
+        };
+      });
+      return okText({
+        items,
+        count: items.length,
+        counts: result.counts ?? {},
+        message: items.length
+          ? '以下为最近拒稿原文与理由；请吸收反馈后再提交新稿，勿复用旧 submissionId。'
+          : '暂无被拒绝的投稿。',
+      });
     },
   },
   {

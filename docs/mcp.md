@@ -157,7 +157,15 @@ npm start        # http://127.0.0.1:3001
 
 参数：`status`（`pending` / `uploaded` / `rejected`，可省略）、`limit`（1–100，默认 20）。
 
-返回：`items[]`、`counts`。`items[]` 包含 `id`、`status`、`title`、`author`、`digest`、`contentLength`、`createdAt`、`mediaId`、`reviewNote`、`lastError`，不返回完整正文。
+返回：`items[]`、`counts`。`items[]` 包含 `id`、`status`、`title`、`author`、`digest`、`contentLength`、`createdAt`、`mediaId`、`reviewNote`、`lastError`，不返回完整正文。拒稿复盘请用下面两个工具拉原文。
+
+### `wechat_get_submission`
+
+参数：`submissionId`（必填）。返回单篇完整投稿：`article`（含 Markdown 正文）、`rationale`、`reviewNote`、`status`，以及面向 Agent 的 `feedback`（拒稿时含 `reason` 与改写指引）。
+
+### `wechat_list_rejected_feedback`
+
+参数：`limit`（1–20，默认 5）。只返回 `rejected` 投稿，且每条带上原文 `article.content`、选题说明 `rationale` 与拒绝理由 `reviewNote`，供写下一篇前复盘。
 
 ### `wechat_list_drafts`
 
@@ -170,14 +178,15 @@ npm start        # http://127.0.0.1:3001
 ## 典型调用顺序
 
 ```text
-1. wechat_overview                    → 账号整体是否已有数据、最近采集时间
-2. wechat_list_articles sort=reads    → 找文章 ID
-3. wechat_get_article articleId=...   → 单篇指标与历史
-4. wechat_trend days=30               → 最近一个月趋势
-5. wechat_publisher_status            → 提交前确认接口与封面
-6. wechat_submit_draft                → 提交到网页待审核，不写公众号
-7. 用户在网页「待审核」预览并点通过  → 才写入公众号草稿箱
-8. wechat_list_submissions            → 查看审核状态与 mediaId
+1. wechat_overview                         → 账号整体是否已有数据、最近采集时间
+2. wechat_list_rejected_feedback           → 复盘最近拒稿原文与理由（写稿前）
+3. wechat_list_articles sort=reads         → 找文章 ID
+4. wechat_get_article articleId=...        → 单篇指标与历史
+5. wechat_trend days=30                    → 最近一个月趋势
+6. wechat_publisher_status                 → 提交前确认接口与封面
+7. wechat_submit_draft                     → 提交到网页待审核，不写公众号
+8. 用户在网页「待审核」预览并点通过       → 才写入公众号草稿箱
+9. wechat_list_submissions / get_submission → 查看审核状态；拒稿再拉反馈
 ```
 
 ## 错误
