@@ -237,12 +237,12 @@ export const mcpTools = [
   },
   {
     name: 'wechat_submit_draft',
-    description: '把生成好的文章提交到「待审核」队列，不会直接写入公众号草稿箱。正文使用 Markdown；外链图片会被跳过。封面必填其一：cover（已有封面 ID，来自 wechat_upload_cover / wechat_list_covers），或 coverImageUrl / coverImageBase64（提交时自动上传封面）。可附 rationale。用户在网页「待审核」通过后才会写入公众号草稿箱。返回 submissionId 和 reviewUrl，不要重复提交同一篇。',
+    description: '把生成好的文章提交到「待审核」队列，不会直接写入公众号草稿箱。正文使用 Markdown；外链图片会被跳过。封面必填：优先先 wechat_upload_cover 再填 cover（ID）；也可 coverImageUrl / coverImageBase64（提交时自动上传，但大图 base64 不要与长正文塞进同一次调用）。正文服务端上限 100000 字符，写稿目标 1800–2400 汉字完全够用。可附 rationale。用户在网页「待审核」通过后才会写入公众号草稿箱。返回 submissionId 和 reviewUrl，不要重复提交同一篇。',
     inputSchema: {
       type: 'object',
       properties: {
         title: { type: 'string', description: '文章标题，1-64 字' },
-        content: { type: 'string', description: 'Markdown 正文，不能为空；最多 100000 字符；正文插图请先 wechat_upload_image' },
+        content: { type: 'string', description: 'Markdown 正文，不能为空；服务端上限 100000 字符（1800–2400 汉字无压力）；正文插图请先 wechat_upload_image' },
         author: { type: 'string', description: '作者名，可省略' },
         digest: { type: 'string', description: '摘要，最多 120 字' },
         rationale: { type: 'string', description: '可选：选题说明（Markdown），解释为什么选这个题、依据哪些热点和账号数据、来源链接；会显示在待审核页，不写入公众号正文' },
