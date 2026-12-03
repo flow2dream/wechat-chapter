@@ -32,6 +32,7 @@ import {
   readSessionToken,
   requestWantsSecureCookie,
 } from './app-auth.js';
+import { createArticleEvolutionStore } from './article-evolution.js';
 
 const app = express();
 const logger = createLogger({ store });
@@ -49,6 +50,7 @@ const apiBase = `http://127.0.0.1:${port}`;
 // PUBLIC_BASE_URL 为空字符串时仍回退到本机地址，避免界面复制出相对路径 `/mcp`。
 const publicBase = String(process.env.PUBLIC_BASE_URL || apiBase).replace(/\/$/, '');
 const dataDir = resolve(process.env.DATA_DIR ?? 'data');
+const articleEvolution = createArticleEvolutionStore(dataDir);
 const auth = createAuthService({
   dataDir,
   envPassword: String(process.env.APP_PASSWORD ?? ''),
@@ -531,6 +533,50 @@ app.put('/api/wechat/covers/default', (request, response) => {
     return response.json({ ok: true, defaultMediaId: wechatPublisher.thumbMediaId, cover });
   } catch (error) {
     return response.status(400).json({ error: error.message || '设置默认封面失败' });
+  }
+});
+
+// 写稿近作记忆：落在 DATA_DIR/article-evolution，供 MCP / 换机复用。
+app.get('/api/wechat/evolution', (_request, response) => response.json(articleEvolution.getMemory()));
+
+app.put('/api/wechat/evolution/published-recent', (request, response) => {
+  try {
+    const publishedRecent = articleEvolution.savePublishedRecent(request.body ?? {});
+    return response.json({ ok: true, publishedRecent });
+  } catch (error) {
+    return response.status(400).json({ error: error.message, code: error.code ?? '' });
+  }
+});
+
+app.put('/api/wechat/evolution/latest-analysis', (request, response) => {
+  try {
+    const markdown = request.body?.markdown ?? request.body?.latestAnalysis ?? '';
+    const result = articleEvolution.saveLatestAnalysis(markdown);
+    return response.json({ ok: true, ...result });
+  } catch (error) {
+    return response.status(400).json({ error: error.message, code: error.code ?? '' });
+  }
+});
+
+app.post('/api/wechat/evolution/log', (request, response) => {
+  try {
+    const markdown = request.body?.markdown ?? request.body?.logEntry ?? '';
+    const result = articleEvolution.appendEvolutionLog(markdown);
+    return response.json({ ok: true, ...result });
+  } catch (error) {
+    return response.status(400).json({ error: error.message, code: error.code ?? '' });
+  }
+});
+
+app.put('/api/wechat/evolution/analysis', (request, response) => {
+  try {
+    const result = articleEvolution.saveAnalysisBundle({
+      latestAnalysis: request.body?.latestAnalysis ?? request.body?.markdown ?? '',
+      logEntry: request.body?.logEntry ?? '',
+    });
+    return response.json({ ok: true, ...result });
+  } catch (error) {
+    return response.status(400).json({ error: error.message, code: error.code ?? '' });
   }
 });
 

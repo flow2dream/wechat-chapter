@@ -26,9 +26,9 @@ test('tools/list exposes WeChat data tools and the draft upload tool', async () 
   const response = await server.handle({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
   assert.deepEqual(response.result.tools.map(tool => tool.name).sort(), names);
   assert.deepEqual(names, [
-    'wechat_get_account', 'wechat_get_article', 'wechat_get_submission', 'wechat_list_articles', 'wechat_list_covers',
+    'wechat_get_account', 'wechat_get_article', 'wechat_get_evolution_memory', 'wechat_get_submission', 'wechat_list_articles', 'wechat_list_covers',
     'wechat_list_drafts', 'wechat_list_rejected_feedback', 'wechat_list_submissions', 'wechat_list_sync_runs', 'wechat_overview',
-    'wechat_publisher_status', 'wechat_submit_draft', 'wechat_top_articles', 'wechat_trend',
+    'wechat_publisher_status', 'wechat_save_evolution_analysis', 'wechat_save_published_memory', 'wechat_submit_draft', 'wechat_top_articles', 'wechat_trend',
     'wechat_upload_cover', 'wechat_upload_draft', 'wechat_upload_image',
   ]);
   for (const tool of response.result.tools) {
@@ -149,6 +149,60 @@ test('rejected feedback tools return original article and review note', async ()
   assert.equal(gotPayload.feedback.rejected, true);
   assert.match(gotPayload.feedback.reason, /标题党/);
   assert.equal(gotPayload.article.title, '机器人爆了');
+});
+
+test('evolution memory tools read and write published snapshots', async () => {
+  const calls = [];
+  const memory = {
+    path: 'DATA_DIR/article-evolution',
+    publishedRecent: null,
+    latestAnalysis: '',
+    evolutionLog: '',
+  };
+  const request = async (method, path, body) => {
+    calls.push({ method, path, body });
+    if (method === 'GET' && path === '/api/wechat/evolution') return memory;
+    if (method === 'PUT' && path === '/api/wechat/evolution/published-recent') {
+      memory.publishedRecent = { syncedAt: body.syncedAt, items: body.items, baseline: body.baseline ?? {}, source: body.source };
+      return { ok: true, publishedRecent: memory.publishedRecent };
+    }
+    if (method === 'PUT' && path === '/api/wechat/evolution/analysis') {
+      memory.latestAnalysis = body.latestAnalysis;
+      memory.evolutionLog = `${memory.evolutionLog}\n${body.logEntry}`.trim();
+      return { ok: true, memory };
+    }
+    throw new Error(`unexpected ${method} ${path}`);
+  };
+  const server = createMcpServer({ tools: mcpTools });
+
+  const got = await server.handle({
+    jsonrpc: '2.0', id: 30, method: 'tools/call',
+    params: { name: 'wechat_get_evolution_memory', arguments: {} },
+  }, { request });
+  assert.equal(JSON.parse(got.result.content[0].text).path, 'DATA_DIR/article-evolution');
+
+  const saved = await server.handle({
+    jsonrpc: '2.0', id: 31, method: 'tools/call',
+    params: {
+      name: 'wechat_save_published_memory',
+      arguments: { syncedAt: 'now', source: 'test', items: [{ id: 'a1', title: 'T', likes: 0 }] },
+    },
+  }, { request });
+  assert.equal(JSON.parse(saved.result.content[0].text).publishedRecent.items[0].id, 'a1');
+
+  const analyzed = await server.handle({
+    jsonrpc: '2.0', id: 32, method: 'tools/call',
+    params: {
+      name: 'wechat_save_evolution_analysis',
+      arguments: { latestAnalysis: '# 复盘', logEntry: '## day1' },
+    },
+  }, { request });
+  assert.match(JSON.parse(analyzed.result.content[0].text).memory.latestAnalysis, /复盘/);
+  assert.deepEqual(calls.map(call => `${call.method} ${call.path}`), [
+    'GET /api/wechat/evolution',
+    'PUT /api/wechat/evolution/published-recent',
+    'PUT /api/wechat/evolution/analysis',
+  ]);
 });
 
 test('createApiRequest surfaces server error fields and parses JSON', async () => {

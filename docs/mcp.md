@@ -167,6 +167,18 @@ npm start        # http://127.0.0.1:3001
 
 参数：`limit`（1–20，默认 5）。只返回 `rejected` 投稿，且每条带上原文 `article.content`、选题说明 `rationale` 与拒绝理由 `reviewNote`，供写下一篇前复盘。
 
+### `wechat_get_evolution_memory`
+
+无参数。读取线上数据盘 `DATA_DIR/article-evolution` 中的近作快照、本轮复盘与累积进化日志。写稿前先调用以承接历史。
+
+### `wechat_save_published_memory`
+
+参数：`items`（必填）、可选 `syncedAt` / `source` / `baseline`。覆盖写入近作指标快照。
+
+### `wechat_save_evolution_analysis`
+
+参数：`latestAnalysis`、`logEntry`（均必填）。覆盖本轮复盘 Markdown，并追加一节到进化日志。
+
 ### `wechat_list_drafts`
 
 参数：`limit`（1–100，默认 20）。返回已经通过审核并写入公众号草稿箱的记录：`mediaId`、标题、作者、摘要、封面、正文长度、`warnings`、状态与时间。
@@ -180,13 +192,13 @@ npm start        # http://127.0.0.1:3001
 ```text
 1. wechat_overview                         → 账号整体是否已有数据、最近采集时间
 2. wechat_list_rejected_feedback           → 复盘最近拒稿原文与理由（写稿前）
-3. wechat_list_articles sort=reads         → 找文章 ID
-4. wechat_get_article articleId=...        → 单篇指标与历史
-5. wechat_trend days=30                    → 最近一个月趋势
-6. wechat_publisher_status                 → 提交前确认接口与封面
-7. wechat_submit_draft                     → 提交到网页待审核，不写公众号
-8. 用户在网页「待审核」预览并点通过       → 才写入公众号草稿箱
-9. wechat_list_submissions / get_submission → 查看审核状态；拒稿再拉反馈
+3. wechat_get_evolution_memory             → 读取线上近作记忆与进化日志
+4. wechat_list_articles sort=published     → 拉近作指标
+5. wechat_save_published_memory            → 近作快照写入数据盘
+6. wechat_save_evolution_analysis          → 低阅读/低点赞复盘写入数据盘
+7. wechat_publisher_status                 → 提交前确认接口与封面
+8. wechat_submit_draft                     → 提交到网页待审核，不写公众号
+9. 用户在网页「待审核」预览并点通过       → 才写入公众号草稿箱
 ```
 
 ## 错误
@@ -204,7 +216,7 @@ Agent 应读取 `action` 决定下一步，不要重复提交同一个无效 ID�
 
 ## 边界
 
-- 查询只读；MCP 唯一的写操作是 `wechat_submit_draft` 提交待审核文章，不直接创建公众号草稿。用户通过审核后才写草稿箱；没有发布、群发或删除接口。
+- 查询以只读为主；写操作包括：`wechat_submit_draft`（待审核）、以及近作记忆 `wechat_save_published_memory` / `wechat_save_evolution_analysis`（仅写数据盘，不碰公众号草稿）。用户通过审核后才写草稿箱；没有发布、群发或删除接口。
 - 采集由服务端 Chromium「公众号后台」完成，MCP 不触发采集。
 - 草稿上传依赖公众号 `AppID`、`AppSecret`，在「设置与 MCP」→「公众号接口」保存；环境变量 `WECHAT_APP_ID`、`WECHAT_APP_SECRET` 只作兜底。封面可用 `WECHAT_THUMB_MEDIA_ID` 或先通过 `POST /api/wechat/cover` 上传；上传的第一张封面会自动保存为默认封面。
 - 数据是本机已保存的快照，不等于微信实时数据。

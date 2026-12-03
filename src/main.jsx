@@ -12,13 +12,13 @@ import WechatAnalytics from './WechatAnalytics.jsx';
 
 const sanitizeHtml = html => DOMPurify.sanitize(html, { ADD_ATTR: ['target'], ADD_TAGS: ['img'], ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|\/api\/media\/|data:image\/)/i });
 
-const pageIds = ['overview', 'articles', 'review', 'sync', 'media', 'skills', 'settings', 'logs', 'admin'];
+const pageIds = ['overview', 'articles', 'review', 'sync', 'media', 'skills', 'evolution', 'settings', 'logs', 'admin'];
 const initialPage = () => {
   const id = window.location.hash.slice(1);
   if (id === 'draft') return 'review';
   return pageIds.includes(id) ? id : 'overview';
 };
-const pageTitles = { overview: '数据概览', articles: '文章数据', review: '待审核', sync: '采集记录', media: '图片素材', skills: 'Skills', settings: '设置与 MCP', logs: '运行日志', admin: '公众号后台' };
+const pageTitles = { overview: '数据概览', articles: '文章数据', review: '待审核', sync: '采集记录', media: '图片素材', skills: 'Skills', evolution: '进化记忆', settings: '设置与 MCP', logs: '运行日志', admin: '公众号后台' };
 const navItems = [
   { id: 'overview', label: '数据概览', icon: Gauge },
   { id: 'articles', label: '文章数据', icon: BookOpenText },
@@ -358,7 +358,7 @@ function App({ onAuthChange } = {}) {
       <nav className="sidebar-nav" aria-label="主导航"><div className="nav-group"><div className="nav-heading">数据</div>{navItems.map(item => {
         const Icon = item.icon;
         return <button key={item.id} className={`nav-item ${page === item.id ? 'active' : ''}`} title={item.label} aria-current={page === item.id ? 'page' : undefined} onClick={() => choosePage(item.id)}><Icon size={17} strokeWidth={1.9} /><span>{item.label}</span></button>;
-      })}</div><div className="nav-group"><div className="nav-heading">接入</div><button className={`nav-item ${page === 'admin' ? 'active' : ''}`} onClick={() => choosePage('admin')}><Globe2 size={17} strokeWidth={1.9} /><span>公众号后台</span></button><button className={`nav-item ${page === 'skills' ? 'active' : ''}`} onClick={() => choosePage('skills')}><ScrollText size={17} strokeWidth={1.9} /><span>Skills</span></button><button className={`nav-item ${page === 'settings' ? 'active' : ''}`} onClick={() => choosePage('settings')}><Plug size={17} strokeWidth={1.9} /><span>设置与 MCP</span></button><button className={`nav-item ${page === 'logs' ? 'active' : ''}`} onClick={() => choosePage('logs')}><Terminal size={17} strokeWidth={1.9} /><span>运行日志</span></button></div></nav>
+      })}</div><div className="nav-group"><div className="nav-heading">接入</div><button className={`nav-item ${page === 'admin' ? 'active' : ''}`} onClick={() => choosePage('admin')}><Globe2 size={17} strokeWidth={1.9} /><span>公众号后台</span></button><button className={`nav-item ${page === 'skills' ? 'active' : ''}`} onClick={() => choosePage('skills')}><ScrollText size={17} strokeWidth={1.9} /><span>Skills</span></button><button className={`nav-item ${page === 'evolution' ? 'active' : ''}`} onClick={() => choosePage('evolution')}><TrendingUp size={17} strokeWidth={1.9} /><span>进化记忆</span></button><button className={`nav-item ${page === 'settings' ? 'active' : ''}`} onClick={() => choosePage('settings')}><Plug size={17} strokeWidth={1.9} /><span>设置与 MCP</span></button><button className={`nav-item ${page === 'logs' ? 'active' : ''}`} onClick={() => choosePage('logs')}><Terminal size={17} strokeWidth={1.9} /><span>运行日志</span></button></div></nav>
       <div className="sidebar-bottom"><div className="sidebar-note"><ShieldCheck size={14} /><span>本机工作区{serviceVersion ? ` · v${serviceVersion}` : ''}</span></div></div>
     </aside>
     {mobileNav && <button className="mobile-scrim" aria-label="关闭导航" onClick={() => setMobileNav(false)} />}
@@ -370,8 +370,9 @@ function App({ onAuthChange } = {}) {
         {page === 'sync' && <SyncPage runs={syncRuns} status={wechatStatus} onRefresh={() => refresh().then(() => setToast('采集记录已刷新')).catch(error => setToast(error.message, 'error'))} onCollect={() => choosePage('articles')} onSaveSchedule={saveCollectSchedule} notify={setToast} />}
         {page === 'media' && <MediaPage notify={setToast} />}
         {page === 'review' && <ReviewPage notify={setToast} onOpenSettings={() => choosePage('settings')} />}
-        {page === 'skills' && <SkillsPage notify={setToast} />}
-        {page === 'settings' && <SettingsPage mcpInfo={mcpInfo} notify={setToast} onOpenLogs={() => choosePage('logs')} onOpenSkills={() => choosePage('skills')} onAuthChange={onAuthChange} />}
+        {page === 'skills' && <SkillsPage notify={setToast} onOpenEvolution={() => choosePage('evolution')} />}
+        {page === 'evolution' && <EvolutionMemoryPage notify={setToast} />}
+        {page === 'settings' && <SettingsPage mcpInfo={mcpInfo} notify={setToast} onOpenLogs={() => choosePage('logs')} onOpenSkills={() => choosePage('skills')} onOpenEvolution={() => choosePage('evolution')} onAuthChange={onAuthChange} />}
         {page === 'logs' && <LogsPage />}
         {page === 'admin' && <WechatAdminPage status={wechatStatus} error={wechatError} busy={wechatBusy} onOpen={openWechatLogin} onReload={reloadWechatLogin} onClose={closeWechat} onSignOut={signOutWechat} />}
       </div>
@@ -1565,7 +1566,149 @@ function AccessPasswordSection({ notify, onAuthChange }) {
   </section>;
 }
 
-function SkillsPage({ notify }) {
+function formatMetric(value) {
+  if (value == null || value === '') return '—';
+  const number = Number(value);
+  return Number.isFinite(number) ? String(number) : String(value);
+}
+
+function EvolutionMemoryPage({ notify }) {
+  const [memory, setMemory] = useState(null);
+  const [tab, setTab] = useState('published');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const load = () => {
+    setLoading(true); setError('');
+    return api('/wechat/evolution')
+      .then(data => setMemory(data))
+      .catch(err => setError(err.message))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => { load(); }, []);
+
+  const published = memory?.publishedRecent ?? null;
+  const items = published?.items ?? [];
+  const analysisMarkdown = memory?.latestAnalysis || '';
+  const logMarkdown = memory?.evolutionLog || '';
+  const analysisHtml = useMemo(() => {
+    try { return sanitizeHtml(marked.parse(analysisMarkdown || '', { gfm: true, breaks: true })); }
+    catch { return ''; }
+  }, [analysisMarkdown]);
+  const logHtml = useMemo(() => {
+    try { return sanitizeHtml(marked.parse(logMarkdown || '', { gfm: true, breaks: true })); }
+    catch { return ''; }
+  }, [logMarkdown]);
+  const copy = async (text, label) => {
+    try { await navigator.clipboard.writeText(text); notify?.(`${label}已复制`); }
+    catch { notify?.('复制失败，请手动选择文本', 'error'); }
+  };
+  const emptyAll = !loading && !error && !published && !analysisMarkdown && !logMarkdown;
+
+  return <>
+    <SectionTitle
+      title="进化记忆"
+      subtitle="线上数据盘中的近作指标、本轮复盘与累积进化日志；写稿 Agent 经 MCP 读写，换机可复用"
+      action={<div className="wechat-toolbar-actions"><button type="button" className="button secondary-button" onClick={() => load().then(() => notify?.('进化记忆已刷新')).catch(err => notify?.(err.message, 'error'))} disabled={loading}>{loading ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}刷新</button></div>}
+    />
+    {error ? <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div> : null}
+    {loading ? <div className="empty-small"><LoaderCircle size={17} className="spin" />正在读取进化记忆…</div> : null}
+    {emptyAll ? <div className="empty-state"><div className="empty-icon"><TrendingUp size={22} /></div><strong>还没有进化记忆</strong><span>写稿 Agent 完成近作落盘与表现复盘后，内容会出现在这里（<code>/data/article-evolution</code>）。</span></div> : null}
+    {!loading && !emptyAll ? <div className="evolution-panel">
+      <div className="skills-file-tabs" role="tablist" aria-label="进化记忆分区">
+        {[
+          { id: 'published', label: '近作快照' },
+          { id: 'analysis', label: '本轮复盘' },
+          { id: 'log', label: '进化日志' },
+        ].map(item => (
+          <button
+            type="button"
+            role="tab"
+            key={item.id}
+            aria-selected={tab === item.id}
+            className={`skills-file-tab ${tab === item.id ? 'is-active' : ''}`}
+            onClick={() => setTab(item.id)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'published' ? <section className="evolution-section" aria-label="近作快照">
+        <div className="evolution-meta">
+          <div>
+            <strong>同步时刻</strong>
+            <span>{published?.syncedAt || '尚未写入'}</span>
+          </div>
+          <div>
+            <strong>来源</strong>
+            <span>{published?.source || '—'}</span>
+          </div>
+          <div>
+            <strong>篇数</strong>
+            <span>{items.length}</span>
+          </div>
+        </div>
+        {published?.baseline && Object.keys(published.baseline).length ? (
+          <div className="evolution-baseline">
+            <strong>对照基准</strong>
+            <pre>{JSON.stringify(published.baseline, null, 2)}</pre>
+          </div>
+        ) : null}
+        {items.length ? <div className="article-table-wrap evolution-table-wrap"><table className="article-table evolution-table">
+          <thead>
+            <tr>
+              <th>标题</th>
+              <th>发布时间</th>
+              <th>阅读</th>
+              <th>人数</th>
+              <th>点赞</th>
+              <th>分享</th>
+              <th>收藏</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map(item => (
+              <tr key={item.id || item.title}>
+                <td>
+                  <div className="evolution-title-cell">
+                    <strong>{item.title || item.id || '（无标题）'}</strong>
+                    {item.note ? <span>{item.note}</span> : null}
+                    {item.url ? <a href={item.url} target="_blank" rel="noreferrer">原文</a> : null}
+                  </div>
+                </td>
+                <td>{item.publishedAt ? new Date(item.publishedAt).toLocaleString('zh-CN', { hour12: false }) : '—'}</td>
+                <td>{formatMetric(item.reads)}</td>
+                <td>{formatMetric(item.readers)}</td>
+                <td>{formatMetric(item.likes)}</td>
+                <td>{formatMetric(item.shares)}</td>
+                <td>{formatMetric(item.favorites)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table></div> : <div className="empty-small">近作快照尚未写入。</div>}
+        {published ? <div className="evolution-actions"><button type="button" className="button secondary-button" onClick={() => copy(JSON.stringify(published, null, 2), '近作快照')}><Copy size={14} />复制 JSON</button></div> : null}
+      </section> : null}
+
+      {tab === 'analysis' ? <section className="evolution-section" aria-label="本轮复盘">
+        {analysisMarkdown ? <>
+          <div className="evolution-actions"><button type="button" className="button secondary-button" onClick={() => copy(analysisMarkdown, '本轮复盘')}><Copy size={14} />复制 Markdown</button></div>
+          <article className="skills-markdown" dangerouslySetInnerHTML={{ __html: analysisHtml }} />
+        </> : <div className="empty-small">本轮复盘尚未写入。</div>}
+      </section> : null}
+
+      {tab === 'log' ? <section className="evolution-section" aria-label="进化日志">
+        {logMarkdown ? <>
+          <div className="evolution-actions"><button type="button" className="button secondary-button" onClick={() => copy(logMarkdown, '进化日志')}><Copy size={14} />复制 Markdown</button></div>
+          <article className="skills-markdown" dangerouslySetInnerHTML={{ __html: logHtml }} />
+        </> : <div className="empty-small">进化日志还是空的。</div>}
+      </section> : null}
+    </div> : null}
+  </>;
+}
+
+function SkillsPage({ notify, onOpenEvolution }) {
   const [skills, setSkills] = useState([]);
   const [selectedId, setSelectedId] = useState('');
   const [detail, setDetail] = useState(null);
@@ -1622,7 +1765,11 @@ function SkillsPage({ notify }) {
   };
 
   return <>
-    <SectionTitle title="Skills" subtitle="查看本机 skills/ 包的完整说明与参考文档，供 Agent 按约定写稿" />
+    <SectionTitle
+      title="Skills"
+      subtitle="查看本机 skills/ 包的完整说明与参考文档，供 Agent 按约定写稿"
+      action={onOpenEvolution ? <button type="button" className="button secondary-button" onClick={onOpenEvolution}><TrendingUp size={14} />进化记忆</button> : null}
+    />
     {error ? <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div> : null}
     {loadingList ? <div className="empty-small"><LoaderCircle size={17} className="spin" />正在读取 Skills…</div> : null}
     {!loadingList && !skills.length ? <div className="empty-state"><div className="empty-icon"><ScrollText size={22} /></div><strong>还没有 Skill</strong><span>把 Skill 放到仓库 <code>skills/</code> 目录后会出现在这里。</span></div> : null}
@@ -1675,7 +1822,7 @@ function SkillsPage({ notify }) {
   </>;
 }
 
-function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onAuthChange }) {
+function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvolution, onAuthChange }) {
   const httpUrl = useMemo(() => {
     const raw = String(mcpInfo?.transports?.http?.url ?? '').trim();
     if (!raw) return 'http://127.0.0.1:3001/mcp';
@@ -1722,7 +1869,7 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onAuthChange 
       <div className="settings-main">
         <AccessPasswordSection notify={notify} onAuthChange={onAuthChange} />
         <WechatCredentialSection notify={notify} />
-        <SkillGuideSection notify={notify} onOpenSkills={onOpenSkills} />
+        <SkillGuideSection notify={notify} onOpenSkills={onOpenSkills} onOpenEvolution={onOpenEvolution} />
         <UpdateSection notify={notify} />
         <MigrationSection notify={notify} />
         <section className="settings-section">
@@ -1769,7 +1916,7 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onAuthChange 
   </>;
 }
 
-function SkillGuideSection({ notify, onOpenSkills }) {
+function SkillGuideSection({ notify, onOpenSkills, onOpenEvolution }) {
   const [skills, setSkills] = useState([]);
   const [selectedId, setSelectedId] = useState('wechat-article');
   const [detail, setDetail] = useState(null);
@@ -1828,7 +1975,10 @@ function SkillGuideSection({ notify, onOpenSkills }) {
       </div>
       <pre>{prompt}</pre>
     </div> : null}
-    {onOpenSkills ? <div className="skill-guide-actions"><button type="button" className="button secondary-button" onClick={onOpenSkills}><ScrollText size={14} />查看完整 Skills</button></div> : null}
+    {(onOpenSkills || onOpenEvolution) ? <div className="skill-guide-actions">
+      {onOpenSkills ? <button type="button" className="button secondary-button" onClick={onOpenSkills}><ScrollText size={14} />查看完整 Skills</button> : null}
+      {onOpenEvolution ? <button type="button" className="button secondary-button" onClick={onOpenEvolution}><TrendingUp size={14} />查看进化记忆</button> : null}
+    </div> : null}
   </section>;
 }
 

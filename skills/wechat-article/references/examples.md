@@ -13,7 +13,7 @@
 已调用 wechat_list_rejected_feedback；暂无拒稿 / 或：看过《…》，本轮避开……
 
 ### 近作表现复盘
-- 已同步 `.wechat-article-memory/published-recent.json`
+- 已写入线上 `wechat_save_published_memory` / `wechat_save_evolution_analysis`
 - 偏低原因：近作标题缺时效信号；开篇偏空；「可以怎么做」不够可点击
 - 本轮进化要点：1) 标题带「刚发布」时刻 2) 开篇 200 字内给冲突事实 3) 结尾恰好 3 条可执行步骤
 

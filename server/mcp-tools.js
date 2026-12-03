@@ -399,6 +399,69 @@ export const mcpTools = [
     },
   },
   {
+    name: 'wechat_get_evolution_memory',
+    description: '读取线上数据盘中的写稿近作记忆：publishedRecent（近作指标快照）、latestAnalysis（本轮表现复盘）、evolutionLog（累积进化日志）。换 Agent / 换机后仍可读取；写稿前先调用以承接历史教训。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: async (_args, { request }) => okText(await request('GET', '/api/wechat/evolution')),
+  },
+  {
+    name: 'wechat_save_published_memory',
+    description: '把最近发表文章指标快照写入线上数据盘（DATA_DIR/article-evolution/published-recent.json）。写稿 Skill §1 必做：先 wechat_list_articles / wechat_top_articles，再把整理后的 items 写入本工具。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        syncedAt: { type: 'string', description: '同步时刻，建议带 Asia/Shanghai' },
+        source: { type: 'string', description: '数据来源说明，如 wechat_list_articles sort=published limit=10' },
+        baseline: { type: 'object', description: '对照基准：中位阅读/点赞、高阅读标题等', additionalProperties: true },
+        items: {
+          type: 'array',
+          description: '近作列表',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              title: { type: 'string' },
+              publishedAt: { type: ['string', 'null'] },
+              url: { type: 'string' },
+              reads: { type: ['number', 'null'] },
+              readers: { type: ['number', 'null'] },
+              likes: { type: ['number', 'null'] },
+              shares: { type: ['number', 'null'] },
+              favorites: { type: ['number', 'null'] },
+              note: { type: 'string' },
+            },
+            additionalProperties: true,
+          },
+        },
+      },
+      required: ['items'],
+      additionalProperties: false,
+    },
+    handler: async (args, { request }) => okText(await request('PUT', '/api/wechat/evolution/published-recent', {
+      syncedAt: args.syncedAt,
+      source: args.source,
+      baseline: args.baseline ?? {},
+      items: args.items,
+    })),
+  },
+  {
+    name: 'wechat_save_evolution_analysis',
+    description: '把本轮低阅读/低点赞分析写入线上数据盘：覆盖 latest-analysis.md，并追加一节到 evolution-log.md。未完成不得开写正文。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        latestAnalysis: { type: 'string', description: '完整的本轮复盘 Markdown（覆盖写入）' },
+        logEntry: { type: 'string', description: '追加到进化日志的一节 Markdown' },
+      },
+      required: ['latestAnalysis', 'logEntry'],
+      additionalProperties: false,
+    },
+    handler: async (args, { request }) => okText(await request('PUT', '/api/wechat/evolution/analysis', {
+      latestAnalysis: String(args.latestAnalysis ?? ''),
+      logEntry: String(args.logEntry ?? ''),
+    })),
+  },
+  {
     name: 'wechat_list_drafts',
     description: '列出已通过审核并写入公众号草稿箱的文章记录：标题、mediaId、上传时间、状态和跳过的外链图片数量。',
     inputSchema: {

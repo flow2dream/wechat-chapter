@@ -16,5 +16,5 @@ output/
 # 本地 Cursor Skills（不入库，仅本机审查）
 .cursor/skills/
 
-# 写稿 Skill 本机近作记忆（每次写稿落盘，不入库）
+# 旧版本机近作记忆目录（现已改为线上 DATA_DIR/article-evolution，本目录若残留仍不入库）
 .wechat-article-memory/
