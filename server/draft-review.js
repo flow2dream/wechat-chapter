@@ -168,6 +168,34 @@ export async function approveWechatSubmission({ store, publisher, id, actor = 'w
   return { submission: clientSubmission(updated), draft: result.draft, warnings: result.warnings ?? [] };
 }
 
+export function deleteWechatSubmission({ store, id, actor = 'workspace-owner' } = {}) {
+  const submission = store.getWechatSubmission(id);
+  if (!submission) throw reviewError('待审核文章不存在', 'SUBMISSION_NOT_FOUND');
+  if (submission.status === 'uploaded') {
+    throw reviewError('这篇文章已经写入公众号草稿箱，不能在这里删除；可在草稿记录里删除', 'SUBMISSION_ALREADY_UPLOADED');
+  }
+  if (approvalsInFlight.has(submission.id)) {
+    throw reviewError('这篇文章正在写入草稿箱，暂时不能删除', 'SUBMISSION_BUSY');
+  }
+  // 仅允许删 pending / rejected；uploaded 已在上面拦截。
+  store.deleteWechatSubmission(submission.id);
+  const now = new Date().toISOString();
+  store.addAudit({
+    id: randomUUID(),
+    action: 'wechat.submission_deleted',
+    actor,
+    targetId: submission.id,
+    detail: `${submission.article?.title || '无标题'} · ${submission.status} · 已从审核队列删除`,
+    createdAt: now,
+  });
+  return {
+    deleted: true,
+    id: submission.id,
+    status: submission.status,
+    title: submission.article?.title || '',
+  };
+}
+
 export function rejectWechatSubmission({ store, id, note = '', actor = 'workspace-owner' } = {}) {
   const submission = store.getWechatSubmission(id);
   if (!submission) throw reviewError('待审核文章不存在', 'SUBMISSION_NOT_FOUND');

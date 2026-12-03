@@ -1,6 +1,6 @@
 // MCP 工具：把公众号数据 API 映射成 Agent 可调用的查询，并提供投稿审核入口。
 // 纯函数 + 注入 request，便于单测；实际 HTTP 由 createApiRequest 提供。
-// 写操作只有「提交到待审核队列」；用户通过后才写公众号草稿箱，不发布、不改文章、不触发采集。
+// 写操作：提交 / 修改 / 删除待审核投稿；用户通过后才写公众号草稿箱，不发布、不触发采集。
 
 const okText = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }], isError: false });
 
@@ -341,15 +341,108 @@ export const mcpTools = [
           ? {
             rejected: true,
             reason: submission.reviewNote || '（审核未填写拒绝理由）',
-            guidance: '根据拒绝理由改写后再 wechat_submit_draft 提交新稿；不要重复提交同一 submissionId。',
+            guidance: '根据拒绝理由改写后再 wechat_submit_draft 提交新稿；不要重复提交同一 submissionId。也可 wechat_delete_submission 清掉旧拒稿。',
           }
           : {
             rejected: false,
             reason: '',
             guidance: submission.status === 'pending'
-              ? '仍在待审核；可等待用户处理，或按用户要求修改后重新提交新稿。'
-              : '已通过并写入草稿箱；可用 wechat_list_drafts 查看。',
+              ? '仍在待审核；可用 wechat_update_submission 就地修改，或 wechat_delete_submission 删除后重提。不要另开一篇重复投稿，除非用户要求重写。'
+              : '已通过并写入草稿箱；可用 wechat_list_drafts 查看。已入库稿不能用本工具改删。',
           },
+      });
+    },
+  },
+  {
+    name: 'wechat_update_submission',
+    description: '修改仍在「待审核」(pending) 的投稿：可改 title / content / author / digest / rationale / cover。只改需要的字段，未传字段保持原值。已入草稿箱或已拒绝的不能改（拒稿请改写后 wechat_submit_draft 新稿）。优先先 wechat_upload_cover 再填 cover；也可用 coverImageUrl / coverImageBase64。返回更新后的投稿摘要。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        submissionId: { type: 'string', description: '待修改的投稿 ID（pending）' },
+        title: { type: 'string', description: '新标题；不传则保持原标题' },
+        content: { type: 'string', description: '新 Markdown 正文；不传则保持原文' },
+        author: { type: 'string', description: '新作者；不传则保持原作者' },
+        digest: { type: 'string', description: '新摘要（≤120 字）；不传则保持原摘要' },
+        rationale: { type: 'string', description: '新选题说明；不传则保持原说明' },
+        cover: { type: 'string', description: '已有封面 ID。与 coverImageUrl、coverImageBase64 三选一用于换封面' },
+        coverImageUrl: { type: 'string', description: '换封面时自动上传的 https 图片地址' },
+        coverImageBase64: { type: 'string', description: '换封面时自动上传的 PNG/JPEG base64' },
+      },
+      required: ['submissionId'],
+      additionalProperties: false,
+    },
+    handler: async (args, { request }) => {
+      const id = String(args.submissionId ?? '').trim();
+      if (!id) {
+        const error = new Error('缺少 submissionId');
+        error.action = '先用 wechat_list_submissions(status=pending) 找到要改的投稿 ID';
+        throw error;
+      }
+      const patch = { source: 'mcp' };
+      for (const key of ['title', 'content', 'author', 'digest', 'rationale']) {
+        if (args[key] !== undefined) patch[key] = String(args[key] ?? '');
+      }
+      let cover = args.cover === undefined ? undefined : String(args.cover ?? '').trim();
+      const coverImageUrl = String(args.coverImageUrl ?? '').trim();
+      const coverImageBase64 = String(args.coverImageBase64 ?? '').trim();
+      if (!cover && (coverImageUrl || coverImageBase64)) {
+        const uploaded = await request('POST', '/api/wechat/covers/import', {
+          imageUrl: coverImageUrl || undefined,
+          imageBase64: coverImageBase64 || undefined,
+          name: `${String(args.title ?? '文章').slice(0, 40)}封面`,
+        });
+        cover = uploaded.mediaId || uploaded.localId || uploaded.coverId || uploaded.id || '';
+      }
+      if (cover !== undefined) patch.cover = cover;
+      if (Object.keys(patch).length <= 1) {
+        const error = new Error('没有可更新的字段：请至少传 title / content / author / digest / rationale / cover 之一');
+        error.action = '补上要改的字段后再调用 wechat_update_submission';
+        throw error;
+      }
+      const result = await request('PATCH', `/api/wechat/submissions/${encodeURIComponent(id)}`, patch);
+      const submission = result.submission ?? result;
+      const article = submission.article ?? {};
+      return okText({
+        submissionId: submission.id,
+        status: submission.status,
+        title: article.title ?? '',
+        author: article.author ?? '',
+        digest: article.digest ?? '',
+        cover: article.cover ?? '',
+        contentLength: String(article.content ?? '').length,
+        rationale: submission.rationale ?? '',
+        warnings: submission.warnings ?? [],
+        updatedAt: submission.updatedAt,
+        message: '待审核投稿已更新；用户通过后才会写入公众号草稿箱。',
+      });
+    },
+  },
+  {
+    name: 'wechat_delete_submission',
+    description: '从审核队列删除一篇投稿。仅 pending（待审核）或 rejected（已拒绝）可删；已写入公众号草稿箱的 uploaded 不能删。用户要求撤回/作废未通过稿件时使用；删除后不可恢复，需重写请再 wechat_submit_draft。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        submissionId: { type: 'string', description: '要删除的投稿 ID' },
+      },
+      required: ['submissionId'],
+      additionalProperties: false,
+    },
+    handler: async (args, { request }) => {
+      const id = String(args.submissionId ?? '').trim();
+      if (!id) {
+        const error = new Error('缺少 submissionId');
+        error.action = '先用 wechat_list_submissions 找到要删的投稿 ID';
+        throw error;
+      }
+      const result = await request('DELETE', `/api/wechat/submissions/${encodeURIComponent(id)}?source=mcp`);
+      return okText({
+        deleted: true,
+        submissionId: result.id,
+        status: result.status,
+        title: result.title ?? '',
+        message: '已从审核队列删除；如需重发请 wechat_submit_draft 提交新稿。',
       });
     },
   },

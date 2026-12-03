@@ -248,6 +248,79 @@ test('submission cover allows approval when no default cover is configured', asy
   }, { thumbMediaId: '' });
 });
 
+test('MCP can update and delete a pending submission', async () => {
+  await withDraftServer(async ({ base }) => {
+    const created = await (await fetch(`${base}/api/wechat/submissions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '待改稿', content: '# 待改稿\n\n原文', cover: 'thumb-test', rationale: '初版' }),
+    })).json();
+
+    const updated = await (await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: 31, method: 'tools/call',
+        params: {
+          name: 'wechat_update_submission',
+          arguments: {
+            submissionId: created.submissionId,
+            title: '已改稿',
+            content: '# 已改稿\n\nAgent 改过',
+            digest: '改后摘要',
+          },
+        },
+      }),
+    })).json();
+    assert.equal(updated.result.isError, false, JSON.stringify(updated));
+    const updatedPayload = JSON.parse(updated.result.content[0].text);
+    assert.equal(updatedPayload.submissionId, created.submissionId);
+    assert.equal(updatedPayload.title, '已改稿');
+    assert.equal(updatedPayload.status, 'pending');
+
+    const got = await (await fetch(`${base}/api/wechat/submissions/${created.submissionId}`)).json();
+    assert.equal(got.article.title, '已改稿');
+    assert.ok(got.article.content.includes('Agent 改过'));
+    assert.equal(got.article.digest, '改后摘要');
+    assert.equal(got.rationale, '初版');
+
+    const deleted = await (await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: 32, method: 'tools/call',
+        params: { name: 'wechat_delete_submission', arguments: { submissionId: created.submissionId } },
+      }),
+    })).json();
+    assert.equal(deleted.result.isError, false, JSON.stringify(deleted));
+    const deletedPayload = JSON.parse(deleted.result.content[0].text);
+    assert.equal(deletedPayload.deleted, true);
+    assert.equal(deletedPayload.submissionId, created.submissionId);
+
+    const missing = await fetch(`${base}/api/wechat/submissions/${created.submissionId}`);
+    assert.equal(missing.status, 404);
+
+    const pending = await (await fetch(`${base}/api/wechat/submissions?status=pending`)).json();
+    assert.equal((pending.items ?? []).some(item => item.id === created.submissionId), false);
+  });
+});
+
+test('uploaded submissions cannot be deleted from the review queue', async () => {
+  await withDraftServer(async ({ base }) => {
+    const created = await (await fetch(`${base}/api/wechat/submissions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '已入库', content: '# 已入库\n\n正文', cover: 'thumb-test' }),
+    })).json();
+    const approved = await fetch(`${base}/api/wechat/submissions/${created.submissionId}/approve`, { method: 'POST' });
+    assert.equal(approved.status, 200);
+    const deleted = await fetch(`${base}/api/wechat/submissions/${created.submissionId}`, { method: 'DELETE' });
+    assert.equal(deleted.status, 409);
+    const body = await deleted.json();
+    assert.equal(body.code, 'SUBMISSION_ALREADY_UPLOADED');
+  });
+});
+
 test('editing a pending submission changes the approved draft content', async () => {
   await withDraftServer(async ({ base, draftBodies }) => {
     const created = await (await fetch(`${base}/api/wechat/submissions`, {
