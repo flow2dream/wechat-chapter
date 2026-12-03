@@ -438,7 +438,6 @@ function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, onOpenAr
   const PAGE_SIZE = 20;
   const [keyword, setKeyword] = useState(externalQuery ?? '');
   const [applied, setApplied] = useState((externalQuery ?? '').trim());
-  const [pageType, setPageType] = useState('');
   const [sort, setSort] = useState('published');
   const [page, setPage] = useState(1);
   const [result, setResult] = useState({ items: [], total: 0, summary: null });
@@ -457,14 +456,13 @@ function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, onOpenAr
     }, 300);
     return () => window.clearTimeout(timer);
   }, [keyword, onQueryChange]);
-  useEffect(() => { setPage(1); }, [pageType, sort]);
+  useEffect(() => { setPage(1); }, [sort]);
 
   const loadArticles = async ({ silent = false } = {}) => {
     const requestId = ++requestRef.current;
     if (!silent) { setLoading(true); setLoadError(''); }
-    const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String((page - 1) * PAGE_SIZE), sort });
+    const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String((page - 1) * PAGE_SIZE), sort, pageType: 'published' });
     if (applied) params.set('q', applied);
-    if (pageType) params.set('pageType', pageType);
     try {
       const data = await api(`/wechat/articles?${params.toString()}`);
       if (requestId !== requestRef.current) return;
@@ -483,14 +481,14 @@ function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, onOpenAr
 
   useEffect(() => {
     loadArticles({ silent: false });
-  }, [applied, pageType, sort, page, refreshKey]);
+  }, [applied, sort, page, refreshKey]);
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible' || busy) return;
       loadArticles({ silent: true });
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [applied, pageType, sort, page, busy]);
+  }, [applied, sort, page, busy]);
   useEffect(() => {
     const wasBusy = busyRef.current;
     busyRef.current = Boolean(busy);
@@ -512,7 +510,7 @@ function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, onOpenAr
     } />
     {summary && summary.articles > 0 && <div className="article-summary-inline articles-summary-bar" aria-label="本筛选汇总"><span>{summary.articles} 篇</span><span>阅读 {summary.reads?.value?.toLocaleString('zh-CN') ?? '—'}</span><span>人数 {summary.readers?.value?.toLocaleString('zh-CN') ?? '—'}</span><span>赞 {summary.likes?.value?.toLocaleString('zh-CN') ?? '—'}</span><span>分享 {summary.shares?.value?.toLocaleString('zh-CN') ?? '—'}</span></div>}
     <section className="wechat-content-section">
-      <div className="article-toolbar"><div className="segmented" aria-label="查看类型">{[['', '全部'], ['published', '已发表']].map(([value, label]) => <button key={value || 'all'} className={pageType === value ? 'selected' : ''} onClick={() => setPageType(value)}>{label}</button>)}</div><label className="inline-search"><Search size={15} /><input id="article-search" aria-label="搜索已采集文章" placeholder="搜索标题、摘要或作者" value={keyword} onChange={event => setKeyword(event.target.value)} /></label><select className="sort-select" aria-label="文章排序" value={sort} onChange={event => setSort(event.target.value)}><option value="published">最近发表</option><option value="captured">最近采集</option><option value="reads">阅读最多</option><option value="title">标题排序</option></select></div>
+      <div className="article-toolbar"><label className="inline-search"><Search size={15} /><input id="article-search" aria-label="搜索已采集文章" placeholder="搜索标题、摘要或作者" value={keyword} onChange={event => setKeyword(event.target.value)} /></label><select className="sort-select" aria-label="文章排序" value={sort} onChange={event => setSort(event.target.value)}><option value="published">最近发表</option><option value="captured">最近采集</option><option value="reads">阅读最多</option><option value="title">标题排序</option></select></div>
       {loadError && <p className="article-page-note" role="alert">文章加载失败：{loadError}</p>}
       {loading ? <div className="empty-state"><div className="empty-icon"><LoaderCircle size={19} className="spin" /></div><strong>正在读取文章…</strong></div> : result.items.length ? <>
         <div className="data-article-table" role="table" aria-label="文章列表">
@@ -526,7 +524,7 @@ function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, onOpenAr
           </div>
           <div className="data-article-body" role="rowgroup">
             {result.items.map(item => <button className="data-article-row" role="row" key={item.id} onClick={() => onOpenArticle(item.id)}>
-              <span className="data-article-title"><strong>{item.title || '无标题'}</strong><small>{item.author || '公众号'} · {pageTypeLabel(item.pageType)} · 采集于 {formatDate(item.lastSeenAt)}</small></span>
+              <span className="data-article-title"><strong>{item.title || '无标题'}</strong><small>{item.author || '公众号'} · 采集于 {formatDate(item.lastSeenAt)}</small></span>
               <span className="data-article-number" data-label="阅读">{item.reads?.toLocaleString('zh-CN') ?? item.readers?.toLocaleString('zh-CN') ?? '—'}</span>
               <span className="data-article-number" data-label="点赞">{item.likes?.toLocaleString('zh-CN') ?? '—'}</span>
               <span className="data-article-number" data-label="分享">{item.shares?.toLocaleString('zh-CN') ?? '—'}</span>
@@ -536,7 +534,7 @@ function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, onOpenAr
           </div>
         </div>
         {result.total > PAGE_SIZE && <nav className="content-pagination" aria-label="文章分页"><span aria-live="polite">共 {result.total} 篇 · 第 {currentPage} / {totalPages} 页</span><div className="pagination-controls"><button className="button secondary-button" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>上一页</button>{pageNumbers.map((item, index) => <React.Fragment key={item}>{index > 0 && item - pageNumbers[index - 1] > 1 && <span className="pagination-ellipsis" aria-hidden="true">…</span>}<button className={`button pagination-number ${item === currentPage ? 'is-current' : ''}`} aria-current={item === currentPage ? 'page' : undefined} onClick={() => setPage(item)}>{item}</button></React.Fragment>)}<button className="button secondary-button" disabled={currentPage >= totalPages} onClick={() => setPage(currentPage + 1)}>下一页</button></div></nav>}
-      </> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>{applied || pageType ? '没有匹配的文章' : '还没有采集的文章'}</strong><span>{applied || pageType ? '试试其他关键词或切换查看类型。' : '去「数据采集」拉取公众号文章，或导入后台导出的 CSV/XLSX。'}</span>{!applied && !pageType && <button className="button primary-button" onClick={() => onNavigate?.('sync')}><Download size={14} />去数据采集</button>}</div>}
+      </> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>{applied ? '没有匹配的文章' : '还没有采集的文章'}</strong><span>{applied ? '试试其他关键词。' : '去「数据采集」拉取公众号文章，或导入后台导出的 CSV/XLSX。'}</span>{!applied && <button className="button primary-button" onClick={() => onNavigate?.('sync')}><Download size={14} />去数据采集</button>}</div>}
     </section>
   </div>;
 }
