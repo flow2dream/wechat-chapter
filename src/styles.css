@@ -4403,3 +4403,106 @@ code {
   .review-count:last-child { border-bottom: 0; }
   .article-detail-stats { grid-template-columns: 1fr 1fr; }
 }
+
+/* —— 子页占满视口：外层不再整页拉长，列表区内滚动 —— */
+.app-shell-wechat .content-wrap {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  padding-bottom: 16px;
+}
+.app-shell-wechat .content-wrap > .page-scroll,
+.app-shell-wechat .content-wrap > .wechat-page:not(.articles-page) {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+}
+.app-shell-wechat .content-wrap > .wechat-page.articles-page {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.articles-page > .section-title,
+.articles-page > .collection-bar,
+.articles-page > .wechat-progress,
+.articles-page > .wechat-error,
+.articles-page > .article-summary-strip {
+  flex: 0 0 auto;
+}
+.articles-page > .wechat-content-section {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.articles-page .article-toolbar,
+.articles-page .article-page-note,
+.articles-page .content-pagination {
+  flex: 0 0 auto;
+}
+.articles-page .data-article-table {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+.articles-page .empty-state {
+  flex: 1 1 auto;
+  min-height: 180px;
+}
+.review-page.wechat-page {
+  display: flex;
+  flex-direction: column;
+}
+.review-page .review-layout {
+  flex: 1 1 auto;
+  min-height: 0;
+  align-items: stretch;
+}
+.review-page .review-list-panel,
+.review-page .review-preview-panel {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.review-page .review-items {
+  flex: 1 1 auto;
+  max-height: none;
+  min-height: 0;
+}
+.review-page .review-body {
+  flex: 1 1 auto;
+  max-height: none;
+  min-height: 0;
+}
+.media-page.wechat-page {
+  display: flex;
+  flex-direction: column;
+}
+.media-page .media-page-stack {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+@media (max-width: 720px) {
+  .app-shell-wechat .content-wrap {
+    overflow-y: auto;
+  }
+  .app-shell-wechat .content-wrap > .wechat-page.articles-page {
+    overflow: visible;
+    display: block;
+  }
+  .articles-page > .wechat-content-section {
+    overflow: visible;
+    display: block;
+  }
+  .articles-page .data-article-table {
+    max-height: none;
+  }
+}

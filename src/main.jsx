@@ -364,16 +364,16 @@ function App({ onAuthChange } = {}) {
     {mobileNav && <button className="mobile-scrim" aria-label="关闭导航" onClick={() => setMobileNav(false)} />}
     <main className="main-area">
       <header className="topbar"><div className="top-left"><button className="icon-button mobile-menu" aria-label="打开导航" onClick={() => setMobileNav(true)}><Menu size={19} /></button><span className="breadcrumb-muted">{account?.name || '我的公众号'}</span><ChevronRight size={14} className="crumb-chevron" /><span className="breadcrumb-current">{pageTitles[page]}</span></div><div className="top-actions">{page !== 'articles' && <label className="search-control"><Search size={15} /><input id="global-search" value={query} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) choosePage('articles'); }} onChange={event => setQuery(event.target.value)} placeholder="搜索文章标题或作者" /><kbd>{searchShortcut}</kbd></label>}<button type="button" className={`wx-connect ${wechatStatus.loggedIn ? 'is-connected' : ''}`} onClick={() => choosePage(wechatStatus.loggedIn ? 'articles' : 'admin')} title={wechatStatus.loggedIn ? '去开始采集' : '去扫码登录'}><span className={`connection-dot ${wechatStatus.loggedIn ? 'connected' : ''}`} />{statusLabel}</button></div></header>
-      <div className="content-wrap" key={page}>
-        {page === 'overview' && <OverviewPage overview={overview} account={account} topArticles={topArticles} analyticsItems={analyticsItems} status={wechatStatus} onOpenArticle={setSelectedArticleId} onNavigate={choosePage} runs={syncRuns} />}
+      <div className={`content-wrap content-wrap-${page}`} key={page}>
+        {page === 'overview' && <div className="page-scroll"><OverviewPage overview={overview} account={account} topArticles={topArticles} analyticsItems={analyticsItems} status={wechatStatus} onOpenArticle={setSelectedArticleId} onNavigate={choosePage} runs={syncRuns} /></div>}
         {page === 'articles' && <ArticlesPage externalQuery={query} onQueryChange={setQuery} status={wechatStatus} progress={wechatProgress} busy={wechatBusy} error={wechatError} refreshKey={`${overview?.latestCapturedAt ?? ''}:${overview?.snapshots ?? ''}`} onOpenAdmin={() => choosePage('admin')} onSync={syncWechatPage} onImportCsv={importWechatCsv} onOpenArticle={setSelectedArticleId} onRefreshApp={() => refresh().then(() => setToast('文章数据已刷新')).catch(error => setToast(error.message, 'error'))} />}
-        {page === 'sync' && <SyncPage runs={syncRuns} status={wechatStatus} onRefresh={() => refresh().then(() => setToast('采集记录已刷新')).catch(error => setToast(error.message, 'error'))} onCollect={() => choosePage('articles')} onSaveSchedule={saveCollectSchedule} notify={setToast} />}
+        {page === 'sync' && <div className="page-scroll"><SyncPage runs={syncRuns} status={wechatStatus} onRefresh={() => refresh().then(() => setToast('采集记录已刷新')).catch(error => setToast(error.message, 'error'))} onCollect={() => choosePage('articles')} onSaveSchedule={saveCollectSchedule} notify={setToast} /></div>}
         {page === 'media' && <MediaPage notify={setToast} />}
         {page === 'review' && <ReviewPage notify={setToast} onOpenSettings={() => choosePage('settings')} />}
-        {page === 'skills' && <SkillsPage notify={setToast} onOpenEvolution={() => choosePage('evolution')} />}
-        {page === 'evolution' && <EvolutionMemoryPage notify={setToast} />}
-        {page === 'settings' && <SettingsPage mcpInfo={mcpInfo} notify={setToast} onOpenLogs={() => choosePage('logs')} onOpenSkills={() => choosePage('skills')} onOpenEvolution={() => choosePage('evolution')} onAuthChange={onAuthChange} />}
-        {page === 'logs' && <LogsPage />}
+        {page === 'skills' && <div className="page-scroll"><SkillsPage notify={setToast} onOpenEvolution={() => choosePage('evolution')} /></div>}
+        {page === 'evolution' && <div className="page-scroll"><EvolutionMemoryPage notify={setToast} /></div>}
+        {page === 'settings' && <div className="page-scroll"><SettingsPage mcpInfo={mcpInfo} notify={setToast} onOpenLogs={() => choosePage('logs')} onOpenSkills={() => choosePage('skills')} onOpenEvolution={() => choosePage('evolution')} onAuthChange={onAuthChange} /></div>}
+        {page === 'logs' && <div className="page-scroll"><LogsPage /></div>}
         {page === 'admin' && <WechatAdminPage status={wechatStatus} error={wechatError} busy={wechatBusy} onOpen={openWechatLogin} onReload={reloadWechatLogin} onClose={closeWechat} onSignOut={signOutWechat} />}
       </div>
     </main>
@@ -523,7 +523,7 @@ function ArticlesPage({ externalQuery, onQueryChange, status, progress, busy, er
   const summary = result.summary;
   const loggedIn = Boolean(status?.loggedIn);
 
-  return <div className="wechat-page">
+  return <div className="wechat-page articles-page">
     <SectionTitle title="文章数据" subtitle="采集公众号文章与阅读指标，或导入后台导出的 CSV/XLSX" action={
       <div className="wechat-toolbar-actions collection-toolbar">
         <button className="button secondary-button" onClick={() => { loadArticles({ silent: false }); onRefreshApp?.(); }} disabled={busy}><RefreshCw size={14} />刷新</button>
