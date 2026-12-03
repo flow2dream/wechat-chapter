@@ -3951,9 +3951,9 @@ code {
   align-items: center;
   gap: 8px;
   padding: 12px 14px;
-  border: 1px solid #fed7aa;
-  background: #fff7ed;
-  color: #9a3412;
+  border: 1px solid #efe3cb;
+  background: #fdf8ee;
+  color: #8a6d3d;
   border-radius: var(--radius);
   font-size: 13px;
 }

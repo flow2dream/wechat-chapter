@@ -786,8 +786,9 @@ function ReviewPage({ notify, onOpenSettings }) {
   return <div className="wechat-page review-page">
     <SectionTitle title="待审核" action={<div className="wechat-toolbar-actions"><button className="button secondary-button" onClick={() => refresh(filter)}><RefreshCw size={14} />刷新</button></div>} />
     <div className="review-count-row" role="tablist" aria-label="投稿状态">{filters.map(([value, label, count]) => <button key={value} type="button" role="tab" aria-selected={filter === value} className={`review-count ${filter === value ? 'is-active' : ''}`} onClick={() => { setEditing(false); setFilter(value); }}><span>{label}</span><strong>{count}</strong></button>)}</div>
-    {!data.configured && <div className="wechat-notice review-setup-notice"><CircleHelp size={15} /><span>公众号接口未配置时仍可预览和拒绝，但无法写入微信草稿箱。</span>{onOpenSettings && <button type="button" className="text-action" onClick={onOpenSettings}>去配置<ChevronRight size={14} /></button>}</div>}
-    {data.configured && needsCoverPicker && <div className="wechat-notice"><CircleHelp size={15} /><span>通过前须选定封面：可选用已有封面，或上传新封面。</span></div>}
+    {/* 首屏 configured 默认为 false；等首次加载完成再提示，避免进页顶部闪一下偏红「未配置」条 */}
+    {!loading && !data.configured && <div className="wechat-notice review-setup-notice"><CircleHelp size={15} /><span>公众号接口未配置时仍可预览和拒绝，但无法写入微信草稿箱。</span>{onOpenSettings && <button type="button" className="text-action" onClick={onOpenSettings}>去配置<ChevronRight size={14} /></button>}</div>}
+    {!loading && data.configured && needsCoverPicker && <div className="wechat-notice"><CircleHelp size={15} /><span>通过前须选定封面：可选用已有封面，或上传新封面。</span></div>}
     {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
     <div className="review-layout">
       <section className="settings-section review-list-panel">
