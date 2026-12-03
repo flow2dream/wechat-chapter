@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { filterWechatItemsByDays, hasExistingWechatContent, normalizeCollectionDays, resolveCollectionDays, uniqueWechatMetrics } from './wechat/collection.mjs';
+import { filterWechatItemsByDays, hasExistingWechatContent, normalizeCollectionDays, normalizeCollectionLimit, resolveCollectionDays, resolveCollectionLimit, takeLatestWechatItems, uniqueWechatMetrics } from './wechat/collection.mjs';
 
 test('collection days support all history and bounded recent ranges', () => {
   assert.equal(normalizeCollectionDays(null), null);
@@ -9,11 +9,36 @@ test('collection days support all history and bounded recent ranges', () => {
   assert.throws(() => normalizeCollectionDays(3651), /1 到 3650/);
 });
 
+test('collection limit supports latest N articles', () => {
+  assert.equal(normalizeCollectionLimit(null), null);
+  assert.equal(normalizeCollectionLimit('10'), 10);
+  assert.throws(() => normalizeCollectionLimit(0), /1 到 1000/);
+  assert.throws(() => normalizeCollectionLimit(1001), /1 到 1000/);
+});
+
 test('first collection always resolves to full history even if days were requested', () => {
   assert.equal(resolveCollectionDays(180, { hasExistingContent: false }), null);
   assert.equal(resolveCollectionDays('90', { hasExistingContent: false }), null);
   assert.equal(resolveCollectionDays(30, { hasExistingContent: true }), 30);
   assert.equal(resolveCollectionDays('all', { hasExistingContent: true }), null);
+});
+
+test('first collection ignores article limit and later updates keep requested limit', () => {
+  assert.equal(resolveCollectionLimit(10, { hasExistingContent: false }), null);
+  assert.equal(resolveCollectionLimit(10, { hasExistingContent: true }), 10);
+  assert.equal(resolveCollectionLimit('all', { hasExistingContent: true }), null);
+});
+
+test('takeLatestWechatItems keeps newest dated articles first', () => {
+  const items = [
+    { title: 'old', publishedAt: '2026-01-01T00:00:00.000Z' },
+    { title: 'new', publishedAt: '2026-03-01T00:00:00.000Z' },
+    { title: 'mid', publishedAt: '2026-02-01T00:00:00.000Z' },
+    { title: 'undated', publishedAt: null },
+  ];
+  const result = takeLatestWechatItems(items, 2);
+  assert.deepEqual(result.items.map(item => item.title), ['new', 'mid']);
+  assert.equal(result.truncatedCount, 2);
 });
 
 test('hasExistingWechatContent checks local store by page type', () => {

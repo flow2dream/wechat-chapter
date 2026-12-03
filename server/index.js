@@ -23,7 +23,7 @@ import { deleteMedia, listMedia, mediaMarkdown, readMedia, saveMedia, updateMedi
 import { createLocalCover, listWechatCovers, removeWechatCover, saveWechatCovers } from './wechat-covers.js';
 import { resolveImageBuffer } from './image-source.js';
 import { parseWechatSpreadsheet } from './wechat/csv.mjs';
-import { hasExistingWechatContent, resolveCollectionDays } from './wechat/collection.mjs';
+import { hasExistingWechatContent, resolveCollectionDays, resolveCollectionLimit } from './wechat/collection.mjs';
 import { createUpdateService } from './app-update.js';
 import { buildSkillBundleZip, getSkill, isPublicSkillRequest, listSkills, readSkillFile } from './skills.js';
 import {
@@ -87,6 +87,16 @@ const collectScheduler = createCollectionScheduler({
   save: saveWechatCollection,
   intervalMinutes: collectIntervalMinutes,
   pageType: collectPageType,
+  days: null,
+  limit: 10,
+  resolveOptions: ({ pageType, days, limit }) => {
+    const hasExistingContent = hasExistingWechatContent(store, pageType);
+    return {
+      pageType,
+      days: resolveCollectionDays(days, { hasExistingContent }),
+      limit: resolveCollectionLimit(limit, { hasExistingContent }),
+    };
+  },
   logger,
   enabled: collectIntervalMinutes > 0,
   runOnStart: process.env.WECHAT_COLLECT_RUN_ON_START === 'true',
@@ -811,15 +821,22 @@ app.post('/api/wechat/collect', async (request, response) => {
     const pageType = String(request.body?.pageType ?? '');
     const hasExistingContent = hasExistingWechatContent(store, pageType);
     const days = resolveCollectionDays(request.body?.days ?? null, { hasExistingContent });
+    const hasLimitKey = Object.prototype.hasOwnProperty.call(request.body ?? {}, 'limit');
+    const requestedLimit = hasLimitKey
+      ? (request.body.limit ?? null)
+      : (request.body?.days == null ? 10 : null);
+    const limit = resolveCollectionLimit(requestedLimit, { hasExistingContent });
     const state = await wechatBrowser.startCollection({
       pageType,
       days,
+      limit,
       save: payload => saveWechatCollection(payload),
     });
     return response.status(202).json({
       started: true,
       firstCollection: !hasExistingContent,
       days,
+      limit,
       ...state,
     });
   } catch (error) {
@@ -837,10 +854,15 @@ app.post('/api/wechat/import', express.raw({
     const fileName = String(request.query.name ?? 'import.csv').slice(0, 180);
     const hasExistingContent = hasExistingWechatContent(store, pageType);
     const days = resolveCollectionDays(request.query.days ?? null, { hasExistingContent });
-    const payload = parseWechatSpreadsheet(request.body, { fileName, pageType, days });
+    const hasLimitKey = Object.prototype.hasOwnProperty.call(request.query ?? {}, 'limit');
+    const requestedLimit = hasLimitKey
+      ? (request.query.limit ?? null)
+      : (request.query.days == null ? 10 : null);
+    const limit = resolveCollectionLimit(requestedLimit, { hasExistingContent });
+    const payload = parseWechatSpreadsheet(request.body, { fileName, pageType, days, limit });
     if (!payload.items.length) throw new Error('文件中没有符合范围的文章');
     const result = saveWechatCollection(payload);
-    return response.status(201).json({ ...result, firstCollection: !hasExistingContent, days });
+    return response.status(201).json({ ...result, firstCollection: !hasExistingContent, days, limit });
   } catch (error) {
     return response.status(400).json({ error: error.message || '文件导入失败' });
   }

@@ -8,8 +8,8 @@ function fakeCollector({ result = 'succeeded', error = '' } = {}) {
   const collector = {
     calls,
     snapshot: () => ({ collection }),
-    async startCollection({ pageType, days, save }) {
-      calls.push({ pageType, days, save });
+    async startCollection({ pageType, days, limit, save }) {
+      calls.push({ pageType, days, limit, save });
       collection = { status: 'running', pageType, items: 0, saved: 0 };
       collector.collectionTask = (async () => {
         if (result === 'succeeded') {
@@ -46,6 +46,7 @@ test('hourly scheduler runs the collector and records the saved item count', asy
   assert.equal(result.itemCount, 2);
   assert.equal(collector.calls.length, 1);
   assert.equal(collector.calls[0].pageType, 'published');
+  assert.equal(collector.calls[0].limit, 10);
   assert.equal(saved.length, 1);
   assert.equal(scheduler.status().lastRun.status, 'succeeded');
 });

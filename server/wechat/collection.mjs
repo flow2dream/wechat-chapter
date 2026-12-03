@@ -1,4 +1,5 @@
 const MAX_COLLECTION_DAYS = 3650;
+const MAX_COLLECTION_LIMIT = 1000;
 
 export function normalizeCollectionDays(value) {
   if (value === undefined || value === null || value === '' || value === 'all') return null;
@@ -9,10 +10,42 @@ export function normalizeCollectionDays(value) {
   return days;
 }
 
+export function normalizeCollectionLimit(value) {
+  if (value === undefined || value === null || value === '' || value === 'all') return null;
+  const limit = Number(value);
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_COLLECTION_LIMIT) {
+    throw new Error(`采集篇数必须是 1 到 ${MAX_COLLECTION_LIMIT} 之间的整数`);
+  }
+  return limit;
+}
+
 /** 首次采集（该类型尚无本地文章）时忽略「最近 N 天」，直接拉网站全部历史。 */
 export function resolveCollectionDays(requestedDays, { hasExistingContent = false } = {}) {
   if (!hasExistingContent) return null;
   return normalizeCollectionDays(requestedDays);
+}
+
+/** 首次采集忽略「最近 N 篇」，直接拉全部历史；之后默认可按最新篇数截断。 */
+export function resolveCollectionLimit(requestedLimit, { hasExistingContent = false } = {}) {
+  if (!hasExistingContent) return null;
+  return normalizeCollectionLimit(requestedLimit);
+}
+
+export function takeLatestWechatItems(items, limit) {
+  const range = normalizeCollectionLimit(limit);
+  const list = Array.isArray(items) ? [...items] : [];
+  if (range === null) return { items: list, truncatedCount: 0 };
+  list.sort((left, right) => {
+    const leftTime = Date.parse(left?.publishedAt ?? '');
+    const rightTime = Date.parse(right?.publishedAt ?? '');
+    const leftDated = Number.isFinite(leftTime);
+    const rightDated = Number.isFinite(rightTime);
+    if (leftDated && rightDated && leftTime !== rightTime) return rightTime - leftTime;
+    if (leftDated !== rightDated) return leftDated ? -1 : 1;
+    return 0;
+  });
+  if (list.length <= range) return { items: list, truncatedCount: 0 };
+  return { items: list.slice(0, range), truncatedCount: list.length - range };
 }
 
 export function hasExistingWechatContent(store, pageType = '') {
