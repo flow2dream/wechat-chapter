@@ -4403,3 +4403,180 @@ code {
   .review-count:last-child { border-bottom: 0; }
   .article-detail-stats { grid-template-columns: 1fr 1fr; }
 }
+
+/* —— 子页占满视口：外层不再整页拉长，列表区内滚动 —— */
+.app-shell-wechat .content-wrap {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  padding-bottom: 12px;
+}
+.app-shell-wechat .content-wrap-articles {
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+.app-shell-wechat .content-wrap > .page-scroll,
+.app-shell-wechat .content-wrap > .wechat-page:not(.articles-page) {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+}
+.app-shell-wechat .content-wrap > .wechat-page.articles-page {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+.articles-page > .section-title {
+  flex: 0 0 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  align-items: center;
+  gap: 10px;
+}
+.articles-page > .section-title h1 {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: -.02em;
+}
+.articles-page > .section-title p { display: none; }
+.articles-page .wechat-toolbar-actions .button {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.articles-page > .collection-bar,
+.articles-page > .wechat-progress,
+.articles-page > .wechat-error {
+  flex: 0 0 auto;
+}
+.articles-page .articles-control-bar {
+  align-items: center;
+  gap: 10px 14px;
+  padding: 8px 12px !important;
+  margin: 0;
+}
+.articles-page .articles-control-bar .collection-bar-field {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.articles-page .articles-control-bar .collection-bar-field > span {
+  white-space: nowrap;
+}
+.articles-page .article-summary-inline {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  color: #7f8c83;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.articles-page .article-summary-inline span:first-child {
+  color: #34463a;
+  font-weight: 600;
+}
+.articles-page > .wechat-content-section {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 10px 12px 8px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 12px;
+}
+.articles-page .article-toolbar {
+  flex: 0 0 auto;
+  margin: 0 0 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  border-radius: 0;
+}
+.articles-page .article-page-note,
+.articles-page .content-pagination {
+  flex: 0 0 auto;
+}
+.articles-page .content-pagination {
+  margin: 8px 0 0;
+  padding-top: 0;
+}
+.articles-page .data-article-table {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+.articles-page .data-article-row {
+  min-height: 54px;
+}
+.articles-page .empty-state {
+  flex: 1 1 auto;
+  min-height: 160px;
+}
+.review-page.wechat-page {
+  display: flex;
+  flex-direction: column;
+}
+.review-page .review-layout {
+  flex: 1 1 auto;
+  min-height: 0;
+  align-items: stretch;
+}
+.review-page .review-list-panel,
+.review-page .review-preview-panel {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.review-page .review-items {
+  flex: 1 1 auto;
+  max-height: none;
+  min-height: 0;
+}
+.review-page .review-body {
+  flex: 1 1 auto;
+  max-height: none;
+  min-height: 0;
+}
+.media-page.wechat-page {
+  display: flex;
+  flex-direction: column;
+}
+.media-page .media-page-stack {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+@media (max-width: 720px) {
+  .app-shell-wechat .content-wrap {
+    overflow-y: auto;
+  }
+  .app-shell-wechat .content-wrap > .wechat-page.articles-page {
+    overflow: visible;
+    display: block;
+  }
+  .articles-page > .wechat-content-section {
+    overflow: visible;
+    display: block;
+  }
+  .articles-page .data-article-table {
+    max-height: none;
+  }
+  .articles-page .article-summary-inline {
+    margin-left: 0;
+    width: 100%;
+  }
+  .articles-page .articles-control-bar .collection-bar-field {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
