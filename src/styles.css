@@ -4671,6 +4671,28 @@ code {
   align-items: center;
   gap: 8px 14px;
   padding: 8px 12px;
+/* —— 日志行高自适应；采集记录可滚动 —— */
+.log-list {
+  align-content: start;
+  grid-auto-rows: max-content;
+}
+.logs-page .log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: stretch;
+  justify-content: flex-start;
+  border: 0;
+  background: transparent;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+.logs-page .log-row {
+  flex: 0 0 auto;
+  height: auto;
+  min-height: 0;
+  align-self: stretch;
+  padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: #fff;
@@ -4724,4 +4746,25 @@ code {
 }
 @media (max-width: 720px) {
   .sync-schedule-controls { margin-left: 0; width: 100%; }
+.logs-page .log-row:last-child { border-bottom: 1px solid var(--line); }
+
+.sync-page-body {
+  overflow: hidden;
+}
+.sync-page-body > .settings-section,
+.sync-page-body > .sync-notes-disclosure {
+  flex: 0 0 auto;
+}
+.sync-page-body > .sync-run-table,
+.sync-page-body > .empty-state {
+  flex: 1 1 auto;
+  min-height: 140px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.sync-run-row {
+  height: auto;
+  min-height: 40px;
+  padding-top: 10px;
+  padding-bottom: 10px;
 }
