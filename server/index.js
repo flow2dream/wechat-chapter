@@ -14,7 +14,7 @@ import { createMcpHttpHandler } from './mcp-http.js';
 import { mcpTools } from './mcp-tools.js';
 import { WechatPublisher } from './wechat-publisher.js';
 import { uploadWechatDraft } from './draft-service.js';
-import { approveWechatSubmission, createWechatSubmission, getWechatSubmission, listWechatSubmissions, rejectWechatSubmission, updateWechatSubmission } from './draft-review.js';
+import { approveWechatSubmission, createWechatSubmission, deleteWechatSubmission, getWechatSubmission, listWechatSubmissions, rejectWechatSubmission, updateWechatSubmission } from './draft-review.js';
 import { WechatBrowserCollector } from './wechat-browser.js';
 import { createCollectionScheduler } from './collect-scheduler.js';
 import { exportMigrationPackage, importMigrationPackage } from './migration.js';
@@ -23,7 +23,7 @@ import { deleteMedia, listMedia, mediaMarkdown, readMedia, saveMedia, updateMedi
 import { createLocalCover, listWechatCovers, removeWechatCover, saveWechatCovers } from './wechat-covers.js';
 import { resolveImageBuffer } from './image-source.js';
 import { parseWechatSpreadsheet } from './wechat/csv.mjs';
-import { hasExistingWechatContent, resolveCollectionDays } from './wechat/collection.mjs';
+import { hasExistingWechatContent, resolveCollectionDays, resolveCollectionLimit } from './wechat/collection.mjs';
 import { createUpdateService } from './app-update.js';
 import { buildSkillBundleZip, getSkill, isPublicSkillRequest, listSkills, readSkillFile } from './skills.js';
 import {
@@ -87,6 +87,16 @@ const collectScheduler = createCollectionScheduler({
   save: saveWechatCollection,
   intervalMinutes: collectIntervalMinutes,
   pageType: collectPageType,
+  days: null,
+  limit: 10,
+  resolveOptions: ({ pageType, days, limit }) => {
+    const hasExistingContent = hasExistingWechatContent(store, pageType);
+    return {
+      pageType,
+      days: resolveCollectionDays(days, { hasExistingContent }),
+      limit: resolveCollectionLimit(limit, { hasExistingContent }),
+    };
+  },
   logger,
   enabled: collectIntervalMinutes > 0,
   runOnStart: process.env.WECHAT_COLLECT_RUN_ON_START === 'true',
@@ -104,7 +114,9 @@ const updateService = createUpdateService({
   },
 });
 
-app.use(express.json({ limit: '2mb' }));
+// 投稿 / 封面 import 常带 base64；旧 2mb 会在「长正文 + 封面」时顶满，并被错误处理成不透明 500。
+// JSON_BODY_LIMIT 仅供测试缩小上限；生产默认 16mb。
+app.use(express.json({ limit: process.env.JSON_BODY_LIMIT || '16mb' }));
 
 app.get('/api/auth/session', (request, response) => response.json(auth.snapshot(request)));
 app.post('/api/auth/login', (request, response) => {
@@ -624,7 +636,8 @@ app.post('/api/wechat/submissions', (request, response) => {
 
 app.patch('/api/wechat/submissions/:id', (request, response) => {
   try {
-    const submission = updateWechatSubmission({ store, id: request.params.id, input: request.body ?? {}, actor: 'workspace-owner' });
+    const actor = String(request.body?.source ?? '') === 'mcp' ? 'agent' : 'workspace-owner';
+    const submission = updateWechatSubmission({ store, id: request.params.id, input: request.body ?? {}, actor });
     logger.info('wechat', '待审核文章已修改', `${submission.article.title} · ${submission.id}`);
     return response.json({ submission });
   } catch (error) {
@@ -633,6 +646,20 @@ app.patch('/api/wechat/submissions/:id', (request, response) => {
         : error.code === 'INVALID_DRAFT' ? 400
           : 500;
     return response.status(status).json({ error: error.message, code: error.code ?? '', errcode: error.errcode ?? null, action: error.action ?? '' });
+  }
+});
+
+app.delete('/api/wechat/submissions/:id', (request, response) => {
+  try {
+    const actor = String(request.query.source ?? '') === 'mcp' ? 'agent' : 'workspace-owner';
+    const result = deleteWechatSubmission({ store, id: request.params.id, actor });
+    logger.info('wechat', '待审核文章已删除', `${result.title} · ${result.id}`);
+    return response.json(result);
+  } catch (error) {
+    const status = error.code === 'SUBMISSION_NOT_FOUND' ? 404
+      : error.code === 'SUBMISSION_ALREADY_UPLOADED' || error.code === 'SUBMISSION_BUSY' ? 409
+        : 400;
+    return response.status(status).json({ error: error.message, code: error.code ?? '', action: error.action ?? '' });
   }
 });
 
@@ -811,15 +838,22 @@ app.post('/api/wechat/collect', async (request, response) => {
     const pageType = String(request.body?.pageType ?? '');
     const hasExistingContent = hasExistingWechatContent(store, pageType);
     const days = resolveCollectionDays(request.body?.days ?? null, { hasExistingContent });
+    const hasLimitKey = Object.prototype.hasOwnProperty.call(request.body ?? {}, 'limit');
+    const requestedLimit = hasLimitKey
+      ? (request.body.limit ?? null)
+      : (request.body?.days == null ? 10 : null);
+    const limit = resolveCollectionLimit(requestedLimit, { hasExistingContent });
     const state = await wechatBrowser.startCollection({
       pageType,
       days,
+      limit,
       save: payload => saveWechatCollection(payload),
     });
     return response.status(202).json({
       started: true,
       firstCollection: !hasExistingContent,
       days,
+      limit,
       ...state,
     });
   } catch (error) {
@@ -837,10 +871,15 @@ app.post('/api/wechat/import', express.raw({
     const fileName = String(request.query.name ?? 'import.csv').slice(0, 180);
     const hasExistingContent = hasExistingWechatContent(store, pageType);
     const days = resolveCollectionDays(request.query.days ?? null, { hasExistingContent });
-    const payload = parseWechatSpreadsheet(request.body, { fileName, pageType, days });
+    const hasLimitKey = Object.prototype.hasOwnProperty.call(request.query ?? {}, 'limit');
+    const requestedLimit = hasLimitKey
+      ? (request.query.limit ?? null)
+      : (request.query.days == null ? 10 : null);
+    const limit = resolveCollectionLimit(requestedLimit, { hasExistingContent });
+    const payload = parseWechatSpreadsheet(request.body, { fileName, pageType, days, limit });
     if (!payload.items.length) throw new Error('文件中没有符合范围的文章');
     const result = saveWechatCollection(payload);
-    return response.status(201).json({ ...result, firstCollection: !hasExistingContent, days });
+    return response.status(201).json({ ...result, firstCollection: !hasExistingContent, days, limit });
   } catch (error) {
     return response.status(400).json({ error: error.message || '文件导入失败' });
   }
@@ -1006,7 +1045,7 @@ app.get('/api/mcp', (_request, response) => {
   return response.json({
     name: 'wechat-data',
     version: serviceVersion,
-    instructions: '读取已采集的微信公众号文章数据，并可把文章提交到网页待审核队列；用户通过后才写入公众号草稿箱，不发布、不群发。写稿前可用 wechat_list_rejected_feedback / wechat_get_submission 复盘拒稿原文与拒绝理由。',
+    instructions: '读取已采集的微信公众号文章数据，并可把文章提交到网页待审核队列；用户通过后才写入公众号草稿箱，不发布、不群发。可用 wechat_update_submission / wechat_delete_submission 修改或删除 pending 投稿。写稿前可用 wechat_list_rejected_feedback / wechat_get_submission 复盘拒稿。',
     recommended: 'http',
     transports: {
       http: { url: httpUrl, type: 'streamable-http' },
@@ -1061,7 +1100,26 @@ app.get('/{*path}', (request, response, next) => {
   return response.sendFile(resolve(here, '../dist/index.html'));
 });
 app.use((error, _request, response, _next) => {
+  const tooLarge = error?.type === 'entity.too.large'
+    || error?.status === 413
+    || error?.statusCode === 413
+    || /entity too large|request entity too large|payload too large/i.test(String(error?.message ?? ''));
+  if (tooLarge) {
+    return response.status(413).json({
+      error: '请求体过大：请把封面改为先调用 wechat_upload_cover（或缩小图片），正文单独 wechat_submit_draft；单次 JSON 上限 16MB',
+      code: 'PAYLOAD_TOO_LARGE',
+      action: '先 wechat_upload_cover 拿到 coverId，再提交正文；勿把大图 base64 与长正文塞进同一次请求',
+    });
+  }
   console.error(error);
+  const diskFull = error?.code === 'ENOSPC' || /no space left/i.test(String(error?.message ?? ''));
+  if (diskFull) {
+    return response.status(507).json({
+      error: '服务器磁盘空间不足，无法保存投稿',
+      code: 'DISK_FULL',
+      action: '清理服务器磁盘后重试',
+    });
+  }
   response.status(500).json({ error: '服务器内部错误' });
 });
 

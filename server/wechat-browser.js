@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { filterWechatItemsByDays, normalizeCollectionDays, uniqueWechatMetrics, wechatMetricPeriod } from './wechat/collection.mjs';
+import { filterWechatItemsByDays, normalizeCollectionDays, normalizeCollectionLimit, takeLatestWechatItems, uniqueWechatMetrics, wechatMetricPeriod } from './wechat/collection.mjs';
 import { inferWechatMetricName, inferWechatPageType, isWechatAuthenticatedEvidence, parseWechatArticleDate, extractWechatArticleTitle, extractWechatDateLabel } from './wechat/page.mjs';
 import { safeWechatArticleUrl } from './wechat/link.mjs';
 import { WECHAT_COLLECTION_PAGE_STATE_SCRIPT, wechatCollectionNavigationScript, wechatPublishedPageUrl } from './wechat/navigation.mjs';
@@ -298,18 +298,19 @@ export class WechatBrowserCollector {
     return this.openPage();
   }
 
-  async startCollection({ pageType = '', days = null, save } = {}) {
+  async startCollection({ pageType = '', days = null, limit = null, save } = {}) {
     if (this.collection.status === 'running') throw createCollectorError('已有采集任务正在运行', 'WECHAT_COLLECT_BUSY');
     if (pageType && !PAGE_TYPES.has(pageType)) throw createCollectorError('不支持的采集类型', 'INVALID_PAGE_TYPE');
     const collectionDays = normalizeCollectionDays(days);
+    const collectionLimit = normalizeCollectionLimit(limit);
     this.collection = {
       status: 'running', phase: 'connecting', page: 0, items: 0, saved: 0,
       error: '', result: null, startedAt: new Date().toISOString(), finishedAt: null,
-      pageType: pageType || 'auto', days: collectionDays,
+      pageType: pageType || 'auto', days: collectionDays, limit: collectionLimit,
     };
     const run = async () => {
       try {
-        const payload = await this.collectData({ pageType, days: collectionDays });
+        const payload = await this.collectData({ pageType, days: collectionDays, limit: collectionLimit });
         if (typeof save !== 'function') throw new Error('采集结果没有保存回调');
         this.collection.phase = 'saving';
         this.collection.items = payload.items.length;
@@ -337,8 +338,9 @@ export class WechatBrowserCollector {
     return { ...this.collection };
   }
 
-  async collectData({ pageType = '', days = null } = {}) {
+  async collectData({ pageType = '', days = null, limit = null } = {}) {
     const collectionDays = normalizeCollectionDays(days);
+    const collectionLimit = normalizeCollectionLimit(limit);
     this.collection.phase = 'connecting';
     await this.openPage();
     await this.refreshStatus();
@@ -347,7 +349,7 @@ export class WechatBrowserCollector {
     }
     const requestedPageType = PAGE_TYPES.has(pageType) ? pageType : '';
     await this.preparePage(requestedPageType, collectionDays);
-    return this.extractArticles(requestedPageType, collectionDays);
+    return this.extractArticles(requestedPageType, collectionDays, collectionLimit);
   }
 
   async preparePage(requestedPageType, collectionDays) {
@@ -400,8 +402,8 @@ export class WechatBrowserCollector {
     throw new Error(`已登录，但未能自动打开${PAGE_LABELS[requestedPageType] || '文章列表'}；请稍后重试。`);
   }
 
-  async extractArticles(requestedPageType, collectionDays) {
-    const extractionLimit = 10_000;
+  async extractArticles(requestedPageType, collectionDays, collectionLimit = null) {
+    const extractionLimit = collectionLimit ?? 10_000;
     const maximumAdvances = 120;
     const seenIdentities = new Set();
     const gatheredCandidates = new Map();
@@ -537,7 +539,8 @@ export class WechatBrowserCollector {
     if (!PAGE_TYPES.has(pageType)) throw new Error('未识别出公众号文章列表、草稿箱或数据分析页面。');
     const allArticles = [...gatheredCandidates.values()];
     const filtered = filterWechatItemsByDays(allArticles, collectionDays, extracted.capturedAt);
-    const articles = filtered.items.map(({ dateLabel: _dateLabel, ...article }) => article);
+    const limited = takeLatestWechatItems(filtered.items, collectionLimit);
+    const articles = limited.items.map(({ dateLabel: _dateLabel, ...article }) => article);
     if (!articles.length && !allArticles.length) {
       throw new Error('当前页面没有读取到文章卡片，请确认页面已加载或改用文件导入。');
     }
@@ -549,9 +552,10 @@ export class WechatBrowserCollector {
       capturedAt: extracted.capturedAt,
       items: articles,
       pageCount: currentPage,
-      filteredOutCount: filtered.filteredOutCount,
+      filteredOutCount: filtered.filteredOutCount + limited.truncatedCount,
       undatedCount: filtered.undatedCount,
-      capped,
+      capped: capped || limited.truncatedCount > 0,
+      limit: collectionLimit,
     };
   }
 }

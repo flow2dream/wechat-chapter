@@ -294,12 +294,12 @@ function App({ onAuthChange } = {}) {
     return automation;
   };
 
-  const syncWechatPage = async (pageType, days) => {
+  const syncWechatPage = async (pageType, { days = null, limit = null } = {}) => {
     setWechatBusy(true);
     setWechatProgress({ phase: 'connecting', page: 0, items: 0 });
     setWechatError('');
     try {
-      let state = await api('/wechat/collect', { method: 'POST', body: { pageType: pageType || '', days } });
+      let state = await api('/wechat/collect', { method: 'POST', body: { pageType: pageType || '', days, limit } });
       setWechatStatus(state);
       const deadline = Date.now() + 10 * 60 * 1000;
       while (state.collection?.status === 'running' && Date.now() < deadline) {
@@ -313,20 +313,26 @@ function App({ onAuthChange } = {}) {
       const result = state.collection?.result;
       if (!result) throw new Error('采集结束但没有返回结果');
       await refresh();
+      const effectiveLimit = state.collection?.limit ?? limit;
       const effectiveDays = state.collection?.days ?? days;
-      const scopeLabel = effectiveDays ? `最近 ${effectiveDays} 天` : '全部历史';
+      const scopeLabel = effectiveLimit ? `最近 ${effectiveLimit} 篇` : effectiveDays ? `最近 ${effectiveDays} 天` : '全部历史';
       const caveat = [result.filteredOutCount ? `范围外 ${result.filteredOutCount} 篇` : '', result.undatedCount ? `${result.undatedCount} 条日期未知` : '', result.capped ? '已达到采集保护上限' : ''].filter(Boolean).join('；');
       setToast(`已保存${scopeLabel}采集：${result.itemCount ?? 0} 篇，${result.pageCount ?? 1} 屏，新增 ${result.insertedCount ?? 0}，更新 ${result.updatedCount ?? 0}${caveat ? `；${caveat}` : ''}`);
     } catch (error) { setWechatError(error.message); }
     finally { setWechatBusy(false); setWechatProgress(null); }
   };
 
-  const importWechatCsv = async (file, pageType, days) => {
+  const importWechatCsv = async (file, pageType, { days = null, limit = null } = {}) => {
     if (!file) return;
     setWechatBusy(true);
     setWechatError('');
     try {
-      const params = new URLSearchParams({ pageType: pageType || '', name: file.name, ...(days ? { days: String(days) } : {}) });
+      const params = new URLSearchParams({
+        pageType: pageType || '',
+        name: file.name,
+        ...(days ? { days: String(days) } : {}),
+        limit: limit == null ? 'all' : String(limit),
+      });
       const response = await fetch(`/api/wechat/import?${params.toString()}`, {
         credentials: 'same-origin',
         method: 'POST',
@@ -438,7 +444,6 @@ function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, onOpenAr
   const PAGE_SIZE = 20;
   const [keyword, setKeyword] = useState(externalQuery ?? '');
   const [applied, setApplied] = useState((externalQuery ?? '').trim());
-  const [pageType, setPageType] = useState('');
   const [sort, setSort] = useState('published');
   const [page, setPage] = useState(1);
   const [result, setResult] = useState({ items: [], total: 0, summary: null });
@@ -457,14 +462,13 @@ function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, onOpenAr
     }, 300);
     return () => window.clearTimeout(timer);
   }, [keyword, onQueryChange]);
-  useEffect(() => { setPage(1); }, [pageType, sort]);
+  useEffect(() => { setPage(1); }, [sort]);
 
   const loadArticles = async ({ silent = false } = {}) => {
     const requestId = ++requestRef.current;
     if (!silent) { setLoading(true); setLoadError(''); }
-    const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String((page - 1) * PAGE_SIZE), sort });
+    const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String((page - 1) * PAGE_SIZE), sort, pageType: 'published' });
     if (applied) params.set('q', applied);
-    if (pageType) params.set('pageType', pageType);
     try {
       const data = await api(`/wechat/articles?${params.toString()}`);
       if (requestId !== requestRef.current) return;
@@ -483,14 +487,14 @@ function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, onOpenAr
 
   useEffect(() => {
     loadArticles({ silent: false });
-  }, [applied, pageType, sort, page, refreshKey]);
+  }, [applied, sort, page, refreshKey]);
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible' || busy) return;
       loadArticles({ silent: true });
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [applied, pageType, sort, page, busy]);
+  }, [applied, sort, page, busy]);
   useEffect(() => {
     const wasBusy = busyRef.current;
     busyRef.current = Boolean(busy);
@@ -512,7 +516,7 @@ function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, onOpenAr
     } />
     {summary && summary.articles > 0 && <div className="article-summary-inline articles-summary-bar" aria-label="本筛选汇总"><span>{summary.articles} 篇</span><span>阅读 {summary.reads?.value?.toLocaleString('zh-CN') ?? '—'}</span><span>人数 {summary.readers?.value?.toLocaleString('zh-CN') ?? '—'}</span><span>赞 {summary.likes?.value?.toLocaleString('zh-CN') ?? '—'}</span><span>分享 {summary.shares?.value?.toLocaleString('zh-CN') ?? '—'}</span></div>}
     <section className="wechat-content-section">
-      <div className="article-toolbar"><div className="segmented" aria-label="查看类型">{[['', '全部'], ['published', '已发表'], ['drafts', '后台草稿'], ['analytics', '数据分析']].map(([value, label]) => <button key={value || 'all'} className={pageType === value ? 'selected' : ''} onClick={() => setPageType(value)}>{label}</button>)}</div><label className="inline-search"><Search size={15} /><input id="article-search" aria-label="搜索已采集文章" placeholder="搜索标题、摘要或作者" value={keyword} onChange={event => setKeyword(event.target.value)} /></label><select className="sort-select" aria-label="文章排序" value={sort} onChange={event => setSort(event.target.value)}><option value="published">最近发表</option><option value="captured">最近采集</option><option value="reads">阅读最多</option><option value="title">标题排序</option></select></div>
+      <div className="article-toolbar"><label className="inline-search"><Search size={15} /><input id="article-search" aria-label="搜索已采集文章" placeholder="搜索标题、摘要或作者" value={keyword} onChange={event => setKeyword(event.target.value)} /></label><select className="sort-select" aria-label="文章排序" value={sort} onChange={event => setSort(event.target.value)}><option value="published">最近发表</option><option value="captured">最近采集</option><option value="reads">阅读最多</option><option value="title">标题排序</option></select></div>
       {loadError && <p className="article-page-note" role="alert">文章加载失败：{loadError}</p>}
       {loading ? <div className="empty-state"><div className="empty-icon"><LoaderCircle size={19} className="spin" /></div><strong>正在读取文章…</strong></div> : result.items.length ? <>
         <div className="data-article-table" role="table" aria-label="文章列表">
@@ -526,7 +530,7 @@ function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, onOpenAr
           </div>
           <div className="data-article-body" role="rowgroup">
             {result.items.map(item => <button className="data-article-row" role="row" key={item.id} onClick={() => onOpenArticle(item.id)}>
-              <span className="data-article-title"><strong>{item.title || '无标题'}</strong><small>{item.author || '公众号'} · {pageTypeLabel(item.pageType)} · 采集于 {formatDate(item.lastSeenAt)}</small></span>
+              <span className="data-article-title"><strong>{item.title || '无标题'}</strong><small>{item.author || '公众号'} · 采集于 {formatDate(item.lastSeenAt)}</small></span>
               <span className="data-article-number" data-label="阅读">{item.reads?.toLocaleString('zh-CN') ?? item.readers?.toLocaleString('zh-CN') ?? '—'}</span>
               <span className="data-article-number" data-label="点赞">{item.likes?.toLocaleString('zh-CN') ?? '—'}</span>
               <span className="data-article-number" data-label="分享">{item.shares?.toLocaleString('zh-CN') ?? '—'}</span>
@@ -536,7 +540,7 @@ function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, onOpenAr
           </div>
         </div>
         {result.total > PAGE_SIZE && <nav className="content-pagination" aria-label="文章分页"><span aria-live="polite">共 {result.total} 篇 · 第 {currentPage} / {totalPages} 页</span><div className="pagination-controls"><button className="button secondary-button" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>上一页</button>{pageNumbers.map((item, index) => <React.Fragment key={item}>{index > 0 && item - pageNumbers[index - 1] > 1 && <span className="pagination-ellipsis" aria-hidden="true">…</span>}<button className={`button pagination-number ${item === currentPage ? 'is-current' : ''}`} aria-current={item === currentPage ? 'page' : undefined} onClick={() => setPage(item)}>{item}</button></React.Fragment>)}<button className="button secondary-button" disabled={currentPage >= totalPages} onClick={() => setPage(currentPage + 1)}>下一页</button></div></nav>}
-      </> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>{applied || pageType ? '没有匹配的文章' : '还没有采集的文章'}</strong><span>{applied || pageType ? '试试其他关键词或切换查看类型。' : '去「数据采集」拉取公众号文章，或导入后台导出的 CSV/XLSX。'}</span>{!applied && !pageType && <button className="button primary-button" onClick={() => onNavigate?.('sync')}><Download size={14} />去数据采集</button>}</div>}
+      </> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>{applied ? '没有匹配的文章' : '还没有采集的文章'}</strong><span>{applied ? '试试其他关键词。' : '去「数据采集」拉取公众号文章，或导入后台导出的 CSV/XLSX。'}</span>{!applied && <button className="button primary-button" onClick={() => onNavigate?.('sync')}><Download size={14} />去数据采集</button>}</div>}
     </section>
   </div>;
 }
@@ -776,24 +780,34 @@ function ReviewPage({ notify, onOpenSettings }) {
   const canSave = Boolean(form.title.trim() && form.content.trim() && String(form.cover || '').trim()) && !busy;
   const canApprove = Boolean(data.configured && hasAssignedCover && !busy);
 
+  const needsCoverPicker = selected?.status === 'pending' && !hasAssignedCover;
+  const showCompactCover = Boolean(assignedCover) && !needsCoverPicker;
+
   return <div className="wechat-page review-page">
-    <SectionTitle title="待审核" subtitle="确认后写入微信草稿箱" action={<div className="wechat-toolbar-actions"><button className="button secondary-button" onClick={() => refresh(filter)}><RefreshCw size={14} />刷新</button></div>} />
-    <div className="review-count-row">{filters.map(([value, label, count]) => <button key={value} className={`review-count ${filter === value ? 'is-active' : ''}`} onClick={() => { setEditing(false); setFilter(value); }}><span>{label}</span><strong>{count}</strong></button>)}</div>
+    <SectionTitle title="待审核" action={<div className="wechat-toolbar-actions"><button className="button secondary-button" onClick={() => refresh(filter)}><RefreshCw size={14} />刷新</button></div>} />
+    <div className="review-count-row" role="tablist" aria-label="投稿状态">{filters.map(([value, label, count]) => <button key={value} type="button" role="tab" aria-selected={filter === value} className={`review-count ${filter === value ? 'is-active' : ''}`} onClick={() => { setEditing(false); setFilter(value); }}><span>{label}</span><strong>{count}</strong></button>)}</div>
     {!data.configured && <div className="wechat-notice review-setup-notice"><CircleHelp size={15} /><span>公众号接口未配置时仍可预览和拒绝，但无法写入微信草稿箱。</span>{onOpenSettings && <button type="button" className="text-action" onClick={onOpenSettings}>去配置<ChevronRight size={14} /></button>}</div>}
-    {data.configured && selected?.status === 'pending' && !hasAssignedCover && <div className="wechat-notice"><CircleHelp size={15} /><span>写入微信草稿箱前必须选定封面：可选用已有封面，或上传一张新封面（会进入图片素材）。</span></div>}
+    {data.configured && needsCoverPicker && <div className="wechat-notice"><CircleHelp size={15} /><span>通过前须选定封面：可选用已有封面，或上传新封面。</span></div>}
     {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
     <div className="review-layout">
       <section className="settings-section review-list-panel">
-        <div className="settings-heading"><div><h2>{filters.find(item => item[0] === filter)?.[1]}</h2><p>确认后才会写入微信草稿箱。</p></div><span className="count-label">{data.items.length} 篇</span></div>
-        {loading ? <div className="empty-small"><LoaderCircle size={17} className="spin" />正在读取投稿…</div> : data.items.length ? <div className="review-items">{data.items.map(item => <button type="button" key={item.id} className={`review-item ${selectedId === item.id ? 'is-selected' : ''}`} onClick={() => choose(item)}><div className="review-item-main"><strong>{item.article?.title || '无标题'}</strong><span>{item.article?.author || '未署名'} · {(item.article?.content?.length ?? 0).toLocaleString('zh-CN')} 字符 · {formatDate(item.createdAt)}</span>{item.lastError && <small className="review-item-error">{item.lastError}</small>}</div><span className={`review-status ${item.status}`}>{statusLabelFor(item.status)}</span></button>)}</div> : <div className="empty-state review-empty"><div className="empty-icon"><Inbox size={19} /></div><strong>{filter === 'pending' ? '没有待审核文章' : '这个状态下没有记录'}</strong><span>{filter === 'pending' ? 'Agent 通过 MCP 提交文章后，会先出现在这里；你确认之前不会写入微信草稿箱。' : '切换上方状态查看其他投稿。'}</span></div>}
+        <div className="settings-heading review-list-heading"><div><h2>投稿</h2></div><span className="count-label">{data.items.length} 篇</span></div>
+        {loading ? <div className="empty-small"><LoaderCircle size={17} className="spin" />正在读取投稿…</div> : data.items.length ? <div className="review-items">{data.items.map(item => <button type="button" key={item.id} className={`review-item ${selectedId === item.id ? 'is-selected' : ''}`} onClick={() => choose(item)}><div className="review-item-main"><strong title={item.article?.title || '无标题'}>{item.article?.title || '无标题'}</strong><span>{item.article?.author || '未署名'} · {(item.article?.content?.length ?? 0).toLocaleString('zh-CN')} 字 · {formatDate(item.createdAt)}</span>{item.lastError && <small className="review-item-error">{item.lastError}</small>}</div></button>)}</div> : <div className="empty-state review-empty"><div className="empty-icon"><Inbox size={19} /></div><strong>{filter === 'pending' ? '没有待审核文章' : '这个状态下没有记录'}</strong><span>{filter === 'pending' ? 'Agent 通过 MCP 提交后会先出现在这里。' : '切换上方状态查看其他投稿。'}</span></div>}
       </section>
       <section className="settings-section review-preview-panel">
         {selected ? <>
           <div className="review-preview-head">
-            <div className="review-preview-headrow"><div className="review-preview-meta"><span className={`review-status ${selected.status}`}>{statusLabel}</span><span>{formatDate(selected.createdAt)}</span>{selected.source === 'mcp' ? <span>来自 MCP</span> : null}</div>{selected.status === 'pending' && !editing && <button className="button secondary-button" onClick={beginEdit}><Pencil size={14} />编辑</button>}</div>
+            <div className="review-preview-headrow">
+              <div className="review-preview-meta">
+                <span className={`review-status ${selected.status}`}>{statusLabel}</span>
+                <span>{formatDate(selected.createdAt)}</span>
+                {selected.source === 'mcp' ? <span>MCP</span> : null}
+                {selected.mediaId ? <code className="review-media-id" title={selected.mediaId}>{selected.mediaId}</code> : null}
+              </div>
+              {selected.status === 'pending' && !editing && <button className="button secondary-button" onClick={beginEdit}><Pencil size={14} />编辑</button>}
+            </div>
             <h2>{editing ? form.title || '无标题' : article.title}</h2>
-            <p>{editing ? (form.digest || '无摘要') : <>{article.author ? `${article.author} · ` : ''}{article.digest || '无摘要'}</>}</p>
-            {selected.mediaId && <code className="review-media-id">media_id：{selected.mediaId}</code>}
+            <p className="review-preview-byline">{editing ? (form.author || '未署名') : (article.author || '未署名')}{(editing ? form.digest : article.digest) ? ` · ${editing ? form.digest : article.digest}` : ''}</p>
           </div>
           {selected.warnings?.length ? <div className="wechat-notice"><CircleHelp size={15} /><span>提交时跳过 {selected.warnings.length} 张外链图片；草稿正文会保留其余内容。</span></div> : null}
           {selected.lastError ? <div className="wechat-error"><CircleHelp size={15} /><span>上次写入失败：{selected.lastError}</span></div> : null}
@@ -807,10 +821,10 @@ function ReviewPage({ notify, onOpenSettings }) {
             </div>
             <div className="review-media-toolbar">
               <label className={`draft-cover-upload ${coverBusy ? 'is-busy' : ''}`}>{coverBusy ? <LoaderCircle size={15} className="spin" /> : <ImageIcon size={15} />}{coverBusy ? '处理中…' : '插入正文图片'}<input type="file" accept="image/png,image/jpeg" hidden disabled={coverBusy || Boolean(busy)} onChange={insertImage} /></label>
-              <span className="settings-data-note">图片先存本软件（图片素材）；通过审核写入微信草稿箱时自动上传到微信。</span>
+              <span className="settings-data-note">图片先存本软件；通过后写入微信草稿箱时同步。</span>
             </div>
             <div className="review-cover-editor">
-              <div className="review-cover-head"><div><strong>封面（必选）</strong><span>必须选用已有封面，或上传一张新封面（会进入图片素材）；未选封面不能保存、也不能写入微信草稿箱。</span></div><ImageIcon size={17} /></div>
+              <div className="review-cover-head"><div><strong>封面（必选）</strong><span>未选封面不能保存或通过。</span></div><ImageIcon size={17} /></div>
               {selectedCover && <div className="draft-cover-selected"><img src={selectedCover.localUrl || selectedCover.url} alt={selectedCover.name || selectedCover.mediaId || selectedCover.localId} /><span>{selectedCover.synced || selectedCover.mediaId ? '已同步微信' : '仅本机，写入草稿时同步'}</span></div>}
               {covers.length ? <div className="draft-cover-grid">{covers.map(item => {
                 const value = coverRefOf(item);
@@ -820,51 +834,61 @@ function ReviewPage({ notify, onOpenSettings }) {
             </div>
             <div className="review-actions"><div><button className="button secondary-button" onClick={() => { setEditing(false); setError(''); }} disabled={Boolean(busy)}>取消</button><button className="button primary-button" onClick={saveEdit} disabled={!canSave}>{busy === 'save' ? <LoaderCircle size={14} className="spin" /> : <Save size={14} />}保存修改</button></div></div>
           </div> : <>
-            <section className={`review-cover-preview ${selected.status === 'pending' && !hasAssignedCover ? 'is-required' : ''}`}>
-              <div className="review-cover-preview-head">
-                <div>
-                  <strong>封面（必选）</strong>
-                  <span>{hasAssignedCover
-                    ? '已选定，将随正文一起写入微信草稿箱'
-                    : '必须选用已有封面，或上传一张新封面（会进入图片素材）；未选封面不能写入微信草稿箱'}</span>
-                </div>
-                <ImageIcon size={16} />
-              </div>
-              {assignedCover
-                ? <div className="review-cover-preview-card">
-                    {(assignedCover.localUrl || assignedCover.url)
-                      ? <img src={assignedCover.localUrl || assignedCover.url} alt={assignedCover.name || '封面'} />
-                      : <div className="review-cover-preview-fallback"><ImageIcon size={22} /></div>}
-                    <div>
-                      <strong>{assignedCover.name || '未命名封面'}</strong>
-                      <span>{assignedCover.synced || assignedCover.mediaId ? '已同步微信' : '仅本机，写入草稿时同步'}</span>
-                    </div>
+            <div className="review-preview-scroll">
+              {selected.rationale ? <section className="review-rationale" aria-label="写稿理由">
+                <div className="review-rationale-head">
+                  <div>
+                    <span className="review-rationale-kicker">选题说明 / 写稿理由</span>
+                    <h3>为什么选这个题</h3>
                   </div>
-                : <div className="empty-small">尚未选定封面</div>}
-              {selected.status === 'pending' ? <div className="review-cover-picker">
-                {covers.length ? <div className="draft-cover-grid">{covers.map(item => {
-                  const value = coverRefOf(item);
-                  return <button type="button" key={item.id || value} className={article.cover === value ? 'selected' : ''} disabled={Boolean(busy) || coverBusy} onClick={() => assignCover(value)} title={item.name || value}>{(item.localUrl || item.url) ? <img src={item.localUrl || item.url} alt={item.name || value} /> : <ImageIcon size={15} />}</button>;
-                })}</div> : null}
-                <label className={`draft-cover-upload ${coverBusy ? 'is-busy' : ''}`}>{coverBusy ? <LoaderCircle size={15} className="spin" /> : <Upload size={15} />}{coverBusy ? '上传中…' : (covers.length ? '上传封面到素材库' : '上传封面到素材库（必选）')}<input type="file" accept="image/png,image/jpeg" hidden disabled={coverBusy || Boolean(busy)} onChange={uploadCover} /></label>
-              </div> : null}
-            </section>
-            {selected.rationale ? <section className="review-rationale">
-              <div className="review-rationale-head"><div><span className="review-rationale-kicker">选题说明 / WHY THIS</span><h3>为什么选这个题</h3></div><span className="review-rationale-note">只给审核看，不写入公众号正文</span></div>
-              <div className="review-rationale-body" dangerouslySetInnerHTML={{ __html: rationaleHtml }} />
-            </section> : null}
-            <article className="review-body" dangerouslySetInnerHTML={{ __html: previewHtml }} />
-            {selected.status === 'pending' ? <div className="review-actions"><label className="review-note-field"><span>退回原因（可选）</span><input value={note} maxLength={500} onChange={event => setNote(event.target.value)} placeholder="例如：标题需要调整、配图不符合要求" disabled={Boolean(busy)} /></label><div><button className="button secondary-button danger-quiet" onClick={() => setConfirmReject(true)} disabled={Boolean(busy)}><X size={14} />拒绝</button><button className="button primary-button" onClick={approve} disabled={!canApprove} title={!hasAssignedCover ? '请先选定封面' : undefined}>{busy === 'approve' ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}通过并写入微信草稿箱</button></div></div> : <div className="review-result-line"><ShieldCheck size={16} /><span>{selected.status === 'uploaded' ? '已通过并写入微信草稿箱；正式发布仍在微信公众号后台完成。' : `已拒绝，不会写入微信草稿箱${selected.reviewNote ? `：${selected.reviewNote}` : '。'}`}</span></div>}
+                  <span className="review-rationale-note">只给审核看，不写入公众号正文</span>
+                </div>
+                <div className="review-rationale-body" dangerouslySetInnerHTML={{ __html: rationaleHtml }} />
+              </section> : null}
+              {needsCoverPicker ? (
+                <section className="review-cover-preview is-required">
+                  <div className="review-cover-preview-head"><div><strong>封面（必选）</strong><span>选用已有封面或上传新封面后才能通过。</span></div><ImageIcon size={16} /></div>
+                  <div className="empty-small">尚未选定封面</div>
+                  <div className="review-cover-picker">
+                    {covers.length ? <div className="draft-cover-grid">{covers.map(item => {
+                      const value = coverRefOf(item);
+                      return <button type="button" key={item.id || value} className={article.cover === value ? 'selected' : ''} disabled={Boolean(busy) || coverBusy} onClick={() => assignCover(value)} title={item.name || value}>{(item.localUrl || item.url) ? <img src={item.localUrl || item.url} alt={item.name || value} /> : <ImageIcon size={15} />}</button>;
+                    })}</div> : null}
+                    <label className={`draft-cover-upload ${coverBusy ? 'is-busy' : ''}`}>{coverBusy ? <LoaderCircle size={15} className="spin" /> : <Upload size={15} />}{coverBusy ? '上传中…' : '上传封面到素材库'}<input type="file" accept="image/png,image/jpeg" hidden disabled={coverBusy || Boolean(busy)} onChange={uploadCover} /></label>
+                  </div>
+                </section>
+              ) : showCompactCover ? (
+                <div className="review-cover-inline">
+                  {(assignedCover.localUrl || assignedCover.url)
+                    ? <img src={assignedCover.localUrl || assignedCover.url} alt={assignedCover.name || '封面'} />
+                    : <div className="review-cover-preview-fallback"><ImageIcon size={16} /></div>}
+                  <div className="review-cover-inline-copy">
+                    <strong>{assignedCover.name || '封面'}</strong>
+                    <span>{assignedCover.synced || assignedCover.mediaId ? '已同步微信' : '仅本机'}</span>
+                  </div>
+                  {selected.status === 'pending' ? (
+                    <details className="review-cover-change">
+                      <summary>更换</summary>
+                      <div className="review-cover-picker">
+                        {covers.length ? <div className="draft-cover-grid">{covers.map(item => {
+                          const value = coverRefOf(item);
+                          return <button type="button" key={item.id || value} className={article.cover === value ? 'selected' : ''} disabled={Boolean(busy) || coverBusy} onClick={() => assignCover(value)} title={item.name || value}>{(item.localUrl || item.url) ? <img src={item.localUrl || item.url} alt={item.name || value} /> : <ImageIcon size={15} />}</button>;
+                        })}</div> : null}
+                        <label className={`draft-cover-upload ${coverBusy ? 'is-busy' : ''}`}>{coverBusy ? <LoaderCircle size={15} className="spin" /> : <Upload size={15} />}{coverBusy ? '上传中…' : '上传封面'}<input type="file" accept="image/png,image/jpeg" hidden disabled={coverBusy || Boolean(busy)} onChange={uploadCover} /></label>
+                      </div>
+                    </details>
+                  ) : null}
+                </div>
+              ) : null}
+              <article className="review-body" dangerouslySetInnerHTML={{ __html: previewHtml }} />
+            </div>
+            {selected.status === 'pending' ? <div className="review-actions"><label className="review-note-field"><span>退回原因（可选）</span><input value={note} maxLength={500} onChange={event => setNote(event.target.value)} placeholder="例如：标题需要调整、配图不符合要求" disabled={Boolean(busy)} /></label><div><button className="button secondary-button danger-quiet" onClick={() => setConfirmReject(true)} disabled={Boolean(busy)}><X size={14} />拒绝</button><button className="button primary-button" onClick={approve} disabled={!canApprove} title={!hasAssignedCover ? '请先选定封面' : undefined}>{busy === 'approve' ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}通过并写入微信草稿箱</button></div></div> : <div className="review-result-line"><ShieldCheck size={16} /><span>{selected.status === 'uploaded' ? '已写入微信草稿箱；正式发布请在公众号后台完成。' : `已拒绝${selected.reviewNote ? `：${selected.reviewNote}` : '。'}`}</span></div>}
           </>}
-        </> : <div className="empty-state review-empty"><div className="empty-icon"><Eye size={19} /></div><strong>选择一篇投稿</strong><span>左侧会显示 MCP 提交的文章和完整正文。</span></div>}
+        </> : <div className="empty-state review-empty"><div className="empty-icon"><Eye size={19} /></div><strong>选择一篇投稿</strong><span>左侧列表点选后，这里显示完整正文。</span></div>}
       </section>
     </div>
     {confirmReject && <ConfirmDialog title="拒绝这篇投稿？" description={`「${article.title || '无标题'}」会标记为已拒绝，不会写入微信草稿箱。`} confirmLabel="拒绝投稿" busy={busy === 'reject'} onCancel={() => setConfirmReject(false)} onConfirm={reject} />}
   </div>;
-}
-
-function statusLabelFor(status) {
-  return { pending: '待审核', uploaded: '已入微信草稿箱', rejected: '已拒绝' }[status] ?? status;
 }
 
 const collectionPhaseLabels = {
@@ -877,7 +901,7 @@ const collectionPhaseLabels = {
   failed: '采集失败',
 };
 
-function CollectionLive({ collection, automation }) {
+function CollectionLive({ collection, automation, scopeLabel = '' }) {
   const running = collection?.status === 'running' || automation?.running;
   if (!running) return null;
   const active = collection?.status === 'running' ? collection : null;
@@ -885,14 +909,23 @@ function CollectionLive({ collection, automation }) {
   const page = Number(active?.page) || 0;
   const items = Number(active?.items) || 0;
   const saved = Number(active?.saved) || 0;
-  return <div className="collection-live" role="status" aria-live="polite">
-    <div className="collection-radar" aria-hidden="true"><span /><span /><span /><Activity size={18} /></div>
-    <div className="collection-live-main">
-      <div className="collection-live-head"><strong>{collectionPhaseLabels[phase] ?? '正在采集'}</strong><em>实时</em></div>
-      <div className="collection-live-meta"><span>{page ? `第 ${page} 页` : '正在连接'}</span><i /><span>已发现 {items} 篇</span><i /><span>已保存 {saved} 篇</span></div>
-      <div className="collection-progress"><i /></div>
+  const detail = {
+    connecting: '正在连接已登录的公众号会话',
+    navigating: '正在后台定位文章列表',
+    loading_list: '正在等待文章列表加载',
+    reading: page ? `正在读取第 ${page} 屏` : '正在读取文章列表',
+    saving: `正在保存 ${saved} / ${items} 篇`,
+    complete: '采集完成，正在刷新数据',
+  }[phase] || (collectionPhaseLabels[phase] ?? '正在采集');
+  return <section className="wechat-progress collection-live" role="status" aria-live="polite">
+    <div className="wechat-progress-copy">
+      <LoaderCircle size={15} className="spin" />
+      <strong>{detail}</strong>
+      <span>已发现 {items} 篇</span>
+      {scopeLabel ? <span className="wechat-progress-scope">范围：{scopeLabel}</span> : null}
     </div>
-  </div>;
+    <div className="wechat-progress-track"><i /></div>
+  </section>;
 }
 
 function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh, onOpenAdmin, onSync, onImportCsv, onSaveSchedule, notify }) {
@@ -902,18 +935,17 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
   const recentRuns = useMemo(() => (Array.isArray(runs) ? runs : []).slice(0, 10), [runs]);
   const [pageTypeOption, setPageTypeOption] = useState('published');
   const [rangeMode, setRangeMode] = useState(hasArticles ? 'recent' : 'all');
-  const [days, setDays] = useState(90);
-  const [rangeInitialized, setRangeInitialized] = useState(false);
+  const [rangeTouched, setRangeTouched] = useState(false);
+  const [recentCount, setRecentCount] = useState(10);
   const importInputRef = useRef(null);
   const [scheduleValue, setScheduleValue] = useState('60');
   const [scheduleUnit, setScheduleUnit] = useState('minutes');
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [scheduleError, setScheduleError] = useState('');
   useEffect(() => {
-    if (rangeInitialized) return;
+    if (rangeTouched) return;
     setRangeMode(hasArticles ? 'recent' : 'all');
-    setRangeInitialized(true);
-  }, [hasArticles, rangeInitialized]);
+  }, [hasArticles, rangeTouched]);
   useEffect(() => {
     const minutes = Number(automation?.intervalMinutes);
     if (!Number.isFinite(minutes) || minutes <= 0) return;
@@ -925,12 +957,14 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
   const totalMinutes = Math.round(Number(scheduleValue) * unitFactor);
   const validInterval = Number.isFinite(totalMinutes) && totalMinutes >= 5 && totalMinutes <= 10080;
   const loggedIn = Boolean(status?.loggedIn);
-  const isFirstCollection = rangeInitialized && !hasArticles;
-  const selectedDays = isFirstCollection || rangeMode === 'all' ? null : Number(days);
+  const isFirstCollection = !hasArticles;
+  const selectedLimit = isFirstCollection || rangeMode === 'all' ? null : Number(recentCount);
+  const rangeOptions = { days: null, limit: selectedLimit };
+  const scopeLabel = selectedLimit ? `最近 ${selectedLimit} 篇` : (isFirstCollection ? '首次全量' : '全部历史');
   const progressLabel = {
     connecting: '正在连接已登录的公众号会话', navigating: '正在后台定位文章列表', loading_list: '正在等待文章列表加载',
     reading: `正在读取第 ${progress?.page ?? 0} 屏`, saving: `正在保存 ${progress?.saved ?? 0} / ${progress?.items ?? 0} 篇`, complete: '采集完成，正在刷新数据',
-  }[progress?.phase] || '正在启动采集';
+  }[progress?.phase] || '正在导入文件';
   const saveSchedule = async () => {
     if (!validInterval) { setScheduleError('间隔需在 5 分钟到 7 天之间'); return; }
     setSavingSchedule(true); setScheduleError('');
@@ -941,34 +975,29 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
     finally { setSavingSchedule(false); }
   };
   return <div className="sync-page">
-    <SectionTitle title="数据采集" subtitle="手动采集、导入与定时留痕" action={<div className="wechat-toolbar-actions"><button className="button secondary-button" onClick={onRefresh} disabled={busy}><RefreshCw size={14} />刷新</button><button className="button secondary-button" onClick={() => importInputRef.current?.click()} disabled={busy}><Upload size={14} />导入</button><input ref={importInputRef} type="file" accept=".csv,.xlsx,.xls" hidden onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) onImportCsv(file, pageTypeOption, selectedDays); }} /><button className="button primary-button" onClick={() => onSync(pageTypeOption, selectedDays)} disabled={!status.supported || busy || !loggedIn || (rangeMode === 'recent' && !isFirstCollection && (!Number.isInteger(selectedDays) || selectedDays < 1))}>{busy ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}{hasArticles ? '更新数据' : '开始采集'}</button></div>} />
+    <SectionTitle title="数据采集" action={<div className="wechat-toolbar-actions"><button className="button secondary-button" onClick={onRefresh} disabled={busy}><RefreshCw size={14} />刷新</button><button className="button secondary-button" onClick={() => importInputRef.current?.click()} disabled={busy}><Upload size={14} />导入</button><input ref={importInputRef} type="file" accept=".csv,.xlsx,.xls" hidden onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) onImportCsv(file, pageTypeOption, rangeOptions); }} /><button className="button primary-button" onClick={() => onSync(pageTypeOption, rangeOptions)} disabled={!status.supported || busy || !loggedIn || (rangeMode === 'recent' && !isFirstCollection && (!Number.isInteger(selectedLimit) || selectedLimit < 1))}>{busy ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}{hasArticles ? '更新数据' : '开始采集'}</button></div>} />
     <div className="collection-bar articles-control-bar sync-collect-bar" aria-label="本次采集或导入范围">
-      <label className="collection-bar-field"><span>采集范围</span><select className="wechat-page-type" aria-label="本次采集或导入范围" value={pageTypeOption} onChange={event => setPageTypeOption(event.target.value)} disabled={!status.supported || busy}><option value="published">已发表文章</option><option value="drafts">后台草稿</option><option value="analytics">数据分析</option><option value="">自动识别</option></select></label>
-      <div className="collection-bar-field"><span>时间</span><div className="wechat-range-control" role="group" aria-label="采集时间范围"><button type="button" className={(isFirstCollection || rangeMode === 'all') ? 'selected' : ''} onClick={() => setRangeMode('all')} aria-pressed={isFirstCollection || rangeMode === 'all'} disabled={busy || isFirstCollection}>全部</button><button type="button" className={!isFirstCollection && rangeMode === 'recent' ? 'selected' : ''} onClick={() => setRangeMode('recent')} aria-pressed={!isFirstCollection && rangeMode === 'recent'} disabled={busy || isFirstCollection}>最近</button>{!isFirstCollection && rangeMode === 'recent' && <><input aria-label="最近天数" type="number" min="1" max="3650" step="1" value={days} onChange={event => setDays(Math.max(1, Math.min(3650, Number(event.target.value) || 1)))} disabled={busy} /><span>天</span></>}</div></div>
-      <div className="sync-status-line compact"><span className={loggedIn ? 'online-label' : 'offline-label'}><i />{loggedIn ? '采集扫码已登录' : '采集扫码未登录'}</span><span>最近 {recentRuns.length} 次记录</span></div>
-      {isFirstCollection ? <div className="collection-login-hint"><CircleHelp size={14} /><span>首次采集将拉取全部历史；之后可用「最近」做增量更新。</span></div> : null}
-      {!loggedIn && <div className="collection-login-hint"><CircleHelp size={14} /><span>采集前需先完成扫码</span><button type="button" className="text-action" onClick={onOpenAdmin}>去扫码登录<ChevronRight size={14} /></button></div>}
+      <label className="collection-bar-field"><span>范围</span><select className="wechat-page-type" aria-label="本次采集或导入范围" value={pageTypeOption} onChange={event => setPageTypeOption(event.target.value)} disabled={!status.supported || busy}><option value="published">已发表文章</option><option value="">自动识别</option></select></label>
+      <div className="collection-bar-field"><span>数量</span><div className="wechat-range-control" role="group" aria-label="采集数量范围"><button type="button" className={(isFirstCollection || rangeMode === 'all') ? 'selected' : ''} onClick={() => { setRangeTouched(true); setRangeMode('all'); }} aria-pressed={isFirstCollection || rangeMode === 'all'} disabled={busy || isFirstCollection}>全部</button><button type="button" className={!isFirstCollection && rangeMode === 'recent' ? 'selected' : ''} onClick={() => { setRangeTouched(true); setRangeMode('recent'); }} aria-pressed={!isFirstCollection && rangeMode === 'recent'} disabled={busy || isFirstCollection}>最近</button>{!isFirstCollection && rangeMode === 'recent' && <><input aria-label="最近篇数" type="number" min="1" max="1000" step="1" value={recentCount} onChange={event => setRecentCount(Math.max(1, Math.min(1000, Number(event.target.value) || 1)))} disabled={busy} /><span>篇</span></>}</div></div>
+      {isFirstCollection ? <div className="collection-login-hint"><CircleHelp size={14} /><span>首次将拉取全部历史</span></div> : null}
+      {!loggedIn && <div className="collection-login-hint"><CircleHelp size={14} /><span>需先扫码</span><button type="button" className="text-action" onClick={onOpenAdmin}>去扫码登录<ChevronRight size={14} /></button></div>}
     </div>
-    {busy && <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{progressLabel}</strong><span>已发现 {progress?.items ?? 0} 篇</span><span className="wechat-progress-scope">范围：{selectedDays ? `最近 ${selectedDays} 天` : (isFirstCollection ? '首次全量' : '全部历史')}</span></div><div className="wechat-progress-track"><i /></div></section>}
+    <div className="sync-schedule-bar" aria-label="定时采集">
+      <span className={`account-state ${automation?.enabled ? 'is-connected' : ''} ${collectionRunning ? 'is-running' : ''}`}><i />{automation?.enabled ? (collectionRunning ? '采集中' : '定时已开') : '定时未开'}</span>
+      <span className="sync-schedule-meta">下次 {automation?.nextRunAt ? formatDate(automation.nextRunAt) : '—'}</span>
+      <div className="schedule-editor-controls sync-schedule-controls">
+        <span>每</span>
+        <input aria-label="采集间隔" type="number" min="1" step="1" value={scheduleValue} disabled={savingSchedule} onChange={event => setScheduleValue(event.target.value)} />
+        <select aria-label="间隔单位" value={scheduleUnit} disabled={savingSchedule} onChange={event => setScheduleUnit(event.target.value)}><option value="minutes">分钟</option><option value="hours">小时</option><option value="days">天</option></select>
+        <button className="button secondary-button" onClick={saveSchedule} disabled={savingSchedule || !validInterval}>{savingSchedule ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}保存</button>
+      </div>
+    </div>
+    {(collectionRunning || (busy && progress)) ? <CollectionLive collection={status?.collection?.status === 'running' ? status.collection : { status: 'running', ...(progress || {}) }} automation={automation} scopeLabel={scopeLabel} /> : busy ? <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{progressLabel}</strong><span className="wechat-progress-scope">范围：{scopeLabel}</span></div><div className="wechat-progress-track"><i /></div></section> : null}
     {error && <div className="wechat-error"><CircleHelp size={15} /><span>{error}</span></div>}
+    {scheduleError && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{scheduleError}</span></div>}
+    {last?.error && <p className="settings-data-note">最近失败：{last.error}</p>}
     <div className="sync-page-body">
-      <section className="settings-section">
-        <div className="settings-heading"><div><h2>定时采集</h2><p>服务运行期间自动读取「已发表文章」。</p></div><span className={`account-state ${automation?.enabled ? 'is-connected' : ''} ${collectionRunning ? 'is-running' : ''}`}><i />{automation?.enabled ? (collectionRunning ? '采集中' : '已开启') : '未开启'}</span></div>
-        <CollectionLive collection={status?.collection} automation={automation} />
-        <div className="sync-summary-card"><div><span className="sync-summary-label">频率</span><strong>{automation?.enabled ? `每 ${formatInterval(automation.intervalMinutes)}` : '—'}</strong></div><div><span className="sync-summary-label">下次运行</span><strong>{automation?.nextRunAt ? formatDate(automation.nextRunAt) : '—'}</strong></div></div>
-        <div className="schedule-editor">
-          <div className="schedule-editor-copy"><span>采集间隔</span><small>5 分钟到 7 天，保存后重新计时。</small></div>
-          <div className="schedule-editor-controls">
-            <span>每</span>
-            <input aria-label="采集间隔" type="number" min="1" step="1" value={scheduleValue} disabled={savingSchedule} onChange={event => setScheduleValue(event.target.value)} />
-            <select aria-label="间隔单位" value={scheduleUnit} disabled={savingSchedule} onChange={event => setScheduleUnit(event.target.value)}><option value="minutes">分钟</option><option value="hours">小时</option><option value="days">天</option></select>
-            <button className="button primary-button" onClick={saveSchedule} disabled={savingSchedule || !validInterval}>{savingSchedule ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}保存</button>
-          </div>
-        </div>
-        {scheduleError && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{scheduleError}</span></div>}
-        {last?.error && <p className="settings-data-note">最近失败：{last.error}</p>}
-      </section>
-      {recentRuns.length ? <div className="sync-run-table"><div className="sync-run-head"><span>时间</span><span>页面</span><span>状态</span><span>发现</span><span>新增</span><span>更新</span><span>跳过</span></div>{recentRuns.map(run => <div className="sync-run-row" key={run.id}><span>{formatDate(run.capturedAt ?? run.createdAt)}</span><span>{run.sourcePageTitle || pageTypeLabel(run.pageType)}</span><span className={`sync-status ${run.status}`}>{run.status === 'succeeded' ? '完成' : run.status === 'partial' ? '部分完成' : '失败'}</span><span>{run.itemCount ?? 0}</span><span>{run.insertedCount ?? 0}</span><span>{run.updatedCount ?? 0}</span><span>{run.skippedCount ?? 0}</span></div>)}</div> : <div className="empty-state"><div className="empty-icon"><Activity size={19} /></div><strong>还没有采集记录</strong><span>完成扫码登录后在此开始采集，或导入 CSV/XLSX，这里会留下每次结果。</span></div>}
+      {recentRuns.length ? <div className="sync-run-table"><div className="sync-run-head"><span>时间</span><span>页面</span><span>状态</span><span>发现</span><span>新增</span><span>更新</span><span>跳过</span></div>{recentRuns.map(run => <div className="sync-run-row" key={run.id}><span>{formatDate(run.capturedAt ?? run.createdAt)}</span><span>{run.sourcePageTitle || pageTypeLabel(run.pageType)}</span><span className={`sync-status ${run.status}`}>{run.status === 'succeeded' ? '完成' : run.status === 'partial' ? '部分完成' : '失败'}</span><span>{run.itemCount ?? 0}</span><span>{run.insertedCount ?? 0}</span><span>{run.updatedCount ?? 0}</span><span>{run.skippedCount ?? 0}</span></div>)}</div> : <div className="empty-state"><div className="empty-icon"><Activity size={19} /></div><strong>还没有采集记录</strong><span>完成扫码登录后在此开始采集，或导入 CSV/XLSX。</span></div>}
       <details className="settings-section sync-notes-disclosure"><summary><span>采集口径说明</span><ChevronDown size={15} /></summary><ul className="data-notes"><li>同一账号、同一文章按规范化链接识别；已有文章原位更新，历史快照保留。</li><li>本次没读取到的字段与指标保留原值，较旧的导入不会覆盖较新的数据。</li><li>不保存 Cookie、原始 HTML 或后台 token；只保存标题、链接、时间与统计指标。</li><li>微信后台统计有更新延迟，采集结果不等于实时数据。</li></ul></details>
     </div>
   </div>;
@@ -1011,27 +1040,69 @@ function isCoverMediaSource(source) {
   return String(source || '').includes('封面');
 }
 
-function CoverManagerSection({ notify, onChanged }) {
-  const [items, setItems] = useState([]);
+function formatBytes(size) {
+  const bytes = Number(size) || 0;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function MediaPage({ notify }) {
+  const [tab, setTab] = useState('covers');
+  const [tabTouched, setTabTouched] = useState(false);
+  const [covers, setCovers] = useState([]);
   const [defaultMediaId, setDefaultMediaId] = useState('');
+  const [bodyItems, setBodyItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const refresh = async () => {
+  const [editingId, setEditingId] = useState('');
+  const [draft, setDraft] = useState({ name: '', caption: '' });
+  const editing = bodyItems.find(item => item.id === editingId) || null;
+  const showingCovers = tab === 'covers';
+
+  const refreshCovers = async () => {
     const data = await api('/wechat/covers');
-    setItems(data.items ?? []);
+    setCovers(data.items ?? []);
     setDefaultMediaId(data.defaultMediaId ?? '');
     return data;
   };
+
+  const refreshBody = async () => {
+    const data = await api('/media');
+    const visible = (data.items ?? []).filter(item => !isCoverMediaSource(item.source));
+    setBodyItems(visible);
+    setEditingId(current => (current && visible.some(item => item.id === current) ? current : ''));
+    return visible;
+  };
+
+  const refreshAll = async () => {
+    const [coverData, body] = await Promise.all([refreshCovers(), refreshBody()]);
+    return { covers: coverData.items ?? [], body };
+  };
+
   useEffect(() => {
     let stopped = false;
     setLoading(true);
-    refresh()
+    refreshAll()
+      .then(({ covers: coverItems, body }) => {
+        if (stopped || tabTouched) return;
+        if (!(coverItems.length) && body.length) setTab('body');
+      })
       .catch(err => { if (!stopped) setError(err.message); })
       .finally(() => { if (!stopped) setLoading(false); });
     return () => { stopped = true; };
   }, []);
-  const upload = async event => {
+
+  useEffect(() => {
+    if (!editing) {
+      setDraft({ name: '', caption: '' });
+      return;
+    }
+    setDraft({ name: editing.name || '', caption: editing.caption || '' });
+  }, [editingId, editing?.name, editing?.caption, editing?.updatedAt]);
+
+  const uploadCover = async event => {
     const file = event.target.files?.[0];
     if (!file) return;
     setBusy('upload'); setError('');
@@ -1044,9 +1115,8 @@ function CoverManagerSection({ notify, onChanged }) {
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || '封面上传失败');
-      await refresh();
-      onChanged?.();
-      notify?.(result.warning || '封面已保存；若微信暂不可达，写入草稿时会再同步');
+      await refreshAll();
+      notify?.(result.warning || '封面已保存');
     } catch (err) {
       setError(err.message);
       notify?.(err.message, 'error');
@@ -1055,113 +1125,8 @@ function CoverManagerSection({ notify, onChanged }) {
       event.target.value = '';
     }
   };
-  const setDefault = async item => {
-    setBusy(item.id || item.localId || item.mediaId); setError('');
-    try {
-      const data = await api('/wechat/covers/default', { method: 'PUT', body: { id: item.id || item.localId || item.mediaId } });
-      setDefaultMediaId(data.defaultMediaId ?? '');
-      notify?.('默认封面已更新');
-    } catch (err) {
-      setError(err.message);
-      notify?.(err.message, 'error');
-    } finally { setBusy(''); }
-  };
-  const remove = async item => {
-    const key = item.id || item.localId || item.mediaId;
-    setBusy(`del-${key}`); setError('');
-    try {
-      const data = await api(`/wechat/covers/${encodeURIComponent(key)}`, { method: 'DELETE' });
-      setItems(data.items ?? []);
-      setDefaultMediaId(data.defaultMediaId ?? '');
-      onChanged?.();
-      notify?.('封面已删除');
-    } catch (err) {
-      setError(err.message);
-      notify?.(err.message, 'error');
-    } finally { setBusy(''); }
-  };
-  const isDefault = item => {
-    const key = defaultMediaId;
-    return Boolean(key) && (item.mediaId === key || item.localId === key || item.id === key);
-  };
-  return <section className="settings-section cover-manager-section">
-    <div className="settings-heading">
-      <div><h2>封面</h2><p>封面先存本软件（图片素材）；待审核选用后，写入微信草稿箱时再同步到微信永久素材。可设一张默认封面。</p></div>
-      <label className={`button secondary-button cover-upload-button ${busy === 'upload' ? 'is-busy' : ''}`}>
-        {busy === 'upload' ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}
-        {busy === 'upload' ? '上传中…' : '上传封面'}
-        <input type="file" accept="image/png,image/jpeg" hidden disabled={Boolean(busy)} onChange={upload} />
-      </label>
-    </div>
-    {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
-    {loading ? <div className="empty-small"><LoaderCircle size={16} className="spin" />正在读取封面…</div>
-      : items.length ? <div className="cover-manager-grid">{items.map(item => {
-        const key = item.id || item.localId || item.mediaId;
-        const synced = Boolean(item.mediaId);
-        return <article className={`cover-manager-card ${isDefault(item) ? 'is-default' : ''}`} key={key}>
-          <div className="cover-manager-thumb">{(item.localUrl || item.url) ? <img src={item.localUrl || item.url} alt={item.name || '封面'} /> : <ImageIcon size={18} />}</div>
-          <div className="cover-manager-meta">
-            <strong>{item.name || '未命名封面'}</strong>
-            <span>{synced ? '已同步微信' : '仅本机'}{isDefault(item) ? ' · 默认' : ''}</span>
-          </div>
-          <div className="cover-manager-actions">
-            <button type="button" className="button secondary-button" disabled={Boolean(busy) || isDefault(item)} onClick={() => setDefault(item)} title="设为默认">{busy === key ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}<span>默认</span></button>
-            <button type="button" className="button secondary-button danger-quiet" disabled={Boolean(busy)} onClick={() => remove(item)} title="删除">{busy === `del-${key}` ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}<span>删除</span></button>
-          </div>
-        </article>;
-      })}</div>
-      : <div className="empty-small">还没有封面。上传后可在待审核页直接选用。</div>}
-  </section>;
-}
 
-function formatBytes(size) {
-  const bytes = Number(size) || 0;
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function MediaPage({ notify }) {
-  const [items, setItems] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState('');
-  const [error, setError] = useState('');
-  const [editingId, setEditingId] = useState('');
-  const [draft, setDraft] = useState({ name: '', caption: '' });
-  const [coverTick, setCoverTick] = useState(0);
-  const bodyItems = useMemo(() => items.filter(item => !isCoverMediaSource(item.source)), [items]);
-  const editing = bodyItems.find(item => item.id === editingId) || null;
-
-  const refresh = async () => {
-    const data = await api('/media');
-    const all = data.items ?? [];
-    setItems(all);
-    setEditingId(current => {
-      const visible = all.filter(item => !isCoverMediaSource(item.source));
-      if (current && visible.some(item => item.id === current)) return current;
-      return '';
-    });
-    return all.filter(item => !isCoverMediaSource(item.source));
-  };
-
-  useEffect(() => {
-    let stopped = false;
-    setLoading(true);
-    refresh()
-      .catch(err => { if (!stopped) setError(err.message); })
-      .finally(() => { if (!stopped) setLoading(false); });
-    return () => { stopped = true; };
-  }, [coverTick]);
-
-  useEffect(() => {
-    if (!editing) {
-      setDraft({ name: '', caption: '' });
-      return;
-    }
-    setDraft({ name: editing.name || '', caption: editing.caption || '' });
-  }, [editingId, editing?.name, editing?.caption, editing?.updatedAt]);
-
-  const upload = async event => {
+  const uploadBody = async event => {
     const file = event.target.files?.[0];
     if (!file) return;
     setBusy('upload'); setError('');
@@ -1174,9 +1139,9 @@ function MediaPage({ notify }) {
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || '图片上传失败');
-      await refresh();
+      await refreshBody();
       setEditingId(result.id);
-      notify?.('图片已上传到本软件素材库');
+      notify?.('图片已上传');
     } catch (err) {
       setError(err.message);
       notify?.(err.message, 'error');
@@ -1186,16 +1151,43 @@ function MediaPage({ notify }) {
     }
   };
 
-  const saveMeta = async item => {
-    const target = item || editing;
-    if (!target) return;
-    setBusy(`save-${target.id}`); setError('');
+  const setDefaultCover = async item => {
+    const key = item.id || item.localId || item.mediaId;
+    setBusy(key); setError('');
     try {
-      const updated = await api(`/media/${encodeURIComponent(target.id)}`, {
+      const data = await api('/wechat/covers/default', { method: 'PUT', body: { id: key } });
+      setDefaultMediaId(data.defaultMediaId ?? '');
+      notify?.('默认封面已更新');
+    } catch (err) {
+      setError(err.message);
+      notify?.(err.message, 'error');
+    } finally { setBusy(''); }
+  };
+
+  const removeCover = async item => {
+    const key = item.id || item.localId || item.mediaId;
+    setBusy(`del-${key}`); setError('');
+    try {
+      const data = await api(`/wechat/covers/${encodeURIComponent(key)}`, { method: 'DELETE' });
+      setCovers(data.items ?? []);
+      setDefaultMediaId(data.defaultMediaId ?? '');
+      await refreshBody();
+      notify?.('封面已删除');
+    } catch (err) {
+      setError(err.message);
+      notify?.(err.message, 'error');
+    } finally { setBusy(''); }
+  };
+
+  const saveMeta = async item => {
+    if (!item) return;
+    setBusy(`save-${item.id}`); setError('');
+    try {
+      const updated = await api(`/media/${encodeURIComponent(item.id)}`, {
         method: 'PATCH',
         body: { name: draft.name, caption: draft.caption },
       });
-      setItems(current => current.map(row => (row.id === updated.id ? { ...row, ...updated } : row)));
+      setBodyItems(current => current.map(row => (row.id === updated.id ? { ...row, ...updated } : row)));
       setEditingId('');
       notify?.('素材信息已保存');
     } catch (err) {
@@ -1204,12 +1196,12 @@ function MediaPage({ notify }) {
     } finally { setBusy(''); }
   };
 
-  const remove = async item => {
+  const removeBody = async item => {
     if (!item) return;
     setBusy(`delete-${item.id}`); setError('');
     try {
       await api(`/media/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-      setItems(current => current.filter(row => row.id !== item.id));
+      setBodyItems(current => current.filter(row => row.id !== item.id));
       if (editingId === item.id) setEditingId('');
       notify?.('素材已删除');
     } catch (err) {
@@ -1223,58 +1215,92 @@ function MediaPage({ notify }) {
     const text = `![${item.caption || item.name || '图片'}](${item.url})`;
     try {
       await navigator.clipboard.writeText(text);
-      notify?.('Markdown 已复制，可粘贴到待审核正文');
+      notify?.('Markdown 已复制');
     } catch {
       notify?.('复制失败，请手动复制地址', 'error');
     }
   };
 
-  const beginEdit = item => {
-    setEditingId(item.id);
-    setDraft({ name: item.name || '', caption: item.caption || '' });
+  const isDefaultCover = item => {
+    const key = defaultMediaId;
+    return Boolean(key) && (item.mediaId === key || item.localId === key || item.id === key);
   };
 
+  const uploadBusy = busy === 'upload';
+  const list = showingCovers ? covers : bodyItems;
+
   return <div className="wechat-page media-page">
-    <SectionTitle title="图片素材" subtitle="封面与正文图统一管理" />
-    <div className="media-page-stack">
-      <CoverManagerSection notify={notify} onChanged={() => setCoverTick(value => value + 1)} />
-      <section className="settings-section media-body-section" aria-label="正文图片">
-        <div className="settings-heading">
-          <div><h2>正文图片</h2><p>悬停图片即可复制、改名或删除；可在待审核正文中插入。</p></div>
-          <label className={`button primary-button cover-upload-button ${busy === 'upload' ? 'is-busy' : ''}`}>
-            {busy === 'upload' ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}
-            {busy === 'upload' ? '上传中…' : '上传图片'}
-            <input type="file" accept="image/png,image/jpeg" hidden disabled={Boolean(busy)} onChange={upload} />
-          </label>
+    <SectionTitle title="图片素材" action={<div className="wechat-toolbar-actions">
+      <button type="button" className="button secondary-button" disabled={loading || Boolean(busy)} onClick={() => { setLoading(true); refreshAll().catch(err => setError(err.message)).finally(() => setLoading(false)); }}><RefreshCw size={14} />刷新</button>
+      <label className={`button primary-button cover-upload-button ${uploadBusy ? 'is-busy' : ''}`}>
+        {uploadBusy ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}
+        {uploadBusy ? '上传中…' : (showingCovers ? '上传封面' : '上传图片')}
+        <input type="file" accept="image/png,image/jpeg" hidden disabled={Boolean(busy)} onChange={showingCovers ? uploadCover : uploadBody} />
+      </label>
+    </div>} />
+    <div className="media-toolbar articles-control-bar" aria-label="素材类型">
+      <div className="collection-bar-field">
+        <span>类型</span>
+        <div className="wechat-range-control" role="tablist" aria-label="素材类型">
+          <button type="button" role="tab" className={showingCovers ? 'selected' : ''} aria-selected={showingCovers} onClick={() => { setTabTouched(true); setTab('covers'); }}>封面<span className="media-tab-count">{covers.length}</span></button>
+          <button type="button" role="tab" className={!showingCovers ? 'selected' : ''} aria-selected={!showingCovers} onClick={() => { setTabTouched(true); setTab('body'); }}>正文<span className="media-tab-count">{bodyItems.length}</span></button>
         </div>
-        {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
-        {loading ? <div className="empty-small"><LoaderCircle size={16} className="spin" />正在读取素材…</div>
-          : bodyItems.length ? <div className="media-page-grid" aria-label="正文图片列表">
-            {bodyItems.map(item => {
-              const isEditing = editingId === item.id;
-              const tileBusy = busy === `save-${item.id}` || busy === `delete-${item.id}`;
-              return <article key={item.id} className={`media-page-tile ${isEditing ? 'is-editing' : ''}`}>
-                <div className="media-page-tile-thumb">
-                  <img src={item.url} alt={item.name || '图片'} />
-                  {!isEditing && <div className="media-page-tile-actions">
-                    <button type="button" className="button secondary-button" disabled={Boolean(busy)} onClick={() => copyMarkdown(item)} title="复制 Markdown"><Copy size={13} /><span>复制</span></button>
-                    <button type="button" className="button secondary-button" disabled={Boolean(busy)} onClick={() => beginEdit(item)} title="改名称与图注"><Pencil size={13} /><span>改名</span></button>
-                    <button type="button" className="button secondary-button danger-quiet" disabled={Boolean(busy)} onClick={() => remove(item)} title="删除">{busy === `delete-${item.id}` ? <LoaderCircle size={13} className="spin" /> : <Trash2 size={13} />}<span>删除</span></button>
-                  </div>}
+      </div>
+      <span className="media-toolbar-hint">{showingCovers ? '待审核选用；可设默认封面' : '复制 Markdown 插入待审核正文'}</span>
+    </div>
+    {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
+    <div className="media-page-stack">
+      {loading ? <div className="empty-small"><LoaderCircle size={16} className="spin" />正在读取素材…</div>
+        : list.length ? <div className={`media-gallery ${showingCovers ? 'is-covers' : 'is-body'}`} aria-label={showingCovers ? '封面列表' : '正文图片列表'}>
+          {showingCovers ? covers.map(item => {
+            const key = item.id || item.localId || item.mediaId;
+            const synced = Boolean(item.mediaId);
+            const isDefault = isDefaultCover(item);
+            return <article key={key} className={`media-gallery-tile ${isDefault ? 'is-default' : ''}`}>
+              <div className="media-gallery-thumb">
+                {(item.localUrl || item.url) ? <img src={item.localUrl || item.url} alt={item.name || '封面'} /> : <ImageIcon size={22} />}
+                {isDefault ? <em className="media-gallery-badge">默认</em> : null}
+                <div className="media-gallery-actions">
+                  <button type="button" className="media-gallery-action" disabled={Boolean(busy) || isDefault} onClick={() => setDefaultCover(item)} title="设为默认">{busy === key ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}</button>
+                  <button type="button" className="media-gallery-action is-danger" disabled={Boolean(busy)} onClick={() => removeCover(item)} title="删除">{busy === `del-${key}` ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}</button>
                 </div>
-                {isEditing ? <div className="media-page-tile-editor" onClick={event => event.stopPropagation()}>
-                  <input value={draft.name} maxLength={100} aria-label="素材名称" placeholder="素材名称" onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} />
-                  <input value={draft.caption} maxLength={300} aria-label="图注" placeholder="图注（可选）" onChange={event => setDraft(current => ({ ...current, caption: event.target.value }))} />
-                  <div className="media-page-tile-editor-actions">
-                    <button type="button" className="button primary-button" disabled={tileBusy} onClick={() => saveMeta(item)}>{busy === `save-${item.id}` ? <LoaderCircle size={13} className="spin" /> : <Save size={13} />}保存</button>
-                    <button type="button" className="button secondary-button" disabled={tileBusy} onClick={() => setEditingId('')}>取消</button>
-                  </div>
-                </div> : <div className="media-page-tile-copy"><strong>{item.name || '未命名图片'}</strong><small>{formatBytes(item.size)}</small></div>}
-              </article>;
-            })}
-          </div>
-            : <div className="empty-state media-body-empty"><div className="empty-icon"><ImageIcon size={22} /></div><strong>还没有正文图片</strong><span>上传 PNG/JPEG 后可在待审核正文中插入；通过审核写入微信草稿箱时会同步到微信。</span></div>}
-      </section>
+              </div>
+              <div className="media-gallery-meta">
+                <strong>{item.name || '未命名封面'}</strong>
+                <small>{synced ? '已同步微信' : '仅本机'}{isDefault ? ' · 默认' : ''}</small>
+              </div>
+            </article>;
+          }) : bodyItems.map(item => {
+            const isEditing = editingId === item.id;
+            const tileBusy = busy === `save-${item.id}` || busy === `delete-${item.id}`;
+            return <article key={item.id} className={`media-gallery-tile ${isEditing ? 'is-editing' : ''}`}>
+              <div className="media-gallery-thumb">
+                <img src={item.url} alt={item.name || '图片'} />
+                {!isEditing && <div className="media-gallery-actions">
+                  <button type="button" className="media-gallery-action" disabled={Boolean(busy)} onClick={() => copyMarkdown(item)} title="复制 Markdown"><Copy size={14} /></button>
+                  <button type="button" className="media-gallery-action" disabled={Boolean(busy)} onClick={() => { setEditingId(item.id); setDraft({ name: item.name || '', caption: item.caption || '' }); }} title="改名称与图注"><Pencil size={14} /></button>
+                  <button type="button" className="media-gallery-action is-danger" disabled={Boolean(busy)} onClick={() => removeBody(item)} title="删除">{busy === `delete-${item.id}` ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}</button>
+                </div>}
+              </div>
+              {isEditing ? <div className="media-gallery-editor">
+                <input value={draft.name} maxLength={100} aria-label="素材名称" placeholder="素材名称" onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} />
+                <input value={draft.caption} maxLength={300} aria-label="图注" placeholder="图注（可选）" onChange={event => setDraft(current => ({ ...current, caption: event.target.value }))} />
+                <div className="media-gallery-editor-actions">
+                  <button type="button" className="button primary-button" disabled={tileBusy} onClick={() => saveMeta(item)}>{busy === `save-${item.id}` ? <LoaderCircle size={13} className="spin" /> : <Save size={13} />}保存</button>
+                  <button type="button" className="button secondary-button" disabled={tileBusy} onClick={() => setEditingId('')}>取消</button>
+                </div>
+              </div> : <div className="media-gallery-meta">
+                <strong>{item.name || '未命名图片'}</strong>
+                <small>{formatBytes(item.size)}</small>
+              </div>}
+            </article>;
+          })}
+        </div>
+          : <div className="empty-state media-body-empty">
+            <div className="empty-icon"><ImageIcon size={22} /></div>
+            <strong>{showingCovers ? '还没有封面' : '还没有正文图片'}</strong>
+            <span>{showingCovers ? '上传后可在待审核页直接选用。' : '上传 PNG/JPEG 后可插入待审核正文。'}</span>
+          </div>}
     </div>
   </div>;
 }

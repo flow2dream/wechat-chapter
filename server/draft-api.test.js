@@ -24,7 +24,7 @@ function readJson(request) {
   });
 }
 
-async function withDraftServer(work, { thumbMediaId = 'thumb-test' } = {}) {
+async function withDraftServer(work, { thumbMediaId = 'thumb-test', env: envExtra = {} } = {}) {
   const draftBodies = [];
   let draftCount = 0;
   const wechat = createServer(async (request, response) => {
@@ -62,6 +62,7 @@ async function withDraftServer(work, { thumbMediaId = 'thumb-test' } = {}) {
       WECHAT_API_BASE: `http://127.0.0.1:${wechatPort}`,
       WECHAT_BROWSER_PROBE_ON_START: 'false',
       WECHAT_COLLECT_INTERVAL_MINUTES: '0',
+      ...envExtra,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -248,6 +249,79 @@ test('submission cover allows approval when no default cover is configured', asy
   }, { thumbMediaId: '' });
 });
 
+test('MCP can update and delete a pending submission', async () => {
+  await withDraftServer(async ({ base }) => {
+    const created = await (await fetch(`${base}/api/wechat/submissions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '待改稿', content: '# 待改稿\n\n原文', cover: 'thumb-test', rationale: '初版' }),
+    })).json();
+
+    const updated = await (await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: 31, method: 'tools/call',
+        params: {
+          name: 'wechat_update_submission',
+          arguments: {
+            submissionId: created.submissionId,
+            title: '已改稿',
+            content: '# 已改稿\n\nAgent 改过',
+            digest: '改后摘要',
+          },
+        },
+      }),
+    })).json();
+    assert.equal(updated.result.isError, false, JSON.stringify(updated));
+    const updatedPayload = JSON.parse(updated.result.content[0].text);
+    assert.equal(updatedPayload.submissionId, created.submissionId);
+    assert.equal(updatedPayload.title, '已改稿');
+    assert.equal(updatedPayload.status, 'pending');
+
+    const got = await (await fetch(`${base}/api/wechat/submissions/${created.submissionId}`)).json();
+    assert.equal(got.article.title, '已改稿');
+    assert.ok(got.article.content.includes('Agent 改过'));
+    assert.equal(got.article.digest, '改后摘要');
+    assert.equal(got.rationale, '初版');
+
+    const deleted = await (await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: 32, method: 'tools/call',
+        params: { name: 'wechat_delete_submission', arguments: { submissionId: created.submissionId } },
+      }),
+    })).json();
+    assert.equal(deleted.result.isError, false, JSON.stringify(deleted));
+    const deletedPayload = JSON.parse(deleted.result.content[0].text);
+    assert.equal(deletedPayload.deleted, true);
+    assert.equal(deletedPayload.submissionId, created.submissionId);
+
+    const missing = await fetch(`${base}/api/wechat/submissions/${created.submissionId}`);
+    assert.equal(missing.status, 404);
+
+    const pending = await (await fetch(`${base}/api/wechat/submissions?status=pending`)).json();
+    assert.equal((pending.items ?? []).some(item => item.id === created.submissionId), false);
+  });
+});
+
+test('uploaded submissions cannot be deleted from the review queue', async () => {
+  await withDraftServer(async ({ base }) => {
+    const created = await (await fetch(`${base}/api/wechat/submissions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '已入库', content: '# 已入库\n\n正文', cover: 'thumb-test' }),
+    })).json();
+    const approved = await fetch(`${base}/api/wechat/submissions/${created.submissionId}/approve`, { method: 'POST' });
+    assert.equal(approved.status, 200);
+    const deleted = await fetch(`${base}/api/wechat/submissions/${created.submissionId}`, { method: 'DELETE' });
+    assert.equal(deleted.status, 409);
+    const body = await deleted.json();
+    assert.equal(body.code, 'SUBMISSION_ALREADY_UPLOADED');
+  });
+});
+
 test('editing a pending submission changes the approved draft content', async () => {
   await withDraftServer(async ({ base, draftBodies }) => {
     const created = await (await fetch(`${base}/api/wechat/submissions`, {
@@ -282,6 +356,78 @@ test('editing a pending submission changes the approved draft content', async ()
     assert.equal(draftBodies[0].articles[0].title, '改后标题');
     assert.ok(draftBodies[0].articles[0].content.includes('审核页直接编辑'));
   });
+});
+
+test('submission accepts 2400+ Chinese characters with code fences', async () => {
+  await withDraftServer(async ({ base }) => {
+    const chunks = ['## 背景\n\n'];
+    while ([...chunks.join('')].length < 2400) {
+      chunks.push('这是一段用于模拟公众号正文的汉字内容，用来确认投稿接口不会在两千字附近误拒绝。');
+      chunks.push('\n\n```js\nconst sample = 1;\n```\n\n');
+    }
+    const content = chunks.join('');
+    assert.ok([...content].length >= 2400);
+    const created = await fetch(`${base}/api/wechat/submissions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: '长正文投稿',
+        author: 'BANG',
+        content,
+        cover: 'cover-long-1',
+        rationale: '验证 1800–2400 汉字投稿不被请求体上限误伤',
+      }),
+    });
+    assert.equal(created.status, 201);
+    const result = await created.json();
+    assert.equal(result.status, 'pending');
+    assert.ok(result.submission.article.content.length >= 2400);
+  });
+});
+
+test('large JSON body that exceeded the old 2mb cap still submits under 16mb', async () => {
+  await withDraftServer(async ({ base }) => {
+    // ~2.5MiB raw → ~3.3MiB base64，旧版 express.json(2mb) 会顶满并变成不透明 500。
+    const bulky = Buffer.alloc(2_500_000, 7).toString('base64');
+    assert.ok(bulky.length > 2 * 1024 * 1024);
+    const created = await fetch(`${base}/api/wechat/submissions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: '大请求体投稿',
+        content: `# 大请求体\n\n${'测'.repeat(3200)}`,
+        cover: 'cover-bulky-1',
+        digest: bulky.slice(0, 120),
+        rationale: bulky,
+      }),
+    });
+    const bodyText = await created.text();
+    assert.equal(created.status, 201, bodyText);
+    const result = JSON.parse(bodyText);
+    assert.equal(result.status, 'pending');
+    assert.ok(result.submission.article.content.includes('测'.repeat(20)));
+  });
+});
+
+test('oversized JSON body returns clear 413 instead of opaque 500', async () => {
+  await withDraftServer(async ({ base }) => {
+    const bulky = Buffer.alloc(800_000, 9).toString('base64');
+    assert.ok(bulky.length > 512 * 1024);
+    const created = await fetch(`${base}/api/wechat/submissions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: '超限投稿',
+        content: '# 超限\n\n正文',
+        cover: 'cover-oversize-1',
+        rationale: bulky,
+      }),
+    });
+    assert.equal(created.status, 413);
+    const result = await created.json();
+    assert.equal(result.code, 'PAYLOAD_TOO_LARGE');
+    assert.match(String(result.error || ''), /请求体过大|16MB|wechat_upload_cover/);
+  }, { env: { JSON_BODY_LIMIT: '512kb' } });
 });
 
 test('MCP can upload a cover by base64 and bind it when submitting', async () => {

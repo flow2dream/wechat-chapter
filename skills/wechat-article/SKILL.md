@@ -30,7 +30,7 @@ description: >-
 | **封面** | **必填**（无封面会提交失败） |
 | **写前拒稿复盘** | **必做**（见 §0）；未复盘不得选题、写正文或提交 |
 | **近作落盘 + 表现复盘** | **必做**（见 §1）；未写入线上数据盘、未总结低阅读/低点赞原因不得写稿 |
-| 正文体量 | **1800–2400 字**（汉字）；标题 ≤64；摘要 ≤120 |
+| 正文体量 | **1800–2400 字**（汉字）；标题 ≤64；摘要 ≤120；服务端投稿上限 10 万字符，勿为「怕超限」压到两千字符以下 |
 | 正文结构 | 固定六段式（见 §5），不要改成散文无小标题长文 |
 
 ---
@@ -378,11 +378,21 @@ high detail, natural light
 | `content` | Markdown；插图为本机 `/api/media/...` |
 | `digest` | 建议填 |
 | **`author`** | **`BANG`** |
-| **封面** | **`cover` 或 `coverImageUrl` 或 `coverImageBase64` 必填其一** |
+| **封面** | **优先** `wechat_upload_cover` 后填 `cover`（ID）；也可用 `coverImageUrl` / `coverImageBase64`（三选一必填）。**勿把大图 base64 与长正文塞进同一次 `wechat_submit_draft`** |
 | `rationale` | 含拒稿复盘 + 近作表现复盘 + 时间戳自检 + 来源 + 配图说明 |
 
 成功后回报：`submissionId`、`reviewUrl`、标题、作者、封面方式、`warnings`。  
-不要重复提交同一篇。
+不要重复提交同一篇。服务端正文上限 10 万字符；写满 1800–2400 汉字 + 代码块完全够用。
+
+### 7.1 修改 / 删除待审核稿
+
+| 操作 | 工具 | 说明 |
+| --- | --- | --- |
+| 修改 pending | `wechat_update_submission` | 传 `submissionId` + 要改的字段；未传字段保持原值 |
+| 删除 pending / rejected | `wechat_delete_submission` | 传 `submissionId`；**uploaded 不能删** |
+| 先查看 | `wechat_list_submissions` / `wechat_get_submission` | 确认 ID 与状态后再改删 |
+
+用户说「改一下待审稿 / 撤掉这篇」时：用上述工具就地处理，**不要**再 `wechat_submit_draft` 叠一篇重复稿（除非明确要求重写新稿）。
 
 ---
 

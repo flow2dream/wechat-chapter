@@ -1,6 +1,6 @@
 # MCP 接口
 
-把公众号数据 API 包装成 MCP 工具。Agent 可以读取文章、阅读指标、历史快照与趋势，也可以把生成好的 Markdown 文章提交到网页「待审核」队列。用户在页面预览、编辑并通过后，文章才会写入公众号草稿箱。不能发布、群发、修改文章或触发采集。
+把公众号数据 API 包装成 MCP 工具。Agent 可以读取文章、阅读指标、历史快照与趋势，也可以把生成好的 Markdown 文章提交到网页「待审核」队列，并对待审核稿进行修改或删除。用户在页面预览并通过后，文章才会写入公众号草稿箱。不能发布、群发或触发采集。
 
 服务需要先启动：
 
@@ -163,6 +163,14 @@ npm start        # http://127.0.0.1:3001
 
 参数：`submissionId`（必填）。返回单篇完整投稿：`article`（含 Markdown 正文）、`rationale`、`reviewNote`、`status`，以及面向 Agent 的 `feedback`（拒稿时含 `reason` 与改写指引）。
 
+### `wechat_update_submission`
+
+修改仍为 `pending` 的投稿。参数：`submissionId`（必填），以及可选的 `title` / `content` / `author` / `digest` / `rationale` / `cover` / `coverImageUrl` / `coverImageBase64`（只传要改的字段）。`uploaded` / `rejected` 返回冲突错误；拒稿请改写后重新 `wechat_submit_draft`。
+
+### `wechat_delete_submission`
+
+参数：`submissionId`（必填）。删除 `pending` 或 `rejected` 投稿；`uploaded`（已入微信草稿箱）不能删。删除后不可恢复。
+
 ### `wechat_list_rejected_feedback`
 
 参数：`limit`（1–20，默认 5）。只返回 `rejected` 投稿，且每条带上原文 `article.content`、选题说明 `rationale` 与拒绝理由 `reviewNote`，供写下一篇前复盘。
@@ -198,7 +206,8 @@ npm start        # http://127.0.0.1:3001
 6. wechat_save_evolution_analysis          → 低阅读/低点赞复盘写入数据盘
 7. wechat_publisher_status                 → 提交前确认接口与封面
 8. wechat_submit_draft                     → 提交到网页待审核，不写公众号
-9. 用户在网页「待审核」预览并点通过       → 才写入公众号草稿箱
+9. wechat_update_submission / delete       → 用户要求改稿或撤稿时就地处理
+10. 用户在网页「待审核」预览并点通过      → 才写入公众号草稿箱
 ```
 
 ## 错误
@@ -216,7 +225,7 @@ Agent 应读取 `action` 决定下一步，不要重复提交同一个无效 ID�
 
 ## 边界
 
-- 查询以只读为主；写操作包括：`wechat_submit_draft`（待审核）、以及近作记忆 `wechat_save_published_memory` / `wechat_save_evolution_analysis`（仅写数据盘，不碰公众号草稿）。用户通过审核后才写草稿箱；没有发布、群发或删除接口。
+- 查询以只读为主；写操作包括：`wechat_submit_draft` / `wechat_update_submission` / `wechat_delete_submission`（待审核队列）、以及近作记忆 `wechat_save_published_memory` / `wechat_save_evolution_analysis`（仅写数据盘，不碰公众号草稿）。用户通过审核后才写草稿箱；没有发布或群发接口。
 - 采集由服务端 Chromium「公众号后台」完成，MCP 不触发采集。
 - 草稿上传依赖公众号 `AppID`、`AppSecret`，在「设置与 MCP」→「公众号接口」保存；环境变量 `WECHAT_APP_ID`、`WECHAT_APP_SECRET` 只作兜底。封面可用 `WECHAT_THUMB_MEDIA_ID` 或先通过 `POST /api/wechat/cover` 上传；上传的第一张封面会自动保存为默认封面。
 - 数据是本机已保存的快照，不等于微信实时数据。
