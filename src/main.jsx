@@ -382,12 +382,12 @@ function App({ onAuthChange } = {}) {
   </div>;
 }
 
-function SectionTitle({ eyebrow, title, subtitle, action }) {
-  return <div className="section-title"><div>{eyebrow && <div className="eyebrow">{eyebrow}</div>}<h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div>{action && <div className="section-action">{action}</div>}</div>;
+function SectionTitle({ title, subtitle, action }) {
+  return <div className="section-title"><div><h1>{title}</h1>{subtitle && <p>{subtitle}</p>}</div>{action && <div className="section-action">{action}</div>}</div>;
 }
 
-function StatCard({ label, value, note, icon: Icon, tone }) {
-  return <div className="metric metric-static"><div className="metric-top"><span>{label}</span><span className={`metric-icon ${tone}`}><Icon size={15} /></span></div><div className="metric-value">{value === null || value === undefined ? '—' : Number(value).toLocaleString('zh-CN')}</div><div className="metric-note">{note}</div></div>;
+function StatCard({ label, value, note, icon: Icon }) {
+  return <div className="metric metric-static"><div className="metric-top"><span>{label}</span>{Icon ? <span className="metric-icon"><Icon size={15} strokeWidth={1.75} /></span> : null}</div><div className="metric-value">{value === null || value === undefined ? '—' : Number(value).toLocaleString('zh-CN')}</div><div className="metric-note">{note}</div></div>;
 }
 
 function OverviewPage({ overview, account, topArticles, analyticsItems, status, onOpenArticle, onNavigate, runs }) {
@@ -401,23 +401,22 @@ function OverviewPage({ overview, account, topArticles, analyticsItems, status, 
     <SectionTitle title="数据概览" subtitle={`${account?.name || '我的公众号'} · 本机已采集的文章与指标`} action={!empty ? <button className="button secondary-button" onClick={() => onNavigate(needsLogin ? 'admin' : 'articles')}>{needsLogin ? <Globe2 size={14} /> : <Download size={14} />}{needsLogin ? '去登录采集' : '更新数据'}</button> : null} />
     {empty ? <div className="empty-state overview-empty"><div className="empty-icon"><BookOpenText size={22} /></div><strong>还没有公众号数据</strong><span>{needsLogin ? '先在「公众号后台」扫码登录，再采集文章；也可以直接导入后台导出的 CSV/XLSX。' : '登录已就绪。开始采集，或导入后台导出的 CSV/XLSX。'}</span><div className="empty-actions">{needsLogin && <button className="button secondary-button" onClick={() => onNavigate('admin')}><Globe2 size={15} />去登录</button>}<button className="button primary-button" onClick={() => onNavigate('articles')}><Download size={15} />去采集</button></div></div> : <>
       <div className="metric-row">
-        <StatCard label="已采集文章" value={overview?.publishedArticles ?? 0} note={`共 ${overview?.totalArticles ?? 0} 条记录，含草稿 ${overview?.draftArticles ?? 0}`} icon={BookOpenText} tone="green" />
+        <StatCard label="已采集文章" value={overview?.publishedArticles ?? 0} note={`共 ${overview?.totalArticles ?? 0} 条记录，含草稿 ${overview?.draftArticles ?? 0}`} icon={BookOpenText} />
         <StatCard
           label={hasReads ? '阅读次数' : '阅读人数'}
           value={hasReads ? metrics.reads?.value : metrics.readers?.value}
           note={hasReads ? coverage(metrics.reads) : hasReaders ? `${coverage(metrics.readers)} · 后台未返回阅读次数` : '暂无阅读数据'}
           icon={Eye}
-          tone="blue"
         />
         {hasReads
-          ? <StatCard label="阅读人数" value={metrics.readers?.value} note={`${coverage(metrics.readers)} · 未跨文章去重`} icon={TrendingUp} tone="orange" />
-          : <StatCard label="分享" value={metrics.shares?.value} note={coverage(metrics.shares)} icon={TrendingUp} tone="orange" />}
-        <StatCard label="点赞" value={metrics.likes?.value} note={hasReads ? `分享 ${metrics.shares?.value?.toLocaleString('zh-CN') ?? '—'}` : coverage(metrics.likes)} icon={Heart} tone="purple" />
+          ? <StatCard label="阅读人数" value={metrics.readers?.value} note={`${coverage(metrics.readers)} · 未跨文章去重`} icon={TrendingUp} />
+          : <StatCard label="分享" value={metrics.shares?.value} note={coverage(metrics.shares)} icon={TrendingUp} />}
+        <StatCard label="点赞" value={metrics.likes?.value} note={hasReads ? `分享 ${metrics.shares?.value?.toLocaleString('zh-CN') ?? '—'}` : coverage(metrics.likes)} icon={Heart} />
       </div>
       <div className="overview-analytics"><WechatAnalytics items={analyticsItems} hideSummary variant="overview" refreshKey={`${overview?.latestCapturedAt ?? ''}:${overview?.snapshots ?? ''}`} /></div>
       <div className="dashboard-grid">
         <section className="content-section topic-section">
-          <div className="section-heading"><div><div className="eyebrow">阅读排行</div><h2>阅读最高的文章</h2></div><button className="text-action" onClick={() => onNavigate('articles')}>全部文章<ChevronRight size={15} /></button></div>
+          <div className="section-heading"><div><h2>阅读最高的文章</h2></div><button className="text-action" onClick={() => onNavigate('articles')}>全部文章<ChevronRight size={15} /></button></div>
           <div className="wechat-content-list">{topArticles.map(item => {
             const rankValue = item.reads ?? item.readers;
             const rankUnit = item.reads != null ? '阅读' : item.readers != null ? '人数' : '阅读';
@@ -425,7 +424,7 @@ function OverviewPage({ overview, account, topArticles, analyticsItems, status, 
           })}</div>
         </section>
         <section className="content-section task-section">
-          <div className="section-heading"><div><div className="eyebrow">采集状态</div><h2>最近采集</h2></div><button className="text-action" onClick={() => onNavigate('sync')}>采集记录<ChevronRight size={15} /></button></div>
+          <div className="section-heading"><div><h2>最近采集</h2></div><button className="text-action" onClick={() => onNavigate('sync')}>采集记录<ChevronRight size={15} /></button></div>
           <div className="sync-summary-card"><div><span className="sync-summary-label">最近一次</span><strong>{overview?.latestCapturedAt ? formatDate(overview.latestCapturedAt) : '尚未采集'}</strong></div><div><span className="sync-summary-label">累计快照</span><strong>{overview?.snapshots ?? 0} 条</strong></div><div><span className="sync-summary-label">近 30 天发布</span><strong>{overview?.recent?.articles ?? 0} 篇</strong></div></div>
           <div className="task-list">{runs.slice(0, 4).map(run => <div className="wechat-sync-run" key={run.id}><span className={`sync-run-dot ${run.status}`} /><strong>{run.status === 'succeeded' ? '采集完成' : run.status === 'partial' ? '部分完成' : '采集失败'}</strong><span>{run.sourcePageTitle || run.pageType || '公众号后台'}</span><small>{formatDate(run.capturedAt ?? run.createdAt)} · 新增 {run.insertedCount ?? 0} · 更新 {run.updatedCount ?? 0}</small></div>)}{!runs.length && <div className="empty-small">暂无采集记录</div>}</div>
           <p className="settings-data-note">微信后台统计有更新延迟；这里只展示本机快照，不补零、不推断缺失日期。</p>
@@ -2025,7 +2024,7 @@ function ArticleDetailDrawer({ articleId, refreshKey, onClose, onOpenArticle }) 
   const history = detail?.history ?? [];
   const articleUrl = article?.url && (() => { try { const url = new URL(article.url); return url.pathname === '/' ? '' : article.url; } catch { return ''; } })();
   return <div className="drawer-scrim" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}><aside className="workflow-drawer article-detail-drawer">
-    <div className="drawer-heading"><div><div className="eyebrow">文章数据 / ARTICLE</div><h2>{article?.title || '文章详情'}</h2></div><button className="icon-button" aria-label="关闭" onClick={onClose}><X size={17} /></button></div>
+    <div className="drawer-heading"><div><h2>{article?.title || '文章详情'}</h2></div><button className="icon-button" aria-label="关闭" onClick={onClose}><X size={17} /></button></div>
     {loading ? <div className="empty-state"><div className="empty-icon"><LoaderCircle size={19} className="spin" /></div><strong>正在读取文章…</strong></div> : error ? <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div> : detail && <>
       <div className="article-detail-meta"><span>{article.author || '公众号'}</span><i />{article.publishedAt ? <span>发布于 {formatDate(article.publishedAt)}</span> : <span>发布时间未知</span>}<i /><span>采集于 {formatDate(article.lastSeenAt)}</span></div>
       {article.summary && <p className="article-detail-summary">{article.summary}</p>}

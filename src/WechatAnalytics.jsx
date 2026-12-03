@@ -188,7 +188,7 @@ function TrendChart({ points, label, selectedDay, onSelect, emphasizeDelta = fal
   return <div className={`trend-chart ${emphasizeDelta ? 'is-emphasis' : ''}`} ref={hostRef}>
     <div className="chart-readout" aria-live="polite"><strong>{number(current.value)}<small>{label}</small></strong><span>{date(current.time)}</span></div>
     <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${label}趋势，共 ${points.length} 天`}>
-      <defs><linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#3d8a68" stopOpacity=".28" /><stop offset="100%" stopColor="#3d8a68" stopOpacity="0" /></linearGradient></defs>
+      <defs><linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#1f2de6" stopOpacity=".22" /><stop offset="100%" stopColor="#1f2de6" stopOpacity="0" /></linearGradient></defs>
       {ticks.map((value, index) => {
         const yy = height - bottom - (value - yMin) / (yMax - yMin) * (height - top - bottom);
         return <g key={index}><line x1={left} x2={width - right} y1={yy} y2={yy} className="chart-gridline" /><text x={left - 10} y={yy + 4} textAnchor="end">{Math.round(value).toLocaleString('zh-CN')}</text></g>;

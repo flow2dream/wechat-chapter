@@ -15,6 +15,10 @@ output/
 
 # 本地 Cursor Skills（不入库，仅本机审查）
 .cursor/skills/
+.agents/skills/
+
+# tasteskill 工作目录（截图、deal 历史、Chrome profile）
+.taste-skill/
 
 # 旧版本机近作记忆目录（现已改为线上 DATA_DIR/article-evolution，本目录若残留仍不入库）
 .wechat-article-memory/
