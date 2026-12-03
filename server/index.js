@@ -114,7 +114,9 @@ const updateService = createUpdateService({
   },
 });
 
-app.use(express.json({ limit: '2mb' }));
+// 投稿 / 封面 import 常带 base64；旧 2mb 会在「长正文 + 封面」时顶满，并被错误处理成不透明 500。
+// JSON_BODY_LIMIT 仅供测试缩小上限；生产默认 16mb。
+app.use(express.json({ limit: process.env.JSON_BODY_LIMIT || '16mb' }));
 
 app.get('/api/auth/session', (request, response) => response.json(auth.snapshot(request)));
 app.post('/api/auth/login', (request, response) => {
@@ -1083,7 +1085,26 @@ app.get('/{*path}', (request, response, next) => {
   return response.sendFile(resolve(here, '../dist/index.html'));
 });
 app.use((error, _request, response, _next) => {
+  const tooLarge = error?.type === 'entity.too.large'
+    || error?.status === 413
+    || error?.statusCode === 413
+    || /entity too large|request entity too large|payload too large/i.test(String(error?.message ?? ''));
+  if (tooLarge) {
+    return response.status(413).json({
+      error: '请求体过大：请把封面改为先调用 wechat_upload_cover（或缩小图片），正文单独 wechat_submit_draft；单次 JSON 上限 16MB',
+      code: 'PAYLOAD_TOO_LARGE',
+      action: '先 wechat_upload_cover 拿到 coverId，再提交正文；勿把大图 base64 与长正文塞进同一次请求',
+    });
+  }
   console.error(error);
+  const diskFull = error?.code === 'ENOSPC' || /no space left/i.test(String(error?.message ?? ''));
+  if (diskFull) {
+    return response.status(507).json({
+      error: '服务器磁盘空间不足，无法保存投稿',
+      code: 'DISK_FULL',
+      action: '清理服务器磁盘后重试',
+    });
+  }
   response.status(500).json({ error: '服务器内部错误' });
 });
 
