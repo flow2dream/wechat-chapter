@@ -105,7 +105,7 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
       <div><span>{selected.day}</span><strong>{number(selected.value)}</strong><small>{label}</small></div>
       <p>覆盖 {selected.coverage} 篇已采集文章{activeMode === 'cumulative' ? ' · 为累计值，不代表当天新增' : ''}</p>
     </div>}
-    <div className="chart-footnote"><Clock3 size={13} /><span>{activeMode === 'daily' ? '仅使用带统计日期的日数据；缺失日期不补零。' : '快照反映累计读数，不能还原当天新增。'}人数为各篇相加，未跨文章去重。</span></div>
+    <div className="chart-footnote"><Clock3 size={13} /><span>{activeMode === 'daily' ? '优先使用带统计日期的日数据；若无日数据，则按各篇相邻采集日的累计差值估算当天增量，缺失日期不补零。' : '快照反映累计读数，不能还原当天新增。'}人数为各篇相加，未跨文章去重。</span></div>
   </section>;
 
   return <>
