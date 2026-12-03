@@ -1,8 +1,13 @@
-# 近作落盘与表现复盘模板
+# 近作落盘与表现复盘模板（线上数据盘）
 
-每次写稿前（Skill §1）必须完成。路径相对当前 workspace 根目录。
+每次写稿前（Skill §1）必须经 MCP 写入服务器 `DATA_DIR/article-evolution/`。  
+换 Agent / 换电脑后，只要连同一套线上服务，记忆仍在。
 
-## 1. `published-recent.json`（覆盖写入）
+## 0. 先读历史
+
+调用 `wechat_get_evolution_memory`，阅读返回的 `evolutionLog` / `latestAnalysis`。
+
+## 1. `wechat_save_published_memory`（覆盖写入 published-recent.json）
 
 ```json
 {
@@ -32,12 +37,19 @@
 
 说明：`reads` / `likes` 等为 `null` 时照实记录，并在分析里标明数据不足。
 
-## 2. `latest-analysis.md`（覆盖写入）
+## 2. `wechat_save_evolution_analysis`
+
+一次写入：
+
+- `latestAnalysis`：覆盖 `latest-analysis.md`
+- `logEntry`：追加到 `evolution-log.md`
+
+### `latestAnalysis` 模板
 
 ```markdown
 # 近作表现复盘
 - 分析时刻：YYYY-MM-DD HH:mm（Asia/Shanghai）
-- 样本：近 N 篇（已写入 published-recent.json）
+- 样本：近 N 篇（已 wechat_save_published_memory）
 
 ## 基准
 - 阅读中位/均值：…
@@ -57,9 +69,7 @@
 3. …
 ```
 
-## 3. `evolution-log.md`（只追加）
-
-每次在文件**末尾**追加一节，保留历史以便下一轮读取：
+### `logEntry` 模板
 
 ```markdown
 ## YYYY-MM-DD HH:mm
@@ -75,11 +85,11 @@
 - 选题 / 标题 / 结构各一句
 ```
 
-## 4. `rationale` 中的「近作表现复盘」小节
+## 3. `rationale` 中的「近作表现复盘」小节
 
 ```markdown
 ### 近作表现复盘
-- 已同步 `.wechat-article-memory/published-recent.json`
+- 已写入线上 `wechat_save_published_memory` / `wechat_save_evolution_analysis`
 - 偏低原因摘要：…
 - 本轮进化要点：1) … 2) … 3) …
 ```

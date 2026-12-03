@@ -3,7 +3,7 @@ name: wechat-article
 description: >-
   撰写并提交微信公众号文章（选题、标题、正文、封面/配图、待审核投稿）。
   作者默认 BANG；优先半小时内可核实事实热点（24h 可接受）；配图可 AI 生成或取源。
-  封面必填。每次写稿前必须：①复盘拒稿；②把近作指标写入本地 workspace 并分析低阅读/低点赞原因。
+  封面必填。每次写稿前必须：①复盘拒稿；②把近作指标写入线上数据盘并分析低阅读/低点赞原因。
   在用户提到公众号、推文、写稿、WeChat article、MCP 投稿、待审核时使用。
 ---
 
@@ -29,7 +29,7 @@ description: >-
 | 配图 | AI 生成 **或** 从来源取图；禁止占位假图 |
 | **封面** | **必填**（无封面会提交失败） |
 | **写前拒稿复盘** | **必做**（见 §0）；未复盘不得选题、写正文或提交 |
-| **近作落盘 + 表现复盘** | **必做**（见 §1）；未写入 workspace、未总结低阅读/低点赞原因不得写稿 |
+| **近作落盘 + 表现复盘** | **必做**（见 §1）；未写入线上数据盘、未总结低阅读/低点赞原因不得写稿 |
 | 正文体量 | **1800–2400 字**（汉字）；标题 ≤64；摘要 ≤120 |
 | 正文结构 | 固定六段式（见 §5），不要改成散文无小标题长文 |
 
@@ -40,7 +40,7 @@ description: >-
 ```text
 0. 复盘已拒绝稿件（硬门禁）
         ↓
-1. 近作落盘到本地 workspace + 低阅读/低点赞分析（硬门禁）
+1. 近作落盘到线上数据盘 + 低阅读/低点赞分析（硬门禁）
         ↓
 2. 读账号与对照数据  →  3. 拉热点 + 时间戳自检  →  4. 选题（或请用户点候选）
         ↓
@@ -79,33 +79,31 @@ description: >-
 
 ## 1. 写前必做：近作落盘 + 表现复盘（硬门禁）
 
-目标：把**最近发表记录**固化到当前 workspace，并在开写前强制分析「为什么浏览量不高 / 点赞不多」，形成可迭代的进化记忆。  
+目标：把**最近发表记录**固化到**线上服务数据盘**（`DATA_DIR/article-evolution`），并在开写前强制分析「为什么浏览量不高 / 点赞不多」，形成可跨 Agent / 换机复用的进化记忆。  
 细则模板见 `references/evolution.md`。
 
-### 1.1 本地目录（固定路径）
+### 1.1 线上存储（固定，经 MCP）
 
-在当前 workspace 根目录维护：
+| 文件（服务器） | 用途 | MCP |
+| --- | --- | --- |
+| `article-evolution/published-recent.json` | 近作指标快照（覆盖） | `wechat_save_published_memory` |
+| `article-evolution/latest-analysis.md` | 本轮表现分析（覆盖） | `wechat_save_evolution_analysis` |
+| `article-evolution/evolution-log.md` | 累积进化日志（追加） | 同上（`logEntry`） |
+| （读取全部） | 承接历史 | `wechat_get_evolution_memory` |
 
-```text
-.wechat-article-memory/
-  published-recent.json   # 最近发表快照（每次覆盖写入）
-  latest-analysis.md      # 本轮表现分析（每次覆盖写入）
-  evolution-log.md        # 累积进化日志（只追加，不删旧条目）
-```
-
-- 若目录不存在：先创建再建文件  
-- 这些文件属于**本机工作记忆**，不要当作正式发文正文；仓库若已 gitignore 则勿强行入库  
+不要写到本机 workspace 冒充已完成；**必须以 MCP 写入线上**为准。
 
 ### 1.2 拉取并落盘（每次写稿必做）
 
 | 步骤 | 动作 |
 | --- | --- |
-| 1 | 调用 `wechat_list_articles`：`sort=published`，`limit=10`（近作） |
-| 2 | 调用 `wechat_top_articles`：`limit=5`（高阅读对照） |
-| 3 | 必要时对低表现篇调用 `wechat_get_article` 看指标细节 |
-| 4 | 把近作整理后**写入** `.wechat-article-memory/published-recent.json` |
+| 1 | 调用 `wechat_get_evolution_memory`，先读已有进化日志 |
+| 2 | 调用 `wechat_list_articles`：`sort=published`，`limit=10`（近作） |
+| 3 | 调用 `wechat_top_articles`：`limit=5`（高阅读对照） |
+| 4 | 必要时对低表现篇调用 `wechat_get_article` |
+| 5 | 调用 `wechat_save_published_memory` 写入近作快照 |
 
-`published-recent.json` 最小字段（数组 `items`）：
+`wechat_save_published_memory` 的 `items[]` 最小字段：
 
 | 字段 | 说明 |
 | --- | --- |
@@ -118,11 +116,11 @@ description: >-
 | `items[].likes` / `shares` / `favorites` | 点赞 / 分享 / 收藏 |
 | `items[].note` | 可选：一句话题材标签 |
 
-可用 `wechat_overview` 补全局均值作对照。
+可用 `wechat_overview` 补全局均值，放进 `baseline`。
 
 ### 1.3 低阅读 / 低点赞分析（未完成不得写稿）
 
-对近作相对本号中位/均值偏弱的篇目（或近 5～10 篇整体），**必须**写出原因假设与改进动作，覆盖写入 `latest-analysis.md`，并**追加**一节到 `evolution-log.md`。
+对近作相对本号中位/均值偏弱的篇目（或近 5～10 篇整体），**必须**写出原因假设与改进动作，再调用 `wechat_save_evolution_analysis`（`latestAnalysis` + `logEntry`）。
 
 分析至少包含：
 
@@ -134,13 +132,12 @@ description: >-
 
 硬规则：
 
-- **未写入** `published-recent.json` 与 `latest-analysis.md`：**不得**进入选题、写正文、上传配图或 `wechat_submit_draft`
-- **未追加**本轮小结到 `evolution-log.md`：同样视为未完成 §1  
-- 开写前先**阅读**已有 `evolution-log.md`（若存在），避免重复已知失败模式  
-- `rationale` 必须含「近作表现复盘」小节：引用本轮 3 条进化要点  
+- **未调用** `wechat_save_published_memory` 与 `wechat_save_evolution_analysis`：**不得**进入选题、写正文、上传配图或 `wechat_submit_draft`
+- 开写前必须先 **`wechat_get_evolution_memory`**，避免重复已知失败模式  
+- `rationale` 必须含「近作表现复盘」小节：引用本轮 3 条进化要点，并注明已写入线上进化记忆  
 - 定时 / Automation / 「写一篇」同样不可跳过  
 
-若 MCP 暂无文章列表：说明无法落盘与复盘，**停止写稿**。  
+若 MCP 暂不可用：说明无法落盘与复盘，**停止写稿**。  
 若近作指标多为 `null`/0（刚发或未采集）：仍要落盘，并在分析中写明「数据不足，本轮按结构/选题基线进化」，不得假装已有高置信结论。
 
 ---
@@ -415,9 +412,11 @@ high detail, natural light
 ## 自检清单（提交前）
 
 - [ ] **已先调用** `wechat_list_rejected_feedback`，并写下本轮避坑清单（§0）  
-- [ ] **已写入** `.wechat-article-memory/published-recent.json`（近作指标快照）  
-- [ ] **已写入** `latest-analysis.md`，且 **已追加** `evolution-log.md`（含低阅读/低点赞原因 + 3 条进化要点）  
+- [ ] **已调用** `wechat_get_evolution_memory` 读取历史  
+- [ ] **已调用** `wechat_save_published_memory` 写入近作指标快照  
+- [ ] **已调用** `wechat_save_evolution_analysis`（含低阅读/低点赞原因 + 3 条进化要点）  
 - [ ] `rationale` 含拒稿复盘 + 近作表现复盘  
+
 - [ ] `author` = BANG  
 - [ ] 时间戳自检完整；P0 或（用户已点选的）P1  
 - [ ] 题在 BANG 边界内；与近文不重复；落实了本轮 3 条进化要点  
