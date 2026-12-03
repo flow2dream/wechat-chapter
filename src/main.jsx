@@ -831,6 +831,16 @@ function ReviewPage({ notify, onOpenSettings }) {
             <div className="review-actions"><div><button className="button secondary-button" onClick={() => { setEditing(false); setError(''); }} disabled={Boolean(busy)}>取消</button><button className="button primary-button" onClick={saveEdit} disabled={!canSave}>{busy === 'save' ? <LoaderCircle size={14} className="spin" /> : <Save size={14} />}保存修改</button></div></div>
           </div> : <>
             <div className="review-preview-scroll">
+              {selected.rationale ? <section className="review-rationale" aria-label="写稿理由">
+                <div className="review-rationale-head">
+                  <div>
+                    <span className="review-rationale-kicker">选题说明 / 写稿理由</span>
+                    <h3>为什么选这个题</h3>
+                  </div>
+                  <span className="review-rationale-note">只给审核看，不写入公众号正文</span>
+                </div>
+                <div className="review-rationale-body" dangerouslySetInnerHTML={{ __html: rationaleHtml }} />
+              </section> : null}
               {needsCoverPicker ? (
                 <section className="review-cover-preview is-required">
                   <div className="review-cover-preview-head"><div><strong>封面（必选）</strong><span>选用已有封面或上传新封面后才能通过。</span></div><ImageIcon size={16} /></div>
@@ -866,10 +876,6 @@ function ReviewPage({ notify, onOpenSettings }) {
                   ) : null}
                 </div>
               ) : null}
-              {selected.rationale ? <section className="review-rationale">
-                <div className="review-rationale-head"><span>选题说明</span><span className="review-rationale-note">仅审核可见</span></div>
-                <div className="review-rationale-body" dangerouslySetInnerHTML={{ __html: rationaleHtml }} />
-              </section> : null}
               <article className="review-body" dangerouslySetInnerHTML={{ __html: previewHtml }} />
             </div>
             {selected.status === 'pending' ? <div className="review-actions"><label className="review-note-field"><span>退回原因（可选）</span><input value={note} maxLength={500} onChange={event => setNote(event.target.value)} placeholder="例如：标题需要调整、配图不符合要求" disabled={Boolean(busy)} /></label><div><button className="button secondary-button danger-quiet" onClick={() => setConfirmReject(true)} disabled={Boolean(busy)}><X size={14} />拒绝</button><button className="button primary-button" onClick={approve} disabled={!canApprove} title={!hasAssignedCover ? '请先选定封面' : undefined}>{busy === 'approve' ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}通过并写入微信草稿箱</button></div></div> : <div className="review-result-line"><ShieldCheck size={16} /><span>{selected.status === 'uploaded' ? '已写入微信草稿箱；正式发布请在公众号后台完成。' : `已拒绝${selected.reviewNote ? `：${selected.reviewNote}` : '。'}`}</span></div>}
