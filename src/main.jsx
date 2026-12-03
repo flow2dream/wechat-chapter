@@ -1040,27 +1040,69 @@ function isCoverMediaSource(source) {
   return String(source || '').includes('封面');
 }
 
-function CoverManagerSection({ notify, onChanged }) {
-  const [items, setItems] = useState([]);
+function formatBytes(size) {
+  const bytes = Number(size) || 0;
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function MediaPage({ notify }) {
+  const [tab, setTab] = useState('covers');
+  const [tabTouched, setTabTouched] = useState(false);
+  const [covers, setCovers] = useState([]);
   const [defaultMediaId, setDefaultMediaId] = useState('');
+  const [bodyItems, setBodyItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const refresh = async () => {
+  const [editingId, setEditingId] = useState('');
+  const [draft, setDraft] = useState({ name: '', caption: '' });
+  const editing = bodyItems.find(item => item.id === editingId) || null;
+  const showingCovers = tab === 'covers';
+
+  const refreshCovers = async () => {
     const data = await api('/wechat/covers');
-    setItems(data.items ?? []);
+    setCovers(data.items ?? []);
     setDefaultMediaId(data.defaultMediaId ?? '');
     return data;
   };
+
+  const refreshBody = async () => {
+    const data = await api('/media');
+    const visible = (data.items ?? []).filter(item => !isCoverMediaSource(item.source));
+    setBodyItems(visible);
+    setEditingId(current => (current && visible.some(item => item.id === current) ? current : ''));
+    return visible;
+  };
+
+  const refreshAll = async () => {
+    const [coverData, body] = await Promise.all([refreshCovers(), refreshBody()]);
+    return { covers: coverData.items ?? [], body };
+  };
+
   useEffect(() => {
     let stopped = false;
     setLoading(true);
-    refresh()
+    refreshAll()
+      .then(({ covers: coverItems, body }) => {
+        if (stopped || tabTouched) return;
+        if (!(coverItems.length) && body.length) setTab('body');
+      })
       .catch(err => { if (!stopped) setError(err.message); })
       .finally(() => { if (!stopped) setLoading(false); });
     return () => { stopped = true; };
   }, []);
-  const upload = async event => {
+
+  useEffect(() => {
+    if (!editing) {
+      setDraft({ name: '', caption: '' });
+      return;
+    }
+    setDraft({ name: editing.name || '', caption: editing.caption || '' });
+  }, [editingId, editing?.name, editing?.caption, editing?.updatedAt]);
+
+  const uploadCover = async event => {
     const file = event.target.files?.[0];
     if (!file) return;
     setBusy('upload'); setError('');
@@ -1073,9 +1115,8 @@ function CoverManagerSection({ notify, onChanged }) {
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || '封面上传失败');
-      await refresh();
-      onChanged?.();
-      notify?.(result.warning || '封面已保存；若微信暂不可达，写入草稿时会再同步');
+      await refreshAll();
+      notify?.(result.warning || '封面已保存');
     } catch (err) {
       setError(err.message);
       notify?.(err.message, 'error');
@@ -1084,113 +1125,8 @@ function CoverManagerSection({ notify, onChanged }) {
       event.target.value = '';
     }
   };
-  const setDefault = async item => {
-    setBusy(item.id || item.localId || item.mediaId); setError('');
-    try {
-      const data = await api('/wechat/covers/default', { method: 'PUT', body: { id: item.id || item.localId || item.mediaId } });
-      setDefaultMediaId(data.defaultMediaId ?? '');
-      notify?.('默认封面已更新');
-    } catch (err) {
-      setError(err.message);
-      notify?.(err.message, 'error');
-    } finally { setBusy(''); }
-  };
-  const remove = async item => {
-    const key = item.id || item.localId || item.mediaId;
-    setBusy(`del-${key}`); setError('');
-    try {
-      const data = await api(`/wechat/covers/${encodeURIComponent(key)}`, { method: 'DELETE' });
-      setItems(data.items ?? []);
-      setDefaultMediaId(data.defaultMediaId ?? '');
-      onChanged?.();
-      notify?.('封面已删除');
-    } catch (err) {
-      setError(err.message);
-      notify?.(err.message, 'error');
-    } finally { setBusy(''); }
-  };
-  const isDefault = item => {
-    const key = defaultMediaId;
-    return Boolean(key) && (item.mediaId === key || item.localId === key || item.id === key);
-  };
-  return <section className="settings-section cover-manager-section">
-    <div className="settings-heading">
-      <div><h2>封面</h2><p>封面先存本软件（图片素材）；待审核选用后，写入微信草稿箱时再同步到微信永久素材。可设一张默认封面。</p></div>
-      <label className={`button secondary-button cover-upload-button ${busy === 'upload' ? 'is-busy' : ''}`}>
-        {busy === 'upload' ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}
-        {busy === 'upload' ? '上传中…' : '上传封面'}
-        <input type="file" accept="image/png,image/jpeg" hidden disabled={Boolean(busy)} onChange={upload} />
-      </label>
-    </div>
-    {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
-    {loading ? <div className="empty-small"><LoaderCircle size={16} className="spin" />正在读取封面…</div>
-      : items.length ? <div className="cover-manager-grid">{items.map(item => {
-        const key = item.id || item.localId || item.mediaId;
-        const synced = Boolean(item.mediaId);
-        return <article className={`cover-manager-card ${isDefault(item) ? 'is-default' : ''}`} key={key}>
-          <div className="cover-manager-thumb">{(item.localUrl || item.url) ? <img src={item.localUrl || item.url} alt={item.name || '封面'} /> : <ImageIcon size={18} />}</div>
-          <div className="cover-manager-meta">
-            <strong>{item.name || '未命名封面'}</strong>
-            <span>{synced ? '已同步微信' : '仅本机'}{isDefault(item) ? ' · 默认' : ''}</span>
-          </div>
-          <div className="cover-manager-actions">
-            <button type="button" className="button secondary-button" disabled={Boolean(busy) || isDefault(item)} onClick={() => setDefault(item)} title="设为默认">{busy === key ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}<span>默认</span></button>
-            <button type="button" className="button secondary-button danger-quiet" disabled={Boolean(busy)} onClick={() => remove(item)} title="删除">{busy === `del-${key}` ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}<span>删除</span></button>
-          </div>
-        </article>;
-      })}</div>
-      : <div className="empty-small">还没有封面。上传后可在待审核页直接选用。</div>}
-  </section>;
-}
 
-function formatBytes(size) {
-  const bytes = Number(size) || 0;
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function MediaPage({ notify }) {
-  const [items, setItems] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState('');
-  const [error, setError] = useState('');
-  const [editingId, setEditingId] = useState('');
-  const [draft, setDraft] = useState({ name: '', caption: '' });
-  const [coverTick, setCoverTick] = useState(0);
-  const bodyItems = useMemo(() => items.filter(item => !isCoverMediaSource(item.source)), [items]);
-  const editing = bodyItems.find(item => item.id === editingId) || null;
-
-  const refresh = async () => {
-    const data = await api('/media');
-    const all = data.items ?? [];
-    setItems(all);
-    setEditingId(current => {
-      const visible = all.filter(item => !isCoverMediaSource(item.source));
-      if (current && visible.some(item => item.id === current)) return current;
-      return '';
-    });
-    return all.filter(item => !isCoverMediaSource(item.source));
-  };
-
-  useEffect(() => {
-    let stopped = false;
-    setLoading(true);
-    refresh()
-      .catch(err => { if (!stopped) setError(err.message); })
-      .finally(() => { if (!stopped) setLoading(false); });
-    return () => { stopped = true; };
-  }, [coverTick]);
-
-  useEffect(() => {
-    if (!editing) {
-      setDraft({ name: '', caption: '' });
-      return;
-    }
-    setDraft({ name: editing.name || '', caption: editing.caption || '' });
-  }, [editingId, editing?.name, editing?.caption, editing?.updatedAt]);
-
-  const upload = async event => {
+  const uploadBody = async event => {
     const file = event.target.files?.[0];
     if (!file) return;
     setBusy('upload'); setError('');
@@ -1203,9 +1139,9 @@ function MediaPage({ notify }) {
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || '图片上传失败');
-      await refresh();
+      await refreshBody();
       setEditingId(result.id);
-      notify?.('图片已上传到本软件素材库');
+      notify?.('图片已上传');
     } catch (err) {
       setError(err.message);
       notify?.(err.message, 'error');
@@ -1215,16 +1151,43 @@ function MediaPage({ notify }) {
     }
   };
 
-  const saveMeta = async item => {
-    const target = item || editing;
-    if (!target) return;
-    setBusy(`save-${target.id}`); setError('');
+  const setDefaultCover = async item => {
+    const key = item.id || item.localId || item.mediaId;
+    setBusy(key); setError('');
     try {
-      const updated = await api(`/media/${encodeURIComponent(target.id)}`, {
+      const data = await api('/wechat/covers/default', { method: 'PUT', body: { id: key } });
+      setDefaultMediaId(data.defaultMediaId ?? '');
+      notify?.('默认封面已更新');
+    } catch (err) {
+      setError(err.message);
+      notify?.(err.message, 'error');
+    } finally { setBusy(''); }
+  };
+
+  const removeCover = async item => {
+    const key = item.id || item.localId || item.mediaId;
+    setBusy(`del-${key}`); setError('');
+    try {
+      const data = await api(`/wechat/covers/${encodeURIComponent(key)}`, { method: 'DELETE' });
+      setCovers(data.items ?? []);
+      setDefaultMediaId(data.defaultMediaId ?? '');
+      await refreshBody();
+      notify?.('封面已删除');
+    } catch (err) {
+      setError(err.message);
+      notify?.(err.message, 'error');
+    } finally { setBusy(''); }
+  };
+
+  const saveMeta = async item => {
+    if (!item) return;
+    setBusy(`save-${item.id}`); setError('');
+    try {
+      const updated = await api(`/media/${encodeURIComponent(item.id)}`, {
         method: 'PATCH',
         body: { name: draft.name, caption: draft.caption },
       });
-      setItems(current => current.map(row => (row.id === updated.id ? { ...row, ...updated } : row)));
+      setBodyItems(current => current.map(row => (row.id === updated.id ? { ...row, ...updated } : row)));
       setEditingId('');
       notify?.('素材信息已保存');
     } catch (err) {
@@ -1233,12 +1196,12 @@ function MediaPage({ notify }) {
     } finally { setBusy(''); }
   };
 
-  const remove = async item => {
+  const removeBody = async item => {
     if (!item) return;
     setBusy(`delete-${item.id}`); setError('');
     try {
       await api(`/media/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-      setItems(current => current.filter(row => row.id !== item.id));
+      setBodyItems(current => current.filter(row => row.id !== item.id));
       if (editingId === item.id) setEditingId('');
       notify?.('素材已删除');
     } catch (err) {
@@ -1252,58 +1215,92 @@ function MediaPage({ notify }) {
     const text = `![${item.caption || item.name || '图片'}](${item.url})`;
     try {
       await navigator.clipboard.writeText(text);
-      notify?.('Markdown 已复制，可粘贴到待审核正文');
+      notify?.('Markdown 已复制');
     } catch {
       notify?.('复制失败，请手动复制地址', 'error');
     }
   };
 
-  const beginEdit = item => {
-    setEditingId(item.id);
-    setDraft({ name: item.name || '', caption: item.caption || '' });
+  const isDefaultCover = item => {
+    const key = defaultMediaId;
+    return Boolean(key) && (item.mediaId === key || item.localId === key || item.id === key);
   };
 
+  const uploadBusy = busy === 'upload';
+  const list = showingCovers ? covers : bodyItems;
+
   return <div className="wechat-page media-page">
-    <SectionTitle title="图片素材" subtitle="封面与正文图统一管理" />
-    <div className="media-page-stack">
-      <CoverManagerSection notify={notify} onChanged={() => setCoverTick(value => value + 1)} />
-      <section className="settings-section media-body-section" aria-label="正文图片">
-        <div className="settings-heading">
-          <div><h2>正文图片</h2><p>悬停图片即可复制、改名或删除；可在待审核正文中插入。</p></div>
-          <label className={`button primary-button cover-upload-button ${busy === 'upload' ? 'is-busy' : ''}`}>
-            {busy === 'upload' ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}
-            {busy === 'upload' ? '上传中…' : '上传图片'}
-            <input type="file" accept="image/png,image/jpeg" hidden disabled={Boolean(busy)} onChange={upload} />
-          </label>
+    <SectionTitle title="图片素材" action={<div className="wechat-toolbar-actions">
+      <button type="button" className="button secondary-button" disabled={loading || Boolean(busy)} onClick={() => { setLoading(true); refreshAll().catch(err => setError(err.message)).finally(() => setLoading(false)); }}><RefreshCw size={14} />刷新</button>
+      <label className={`button primary-button cover-upload-button ${uploadBusy ? 'is-busy' : ''}`}>
+        {uploadBusy ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}
+        {uploadBusy ? '上传中…' : (showingCovers ? '上传封面' : '上传图片')}
+        <input type="file" accept="image/png,image/jpeg" hidden disabled={Boolean(busy)} onChange={showingCovers ? uploadCover : uploadBody} />
+      </label>
+    </div>} />
+    <div className="media-toolbar articles-control-bar" aria-label="素材类型">
+      <div className="collection-bar-field">
+        <span>类型</span>
+        <div className="wechat-range-control" role="tablist" aria-label="素材类型">
+          <button type="button" role="tab" className={showingCovers ? 'selected' : ''} aria-selected={showingCovers} onClick={() => { setTabTouched(true); setTab('covers'); }}>封面<span className="media-tab-count">{covers.length}</span></button>
+          <button type="button" role="tab" className={!showingCovers ? 'selected' : ''} aria-selected={!showingCovers} onClick={() => { setTabTouched(true); setTab('body'); }}>正文<span className="media-tab-count">{bodyItems.length}</span></button>
         </div>
-        {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
-        {loading ? <div className="empty-small"><LoaderCircle size={16} className="spin" />正在读取素材…</div>
-          : bodyItems.length ? <div className="media-page-grid" aria-label="正文图片列表">
-            {bodyItems.map(item => {
-              const isEditing = editingId === item.id;
-              const tileBusy = busy === `save-${item.id}` || busy === `delete-${item.id}`;
-              return <article key={item.id} className={`media-page-tile ${isEditing ? 'is-editing' : ''}`}>
-                <div className="media-page-tile-thumb">
-                  <img src={item.url} alt={item.name || '图片'} />
-                  {!isEditing && <div className="media-page-tile-actions">
-                    <button type="button" className="button secondary-button" disabled={Boolean(busy)} onClick={() => copyMarkdown(item)} title="复制 Markdown"><Copy size={13} /><span>复制</span></button>
-                    <button type="button" className="button secondary-button" disabled={Boolean(busy)} onClick={() => beginEdit(item)} title="改名称与图注"><Pencil size={13} /><span>改名</span></button>
-                    <button type="button" className="button secondary-button danger-quiet" disabled={Boolean(busy)} onClick={() => remove(item)} title="删除">{busy === `delete-${item.id}` ? <LoaderCircle size={13} className="spin" /> : <Trash2 size={13} />}<span>删除</span></button>
-                  </div>}
+      </div>
+      <span className="media-toolbar-hint">{showingCovers ? '待审核选用；可设默认封面' : '复制 Markdown 插入待审核正文'}</span>
+    </div>
+    {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
+    <div className="media-page-stack">
+      {loading ? <div className="empty-small"><LoaderCircle size={16} className="spin" />正在读取素材…</div>
+        : list.length ? <div className={`media-gallery ${showingCovers ? 'is-covers' : 'is-body'}`} aria-label={showingCovers ? '封面列表' : '正文图片列表'}>
+          {showingCovers ? covers.map(item => {
+            const key = item.id || item.localId || item.mediaId;
+            const synced = Boolean(item.mediaId);
+            const isDefault = isDefaultCover(item);
+            return <article key={key} className={`media-gallery-tile ${isDefault ? 'is-default' : ''}`}>
+              <div className="media-gallery-thumb">
+                {(item.localUrl || item.url) ? <img src={item.localUrl || item.url} alt={item.name || '封面'} /> : <ImageIcon size={22} />}
+                {isDefault ? <em className="media-gallery-badge">默认</em> : null}
+                <div className="media-gallery-actions">
+                  <button type="button" className="media-gallery-action" disabled={Boolean(busy) || isDefault} onClick={() => setDefaultCover(item)} title="设为默认">{busy === key ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}</button>
+                  <button type="button" className="media-gallery-action is-danger" disabled={Boolean(busy)} onClick={() => removeCover(item)} title="删除">{busy === `del-${key}` ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}</button>
                 </div>
-                {isEditing ? <div className="media-page-tile-editor" onClick={event => event.stopPropagation()}>
-                  <input value={draft.name} maxLength={100} aria-label="素材名称" placeholder="素材名称" onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} />
-                  <input value={draft.caption} maxLength={300} aria-label="图注" placeholder="图注（可选）" onChange={event => setDraft(current => ({ ...current, caption: event.target.value }))} />
-                  <div className="media-page-tile-editor-actions">
-                    <button type="button" className="button primary-button" disabled={tileBusy} onClick={() => saveMeta(item)}>{busy === `save-${item.id}` ? <LoaderCircle size={13} className="spin" /> : <Save size={13} />}保存</button>
-                    <button type="button" className="button secondary-button" disabled={tileBusy} onClick={() => setEditingId('')}>取消</button>
-                  </div>
-                </div> : <div className="media-page-tile-copy"><strong>{item.name || '未命名图片'}</strong><small>{formatBytes(item.size)}</small></div>}
-              </article>;
-            })}
-          </div>
-            : <div className="empty-state media-body-empty"><div className="empty-icon"><ImageIcon size={22} /></div><strong>还没有正文图片</strong><span>上传 PNG/JPEG 后可在待审核正文中插入；通过审核写入微信草稿箱时会同步到微信。</span></div>}
-      </section>
+              </div>
+              <div className="media-gallery-meta">
+                <strong>{item.name || '未命名封面'}</strong>
+                <small>{synced ? '已同步微信' : '仅本机'}{isDefault ? ' · 默认' : ''}</small>
+              </div>
+            </article>;
+          }) : bodyItems.map(item => {
+            const isEditing = editingId === item.id;
+            const tileBusy = busy === `save-${item.id}` || busy === `delete-${item.id}`;
+            return <article key={item.id} className={`media-gallery-tile ${isEditing ? 'is-editing' : ''}`}>
+              <div className="media-gallery-thumb">
+                <img src={item.url} alt={item.name || '图片'} />
+                {!isEditing && <div className="media-gallery-actions">
+                  <button type="button" className="media-gallery-action" disabled={Boolean(busy)} onClick={() => copyMarkdown(item)} title="复制 Markdown"><Copy size={14} /></button>
+                  <button type="button" className="media-gallery-action" disabled={Boolean(busy)} onClick={() => { setEditingId(item.id); setDraft({ name: item.name || '', caption: item.caption || '' }); }} title="改名称与图注"><Pencil size={14} /></button>
+                  <button type="button" className="media-gallery-action is-danger" disabled={Boolean(busy)} onClick={() => removeBody(item)} title="删除">{busy === `delete-${item.id}` ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}</button>
+                </div>}
+              </div>
+              {isEditing ? <div className="media-gallery-editor">
+                <input value={draft.name} maxLength={100} aria-label="素材名称" placeholder="素材名称" onChange={event => setDraft(current => ({ ...current, name: event.target.value }))} />
+                <input value={draft.caption} maxLength={300} aria-label="图注" placeholder="图注（可选）" onChange={event => setDraft(current => ({ ...current, caption: event.target.value }))} />
+                <div className="media-gallery-editor-actions">
+                  <button type="button" className="button primary-button" disabled={tileBusy} onClick={() => saveMeta(item)}>{busy === `save-${item.id}` ? <LoaderCircle size={13} className="spin" /> : <Save size={13} />}保存</button>
+                  <button type="button" className="button secondary-button" disabled={tileBusy} onClick={() => setEditingId('')}>取消</button>
+                </div>
+              </div> : <div className="media-gallery-meta">
+                <strong>{item.name || '未命名图片'}</strong>
+                <small>{formatBytes(item.size)}</small>
+              </div>}
+            </article>;
+          })}
+        </div>
+          : <div className="empty-state media-body-empty">
+            <div className="empty-icon"><ImageIcon size={22} /></div>
+            <strong>{showingCovers ? '还没有封面' : '还没有正文图片'}</strong>
+            <span>{showingCovers ? '上传后可在待审核页直接选用。' : '上传 PNG/JPEG 后可插入待审核正文。'}</span>
+          </div>}
     </div>
   </div>;
 }
