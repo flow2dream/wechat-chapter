@@ -5337,7 +5337,8 @@ code {
   backdrop-filter: blur(6px);
 }
 .media-lightbox-panel {
-  width: min(960px, 100%);
+  width: min(1120px, 100%);
+  height: min(92vh, 900px);
   max-height: min(92vh, 900px);
   display: flex;
   flex-direction: column;
@@ -5395,7 +5396,7 @@ code {
 }
 .media-lightbox-stage img {
   max-width: 100%;
-  max-height: min(76vh, 760px);
+  max-height: 100%;
   width: auto;
   height: auto;
   object-fit: contain;
@@ -5404,9 +5405,12 @@ code {
 }
 @media (max-width: 720px) {
   .media-lightbox { padding: 10px; }
-  .media-lightbox-panel { max-height: 96vh; border-radius: 10px; }
+  .media-lightbox-panel {
+    height: min(96vh, 900px);
+    max-height: 96vh;
+    border-radius: 10px;
+  }
   .media-lightbox-stage { padding: 10px; }
-  .media-lightbox-stage img { max-height: min(70vh, 640px); }
 }
 @media (max-width: 900px) {
   .media-gallery {
