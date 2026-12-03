@@ -1999,12 +1999,13 @@ function ArticleDetailDrawer({ articleId, refreshKey, onClose, onOpenArticle }) 
       if (requestId !== requestRef.current) return;
       if (!silent) setError(err.message);
     } finally {
-      if (requestId === requestRef.current && !silent) setLoading(false);
+      // 静默刷新也会抬高 requestId；若只在非 silent 时关 loading，首屏会永远转圈。
+      if (requestId === requestRef.current) setLoading(false);
     }
   };
   useEffect(() => { loadDetail({ silent: false }); }, [articleId]);
   useEffect(() => {
-    if (!refreshKey) return undefined;
+    if (!refreshKey || !detail) return undefined;
     loadDetail({ silent: true });
   }, [refreshKey]);
   useEffect(() => {
