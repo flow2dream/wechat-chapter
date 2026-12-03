@@ -2012,11 +2012,11 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .wechat-content-section .content-pagination { margin: 14px 0 0; padding-top: 4px; }
 .sync-status-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 15px; color: #909b93; font-size: 12px; }
 .sync-run-table { border: 1px solid var(--line); border-radius: 8px; background: white; overflow: hidden; }
-.sync-run-head, .sync-run-row { display: grid; grid-template-columns: 150px minmax(0, 1fr) 90px repeat(4, 66px); align-items: center; gap: 10px; padding: 0 15px; }
+.sync-run-head, .sync-run-row { display: grid; grid-template-columns: 150px minmax(0, 1fr) 88px repeat(3, 72px); align-items: center; gap: 10px; padding: 0 15px; }
 .sync-run-head { height: 36px; color: #87928b; background: #f8faf8; border-bottom: 1px solid var(--line); font-size: 11px; font-weight: 600; }
 .sync-run-row { min-height: 45px; color: #5b6a60; border-bottom: 1px solid #eef2ef; font-size: 12px; }
 .sync-run-row:last-child { border-bottom: 0; }
-.sync-run-row > span:nth-child(n+4) { text-align: right; font-variant-numeric: tabular-nums; }
+.sync-run-metric { text-align: right; font-variant-numeric: tabular-nums; }
 .sync-status { width: fit-content; padding: 3px 7px; border-radius: 4px; background: #eef5f0; color: #4c8059; font-size: 11px; }
 .sync-status.partial { color: #9a7646; background: #fbf4e9; }
 .sync-status.failed { color: #a05c55; background: #fbeeec; }
@@ -2280,7 +2280,7 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 @media (max-width: 1100px) {
   .data-article-head, .data-article-row { grid-template-columns: minmax(0, 1fr) 74px 62px 62px 24px; }
   .data-article-head span:nth-child(5), .data-article-row > .data-article-date { display: none; }
-  .sync-run-head, .sync-run-row { grid-template-columns: 128px minmax(0, 1fr) 78px repeat(4, 56px); }
+  .sync-run-head, .sync-run-row { grid-template-columns: 128px minmax(0, 1fr) 78px repeat(3, 64px); }
 }
 @media (max-width: 820px) {
   .sync-summary-card { grid-template-columns: 1fr; }
@@ -4017,8 +4017,8 @@ code {
 .sync-run-head,
 .sync-run-row {
   display: grid;
-  grid-template-columns: 1.1fr 1.2fr 0.8fr repeat(4, 0.55fr);
-  gap: 8px;
+  grid-template-columns: 150px minmax(0, 1.4fr) 88px repeat(3, 72px);
+  gap: 10px;
   padding: 0 14px;
   align-items: center;
 }
@@ -4035,9 +4035,14 @@ code {
   border-bottom: 1px solid var(--line);
   color: var(--ink);
   font-size: 12px;
-  font-variant-numeric: tabular-nums;
 }
 .sync-run-row:last-child { border-bottom: 0; }
+.sync-run-metric {
+  display: block;
+  width: 100%;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
 .schedule-editor {
   display: flex;
   flex-wrap: wrap;
