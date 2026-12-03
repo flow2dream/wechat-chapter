@@ -2399,7 +2399,7 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 @media (max-width: 560px) { .draft-cover-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 
 /* MCP 投稿审核 */
-.review-page { padding-bottom: 24px; }
+.review-page { padding-bottom: 0; }
 .review-count-row { display: flex; gap: 8px; margin: 14px 0 12px; flex-wrap: wrap; }
 .review-count { min-width: 126px; display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 10px 13px; color: #64746a; border: 1px solid var(--line); border-radius: 8px; background: #fff; cursor: pointer; }
 .review-count strong { color: #294438; font-size: 18px; font-weight: 700; }
@@ -2420,7 +2420,7 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .review-status.pending { color: #8a642b; background: #fbf2df; }
 .review-status.uploaded { color: #2f7048; background: #e9f5ed; }
 .review-status.rejected { color: #8b5350; background: #f8e9e7; }
-.review-preview-panel { min-height: 520px; }
+.review-preview-panel { min-height: 0; }
 .review-preview-head { padding: 20px 22px 15px; border-bottom: 1px solid #eef2ef; }
 .review-preview-meta { display: flex; align-items: center; gap: 9px; margin-bottom: 9px; color: #8c9890; font-size: 11px; }
 .review-preview-head h2 { margin: 0; color: #243b2e; font-size: 22px; line-height: 1.45; letter-spacing: -.02em; }
@@ -4463,8 +4463,12 @@ code {
 .app-shell-wechat .content-wrap > .logs-page {
   display: flex;
   flex-direction: column;
+  flex: 1 1 0;
   gap: 8px;
   overflow: hidden;
+}
+.app-shell-wechat .content-wrap > .wechat-page.review-page {
+  min-height: 0;
 }
 .articles-page > .section-title p { display: none; }
 .articles-page > .articles-summary-bar,
@@ -4577,15 +4581,19 @@ code {
   padding-bottom: 4px;
 }
 .review-page .review-layout {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-height: 0;
-  align-items: stretch;
+  height: auto;
+  align-items: stretch !important;
+  grid-template-rows: minmax(0, 1fr);
   margin: 0;
 }
 .review-page .review-list-panel,
 .review-page .review-preview-panel {
   min-height: 0;
-  height: 100%;
+  height: auto;
+  max-height: none;
+  align-self: stretch;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -5003,4 +5011,42 @@ code {
 @media (max-width: 980px) {
   .review-layout { grid-template-columns: 1fr !important; }
   .review-page .review-list-panel { max-height: 36vh; }
+}
+
+/* —— 待审核双栏拉满视口 —— */
+.app-shell-wechat .content-wrap > .wechat-page.review-page {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+  padding-bottom: 0;
+}
+.review-page .review-layout {
+  flex: 1 1 0 !important;
+  min-height: 0 !important;
+  align-items: stretch !important;
+  grid-auto-rows: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) !important;
+}
+.review-page .review-list-panel,
+.review-page .review-preview-panel {
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+}
+.review-page .review-preview-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.review-page .review-items {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: none !important;
+}
+@media (max-width: 980px) {
+  .review-page .review-layout {
+    grid-template-rows: auto minmax(50vh, 1fr) !important;
+  }
+  .review-page .review-list-panel {
+    max-height: 34vh !important;
+  }
 }
