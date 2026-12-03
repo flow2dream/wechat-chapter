@@ -14,7 +14,7 @@ import { createMcpHttpHandler } from './mcp-http.js';
 import { mcpTools } from './mcp-tools.js';
 import { WechatPublisher } from './wechat-publisher.js';
 import { uploadWechatDraft } from './draft-service.js';
-import { approveWechatSubmission, createWechatSubmission, getWechatSubmission, listWechatSubmissions, rejectWechatSubmission, updateWechatSubmission } from './draft-review.js';
+import { approveWechatSubmission, createWechatSubmission, deleteWechatSubmission, getWechatSubmission, listWechatSubmissions, rejectWechatSubmission, updateWechatSubmission } from './draft-review.js';
 import { WechatBrowserCollector } from './wechat-browser.js';
 import { createCollectionScheduler } from './collect-scheduler.js';
 import { exportMigrationPackage, importMigrationPackage } from './migration.js';
@@ -636,7 +636,8 @@ app.post('/api/wechat/submissions', (request, response) => {
 
 app.patch('/api/wechat/submissions/:id', (request, response) => {
   try {
-    const submission = updateWechatSubmission({ store, id: request.params.id, input: request.body ?? {}, actor: 'workspace-owner' });
+    const actor = String(request.body?.source ?? '') === 'mcp' ? 'agent' : 'workspace-owner';
+    const submission = updateWechatSubmission({ store, id: request.params.id, input: request.body ?? {}, actor });
     logger.info('wechat', '待审核文章已修改', `${submission.article.title} · ${submission.id}`);
     return response.json({ submission });
   } catch (error) {
@@ -645,6 +646,20 @@ app.patch('/api/wechat/submissions/:id', (request, response) => {
         : error.code === 'INVALID_DRAFT' ? 400
           : 500;
     return response.status(status).json({ error: error.message, code: error.code ?? '', errcode: error.errcode ?? null, action: error.action ?? '' });
+  }
+});
+
+app.delete('/api/wechat/submissions/:id', (request, response) => {
+  try {
+    const actor = String(request.query.source ?? '') === 'mcp' ? 'agent' : 'workspace-owner';
+    const result = deleteWechatSubmission({ store, id: request.params.id, actor });
+    logger.info('wechat', '待审核文章已删除', `${result.title} · ${result.id}`);
+    return response.json(result);
+  } catch (error) {
+    const status = error.code === 'SUBMISSION_NOT_FOUND' ? 404
+      : error.code === 'SUBMISSION_ALREADY_UPLOADED' || error.code === 'SUBMISSION_BUSY' ? 409
+        : 400;
+    return response.status(status).json({ error: error.message, code: error.code ?? '', action: error.action ?? '' });
   }
 });
 
@@ -1030,7 +1045,7 @@ app.get('/api/mcp', (_request, response) => {
   return response.json({
     name: 'wechat-data',
     version: serviceVersion,
-    instructions: '读取已采集的微信公众号文章数据，并可把文章提交到网页待审核队列；用户通过后才写入公众号草稿箱，不发布、不群发。写稿前可用 wechat_list_rejected_feedback / wechat_get_submission 复盘拒稿原文与拒绝理由。',
+    instructions: '读取已采集的微信公众号文章数据，并可把文章提交到网页待审核队列；用户通过后才写入公众号草稿箱，不发布、不群发。可用 wechat_update_submission / wechat_delete_submission 修改或删除 pending 投稿。写稿前可用 wechat_list_rejected_feedback / wechat_get_submission 复盘拒稿。',
     recommended: 'http',
     transports: {
       http: { url: httpUrl, type: 'streamable-http' },

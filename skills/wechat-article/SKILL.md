@@ -384,6 +384,16 @@ high detail, natural light
 成功后回报：`submissionId`、`reviewUrl`、标题、作者、封面方式、`warnings`。  
 不要重复提交同一篇。服务端正文上限 10 万字符；写满 1800–2400 汉字 + 代码块完全够用。
 
+### 7.1 修改 / 删除待审核稿
+
+| 操作 | 工具 | 说明 |
+| --- | --- | --- |
+| 修改 pending | `wechat_update_submission` | 传 `submissionId` + 要改的字段；未传字段保持原值 |
+| 删除 pending / rejected | `wechat_delete_submission` | 传 `submissionId`；**uploaded 不能删** |
+| 先查看 | `wechat_list_submissions` / `wechat_get_submission` | 确认 ID 与状态后再改删 |
+
+用户说「改一下待审稿 / 撤掉这篇」时：用上述工具就地处理，**不要**再 `wechat_submit_draft` 叠一篇重复稿（除非明确要求重写新稿）。
+
 ---
 
 ## 8. 交付给用户时说什么

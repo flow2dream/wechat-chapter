@@ -438,6 +438,12 @@ export const store = {
     const row = db.prepare('SELECT data FROM wechat_submissions WHERE id = ?').get(String(id ?? ''));
     return row ? JSON.parse(row.data) : null;
   },
+  deleteWechatSubmission(id) {
+    const existing = this.getWechatSubmission(id);
+    if (!existing) return null;
+    db.prepare('DELETE FROM wechat_submissions WHERE id = ?').run(String(id));
+    return existing;
+  },
   wechatSubmissionCounts() {
     const result = { pending: 0, uploaded: 0, rejected: 0 };
     for (const row of db.prepare('SELECT status, COUNT(*) AS count FROM wechat_submissions GROUP BY status').all()) {
