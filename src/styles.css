@@ -4452,26 +4452,41 @@ code {
   padding: 0 10px;
   font-size: 12px;
 }
-.articles-page > .collection-bar,
+.articles-page > .articles-summary-bar,
 .articles-page > .wechat-progress,
 .articles-page > .wechat-error {
   flex: 0 0 auto;
 }
-.articles-page .articles-control-bar {
+.articles-page .articles-summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 0;
+  padding: 0 2px;
+  color: #7f8c83;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.articles-page .articles-summary-bar span:first-child {
+  color: #34463a;
+  font-weight: 600;
+}
+.articles-control-bar {
   align-items: center;
   gap: 10px 14px;
   padding: 8px 12px !important;
-  margin: 0;
+  margin: 0 0 12px;
 }
-.articles-page .articles-control-bar .collection-bar-field {
+.articles-control-bar .collection-bar-field {
   flex-direction: row;
   align-items: center;
   gap: 8px;
 }
-.articles-page .articles-control-bar .collection-bar-field > span {
+.articles-control-bar .collection-bar-field > span {
   white-space: nowrap;
 }
-.articles-page .article-summary-inline {
+.article-summary-inline {
   margin-left: auto;
   display: flex;
   flex-wrap: wrap;
@@ -4481,9 +4496,15 @@ code {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.articles-page .article-summary-inline span:first-child {
+.article-summary-inline span:first-child {
   color: #34463a;
   font-weight: 600;
+}
+.sync-status-line.compact {
+  margin: 0 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
 .articles-page > .wechat-content-section {
   flex: 1 1 auto;
@@ -4571,12 +4592,17 @@ code {
   .articles-page .data-article-table {
     max-height: none;
   }
-  .articles-page .article-summary-inline {
+  .articles-page .articles-summary-bar,
+  .article-summary-inline {
     margin-left: 0;
     width: 100%;
   }
-  .articles-page .articles-control-bar .collection-bar-field {
+  .articles-control-bar .collection-bar-field {
     flex-direction: column;
     align-items: flex-start;
+  }
+  .sync-status-line.compact {
+    margin-left: 0;
+    width: 100%;
   }
 }

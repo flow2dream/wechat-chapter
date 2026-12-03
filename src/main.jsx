@@ -18,12 +18,12 @@ const initialPage = () => {
   if (id === 'draft') return 'review'; // 旧链接兼容：写作时代 #draft → 待审核
   return pageIds.includes(id) ? id : 'overview';
 };
-const pageTitles = { overview: '数据概览', articles: '文章数据', review: '待审核', sync: '采集记录', media: '图片素材', skills: '写稿 Skills（Agent）', evolution: '进化记忆（Agent）', settings: '设置与 MCP', logs: '运行日志', admin: '扫码登录' };
+const pageTitles = { overview: '数据概览', articles: '文章列表', review: '待审核', sync: '数据采集', media: '图片素材', skills: '写稿 Skills（Agent）', evolution: '进化记忆（Agent）', settings: '设置与 MCP', logs: '运行日志', admin: '扫码登录' };
 const navItems = [
   { id: 'overview', label: '数据概览', icon: Gauge },
-  { id: 'articles', label: '文章数据', icon: BookOpenText },
+  { id: 'articles', label: '文章列表', icon: BookOpenText },
   { id: 'review', label: '待审核', icon: Inbox },
-  { id: 'sync', label: '采集记录', icon: Activity },
+  { id: 'sync', label: '数据采集', icon: Activity },
   { id: 'media', label: '图片素材', icon: ImageIcon },
 ];
 const isApplePlatform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
@@ -354,7 +354,7 @@ function App({ onAuthChange } = {}) {
     <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
       <div className="brand-row"><div className="brand-mark"><Layers3 size={19} strokeWidth={2.3} /></div><span className="brand-name">稿序数据台</span><button className="icon-button sidebar-collapse" aria-label={sidebarCollapsed ? '展开侧栏' : '收起侧栏'} onClick={() => setSidebarCollapsed(value => !value)}><PanelLeftClose size={17} /></button></div>
       <button className="workspace-switch settings-entry" type="button" title="打开设置" onClick={() => choosePage('settings')}><span className="workspace-avatar">{(account?.name || '公').slice(0, 1)}</span><span className="workspace-copy"><strong>{account?.name || '我的公众号'}</strong><small>打开设置 · {account?.type || '公众号'}</small></span><Settings2 size={15} /></button>
-      <button className="create-task" type="button" aria-label="去文章数据开始采集" title="去文章数据开始采集" onClick={() => choosePage('articles')}><Download size={16} /><span className="create-label">去采集</span></button>
+      <button className="create-task" type="button" aria-label="去数据采集" title="去数据采集" onClick={() => choosePage('sync')}><Download size={16} /><span className="create-label">去采集</span></button>
       <nav className="sidebar-nav" aria-label="主导航"><div className="nav-group"><div className="nav-heading">数据</div>{navItems.map(item => {
         const Icon = item.icon;
         return <button key={item.id} className={`nav-item ${page === item.id ? 'active' : ''}`} title={item.label} aria-current={page === item.id ? 'page' : undefined} onClick={() => choosePage(item.id)}><Icon size={17} strokeWidth={1.9} /><span>{item.label}</span></button>;
@@ -363,11 +363,11 @@ function App({ onAuthChange } = {}) {
     </aside>
     {mobileNav && <button className="mobile-scrim" aria-label="关闭导航" onClick={() => setMobileNav(false)} />}
     <main className="main-area">
-      <header className="topbar"><div className="top-left"><button className="icon-button mobile-menu" aria-label="打开导航" onClick={() => setMobileNav(true)}><Menu size={19} /></button><span className="breadcrumb-muted">{account?.name || '我的公众号'}</span><ChevronRight size={14} className="crumb-chevron" /><span className="breadcrumb-current">{pageTitles[page]}</span></div><div className="top-actions">{page !== 'articles' && <label className="search-control"><Search size={15} /><input id="global-search" value={query} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) choosePage('articles'); }} onChange={event => setQuery(event.target.value)} placeholder="搜索文章标题或作者" /><kbd>{searchShortcut}</kbd></label>}<button type="button" className={`wx-connect ${wechatStatus.loggedIn ? 'is-connected' : ''}`} onClick={() => choosePage(wechatStatus.loggedIn ? 'articles' : 'admin')} title={wechatStatus.loggedIn ? '去开始采集' : '去扫码登录'}><span className={`connection-dot ${wechatStatus.loggedIn ? 'connected' : ''}`} />{statusLabel}</button></div></header>
+      <header className="topbar"><div className="top-left"><button className="icon-button mobile-menu" aria-label="打开导航" onClick={() => setMobileNav(true)}><Menu size={19} /></button><span className="breadcrumb-muted">{account?.name || '我的公众号'}</span><ChevronRight size={14} className="crumb-chevron" /><span className="breadcrumb-current">{pageTitles[page]}</span></div><div className="top-actions">{page !== 'articles' && <label className="search-control"><Search size={15} /><input id="global-search" value={query} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) choosePage('articles'); }} onChange={event => setQuery(event.target.value)} placeholder="搜索文章标题或作者" /><kbd>{searchShortcut}</kbd></label>}<button type="button" className={`wx-connect ${wechatStatus.loggedIn ? 'is-connected' : ''}`} onClick={() => choosePage(wechatStatus.loggedIn ? 'sync' : 'admin')} title={wechatStatus.loggedIn ? '去数据采集' : '去扫码登录'}><span className={`connection-dot ${wechatStatus.loggedIn ? 'connected' : ''}`} />{statusLabel}</button></div></header>
       <div className={`content-wrap content-wrap-${page}`} key={page}>
         {page === 'overview' && <div className="page-scroll"><OverviewPage overview={overview} account={account} topArticles={topArticles} analyticsItems={analyticsItems} status={wechatStatus} onOpenArticle={setSelectedArticleId} onNavigate={choosePage} runs={syncRuns} /></div>}
-        {page === 'articles' && <ArticlesPage externalQuery={query} onQueryChange={setQuery} status={wechatStatus} progress={wechatProgress} busy={wechatBusy} error={wechatError} refreshKey={`${overview?.latestCapturedAt ?? ''}:${overview?.snapshots ?? ''}`} onOpenAdmin={() => choosePage('admin')} onSync={syncWechatPage} onImportCsv={importWechatCsv} onOpenArticle={setSelectedArticleId} onRefreshApp={() => refresh().then(() => setToast('文章数据已刷新')).catch(error => setToast(error.message, 'error'))} />}
-        {page === 'sync' && <div className="page-scroll"><SyncPage runs={syncRuns} status={wechatStatus} onRefresh={() => refresh().then(() => setToast('采集记录已刷新')).catch(error => setToast(error.message, 'error'))} onCollect={() => choosePage('articles')} onSaveSchedule={saveCollectSchedule} notify={setToast} /></div>}
+        {page === 'articles' && <ArticlesPage externalQuery={query} onQueryChange={setQuery} busy={wechatBusy} refreshKey={`${overview?.latestCapturedAt ?? ''}:${overview?.snapshots ?? ''}`} onOpenArticle={setSelectedArticleId} onNavigate={choosePage} onRefreshApp={() => refresh().then(() => setToast('文章列表已刷新')).catch(error => setToast(error.message, 'error'))} />}
+        {page === 'sync' && <div className="page-scroll"><SyncPage runs={syncRuns} status={wechatStatus} progress={wechatProgress} busy={wechatBusy} error={wechatError} hasArticles={(overview?.totalArticles ?? 0) > 0} onRefresh={() => refresh().then(() => setToast('采集数据已刷新')).catch(error => setToast(error.message, 'error'))} onOpenAdmin={() => choosePage('admin')} onSync={syncWechatPage} onImportCsv={importWechatCsv} onSaveSchedule={saveCollectSchedule} notify={setToast} /></div>}
         {page === 'media' && <MediaPage notify={setToast} />}
         {page === 'review' && <ReviewPage notify={setToast} onOpenSettings={() => choosePage('settings')} />}
         {page === 'skills' && <div className="page-scroll"><SkillsPage notify={setToast} onOpenEvolution={() => choosePage('evolution')} /></div>}
@@ -398,8 +398,8 @@ function OverviewPage({ overview, account, topArticles, analyticsItems, status, 
   const hasReads = (metrics.reads?.coverage ?? 0) > 0;
   const hasReaders = (metrics.readers?.coverage ?? 0) > 0;
   return <>
-    <SectionTitle title="数据概览" subtitle={`${account?.name || '我的公众号'} · 本机已采集的文章与指标`} action={!empty ? <button className="button secondary-button" onClick={() => onNavigate(needsLogin ? 'admin' : 'articles')}>{needsLogin ? <Globe2 size={14} /> : <Download size={14} />}{needsLogin ? '去扫码登录' : '去开始采集'}</button> : null} />
-    {empty ? <div className="empty-state overview-empty"><div className="empty-icon"><BookOpenText size={22} /></div><strong>还没有公众号数据</strong><span>{needsLogin ? '先在「扫码登录」完成采集扫码，再开始采集；也可以直接导入后台导出的 CSV/XLSX。' : '采集扫码已就绪。去文章数据开始采集，或导入后台导出的 CSV/XLSX。'}</span><div className="empty-actions">{needsLogin && <button className="button secondary-button" onClick={() => onNavigate('admin')}><Globe2 size={15} />去扫码登录</button>}<button className="button primary-button" onClick={() => onNavigate('articles')}><Download size={15} />去开始采集</button></div></div> : <>
+    <SectionTitle title="数据概览" subtitle={`${account?.name || '我的公众号'} · 本机已采集的文章与指标`} action={!empty ? <button className="button secondary-button" onClick={() => onNavigate(needsLogin ? 'admin' : 'sync')}>{needsLogin ? <Globe2 size={14} /> : <Download size={14} />}{needsLogin ? '去扫码登录' : '去数据采集'}</button> : null} />
+    {empty ? <div className="empty-state overview-empty"><div className="empty-icon"><BookOpenText size={22} /></div><strong>还没有公众号数据</strong><span>{needsLogin ? '先在「扫码登录」完成采集扫码，再到「数据采集」拉取或导入；也可以直接导入后台导出的 CSV/XLSX。' : '采集扫码已就绪。去「数据采集」开始采集，或导入后台导出的 CSV/XLSX。'}</span><div className="empty-actions">{needsLogin && <button className="button secondary-button" onClick={() => onNavigate('admin')}><Globe2 size={15} />去扫码登录</button>}<button className="button primary-button" onClick={() => onNavigate('sync')}><Download size={15} />去数据采集</button></div></div> : <>
       <div className="metric-row">
         <StatCard label="已采集文章" value={overview?.publishedArticles ?? 0} note={`共 ${overview?.totalArticles ?? 0} 条记录，含后台草稿 ${overview?.draftArticles ?? 0}`} icon={BookOpenText} />
         <StatCard
@@ -424,7 +424,7 @@ function OverviewPage({ overview, account, topArticles, analyticsItems, status, 
           })}</div>
         </section>
         <section className="content-section task-section">
-          <div className="section-heading"><div><h2>最近采集</h2></div><button className="text-action" onClick={() => onNavigate('sync')}>采集记录<ChevronRight size={15} /></button></div>
+          <div className="section-heading"><div><h2>最近采集</h2></div><button className="text-action" onClick={() => onNavigate('sync')}>数据采集<ChevronRight size={15} /></button></div>
           <div className="sync-summary-card"><div><span className="sync-summary-label">最近一次</span><strong>{overview?.latestCapturedAt ? formatDate(overview.latestCapturedAt) : '尚未采集'}</strong></div><div><span className="sync-summary-label">累计快照</span><strong>{overview?.snapshots ?? 0} 条</strong></div><div><span className="sync-summary-label">近 30 天发布</span><strong>{overview?.recent?.articles ?? 0} 篇</strong></div></div>
           <div className="task-list">{runs.slice(0, 4).map(run => <div className="wechat-sync-run" key={run.id}><span className={`sync-run-dot ${run.status}`} /><strong>{run.status === 'succeeded' ? '采集完成' : run.status === 'partial' ? '部分完成' : '采集失败'}</strong><span>{run.sourcePageTitle || run.pageType || '微信后台'}</span><small>{formatDate(run.capturedAt ?? run.createdAt)} · 新增 {run.insertedCount ?? 0} · 更新 {run.updatedCount ?? 0}</small></div>)}{!runs.length && <div className="empty-small">暂无采集记录</div>}</div>
           <p className="settings-data-note">微信后台统计有更新延迟；这里只展示本机快照，不补零、不推断缺失日期。</p>
@@ -434,7 +434,7 @@ function OverviewPage({ overview, account, topArticles, analyticsItems, status, 
   </>;
 }
 
-function ArticlesPage({ externalQuery, onQueryChange, status, progress, busy, error, refreshKey, onOpenAdmin, onSync, onImportCsv, onOpenArticle, onRefreshApp }) {
+function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, onOpenArticle, onNavigate, onRefreshApp }) {
   const PAGE_SIZE = 20;
   const [keyword, setKeyword] = useState(externalQuery ?? '');
   const [applied, setApplied] = useState((externalQuery ?? '').trim());
@@ -444,11 +444,6 @@ function ArticlesPage({ externalQuery, onQueryChange, status, progress, busy, er
   const [result, setResult] = useState({ items: [], total: 0, summary: null });
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
-  const [pageTypeOption, setPageTypeOption] = useState('published');
-  const [rangeMode, setRangeMode] = useState('all');
-  const [days, setDays] = useState(90);
-  const [rangeInitialized, setRangeInitialized] = useState(false);
-  const importInputRef = useRef(null);
   const requestRef = useRef(0);
   const busyRef = useRef(Boolean(busy));
 
@@ -489,7 +484,6 @@ function ArticlesPage({ externalQuery, onQueryChange, status, progress, busy, er
   useEffect(() => {
     loadArticles({ silent: false });
   }, [applied, pageType, sort, page, refreshKey]);
-  // 停留在文章页时静默轮询，采集/回填/外部写入后无需手动刷新。
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible' || busy) return;
@@ -497,50 +491,26 @@ function ArticlesPage({ externalQuery, onQueryChange, status, progress, busy, er
     }, 5000);
     return () => window.clearInterval(timer);
   }, [applied, pageType, sort, page, busy]);
-  // 采集或导入刚结束时立刻拉一次列表，不等下一轮轮询。
   useEffect(() => {
     const wasBusy = busyRef.current;
     busyRef.current = Boolean(busy);
     if (wasBusy && !busy) loadArticles({ silent: true });
   }, [busy]);
-  // 尚无本地文章时默认「全部」；已有数据后改为「最近」，方便日常增量更新。
-  useEffect(() => {
-    if (loading || rangeInitialized || applied || pageType) return;
-    if (result.total > 0) setRangeMode('recent');
-    setRangeInitialized(true);
-  }, [loading, rangeInitialized, applied, pageType, result.total]);
 
   const totalPages = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages);
   const pageNumbers = totalPages <= 7 ? Array.from({ length: totalPages }, (_, index) => index + 1)
     : [...new Set([1, totalPages, ...Array.from({ length: 3 }, (_, index) => Math.max(2, Math.min(currentPage - 1, totalPages - 3)) + index)])].sort((a, b) => a - b);
-  const progressLabel = {
-    connecting: '正在连接已登录的公众号会话', navigating: '正在后台定位文章列表', loading_list: '正在等待文章列表加载',
-    reading: `正在读取第 ${progress?.page ?? 0} 屏`, saving: `正在保存 ${progress?.saved ?? 0} / ${progress?.items ?? 0} 篇`, complete: '采集完成，正在刷新数据',
-  }[progress?.phase] || '正在启动采集';
-  const isFirstCollection = !loading && rangeInitialized && result.total === 0 && !applied && !pageType;
-  const selectedDays = isFirstCollection || rangeMode === 'all' ? null : Number(days);
   const summary = result.summary;
-  const loggedIn = Boolean(status?.loggedIn);
 
   return <div className="wechat-page articles-page">
-    <SectionTitle title="文章数据" action={
+    <SectionTitle title="文章列表" action={
       <div className="wechat-toolbar-actions collection-toolbar">
         <button className="button secondary-button" onClick={() => { loadArticles({ silent: false }); onRefreshApp?.(); }} disabled={busy}><RefreshCw size={14} />刷新</button>
-        <button className="button secondary-button" onClick={() => importInputRef.current?.click()} disabled={busy}><Upload size={14} />导入</button>
-        <input ref={importInputRef} type="file" accept=".csv,.xlsx,.xls" hidden onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) onImportCsv(file, pageTypeOption, selectedDays); }} />
-        <button className="button primary-button" onClick={() => onSync(pageTypeOption, selectedDays)} disabled={!status.supported || busy || !loggedIn || (rangeMode === 'recent' && !isFirstCollection && (!Number.isInteger(selectedDays) || selectedDays < 1))}>{busy ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}{result.total ? '更新数据' : '开始采集'}</button>
+        <button className="button secondary-button" onClick={() => onNavigate?.('sync')}><Download size={14} />去采集</button>
       </div>
     } />
-    <div className="collection-bar articles-control-bar" aria-label="本次采集或导入范围">
-      <label className="collection-bar-field"><span>采集范围</span><select className="wechat-page-type" aria-label="本次采集或导入范围" value={pageTypeOption} onChange={event => setPageTypeOption(event.target.value)} disabled={!status.supported || busy}><option value="published">已发表文章</option><option value="drafts">后台草稿</option><option value="analytics">数据分析</option><option value="">自动识别</option></select></label>
-      <div className="collection-bar-field"><span>时间</span><div className="wechat-range-control" role="group" aria-label="采集时间范围"><button type="button" className={(isFirstCollection || rangeMode === 'all') ? 'selected' : ''} onClick={() => setRangeMode('all')} aria-pressed={isFirstCollection || rangeMode === 'all'} disabled={busy || isFirstCollection}>全部</button><button type="button" className={!isFirstCollection && rangeMode === 'recent' ? 'selected' : ''} onClick={() => setRangeMode('recent')} aria-pressed={!isFirstCollection && rangeMode === 'recent'} disabled={busy || isFirstCollection}>最近</button>{!isFirstCollection && rangeMode === 'recent' && <><input aria-label="最近天数" type="number" min="1" max="3650" step="1" value={days} onChange={event => setDays(Math.max(1, Math.min(3650, Number(event.target.value) || 1)))} disabled={busy} /><span>天</span></>}</div></div>
-      {summary && summary.articles > 0 && <div className="article-summary-inline" aria-label="本筛选汇总"><span>{summary.articles} 篇</span><span>阅读 {summary.reads?.value?.toLocaleString('zh-CN') ?? '—'}</span><span>人数 {summary.readers?.value?.toLocaleString('zh-CN') ?? '—'}</span><span>赞 {summary.likes?.value?.toLocaleString('zh-CN') ?? '—'}</span><span>分享 {summary.shares?.value?.toLocaleString('zh-CN') ?? '—'}</span></div>}
-      {isFirstCollection ? <div className="collection-login-hint"><CircleHelp size={14} /><span>首次采集将拉取全部历史；之后可用「最近」做增量更新。</span></div> : null}
-      {!loggedIn && <div className="collection-login-hint"><CircleHelp size={14} /><span>采集前需先完成扫码</span><button type="button" className="text-action" onClick={onOpenAdmin}>去扫码登录<ChevronRight size={14} /></button></div>}
-    </div>
-    {busy && <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{progressLabel}</strong><span>已发现 {progress?.items ?? 0} 篇</span><span className="wechat-progress-scope">范围：{selectedDays ? `最近 ${selectedDays} 天` : (isFirstCollection ? '首次全量' : '全部历史')}</span></div><div className="wechat-progress-track"><i /></div></section>}
-    {error && <div className="wechat-error"><CircleHelp size={15} /><span>{error}</span></div>}
+    {summary && summary.articles > 0 && <div className="article-summary-inline articles-summary-bar" aria-label="本筛选汇总"><span>{summary.articles} 篇</span><span>阅读 {summary.reads?.value?.toLocaleString('zh-CN') ?? '—'}</span><span>人数 {summary.readers?.value?.toLocaleString('zh-CN') ?? '—'}</span><span>赞 {summary.likes?.value?.toLocaleString('zh-CN') ?? '—'}</span><span>分享 {summary.shares?.value?.toLocaleString('zh-CN') ?? '—'}</span></div>}
     <section className="wechat-content-section">
       <div className="article-toolbar"><div className="segmented" aria-label="查看类型">{[['', '全部'], ['published', '已发表'], ['drafts', '后台草稿'], ['analytics', '数据分析']].map(([value, label]) => <button key={value || 'all'} className={pageType === value ? 'selected' : ''} onClick={() => setPageType(value)}>{label}</button>)}</div><label className="inline-search"><Search size={15} /><input id="article-search" aria-label="搜索已采集文章" placeholder="搜索标题、摘要或作者" value={keyword} onChange={event => setKeyword(event.target.value)} /></label><select className="sort-select" aria-label="文章排序" value={sort} onChange={event => setSort(event.target.value)}><option value="published">最近发表</option><option value="captured">最近采集</option><option value="reads">阅读最多</option><option value="title">标题排序</option></select></div>
       {loadError && <p className="article-page-note" role="alert">文章加载失败：{loadError}</p>}
@@ -566,7 +536,7 @@ function ArticlesPage({ externalQuery, onQueryChange, status, progress, busy, er
           </div>
         </div>
         {result.total > PAGE_SIZE && <nav className="content-pagination" aria-label="文章分页"><span aria-live="polite">共 {result.total} 篇 · 第 {currentPage} / {totalPages} 页</span><div className="pagination-controls"><button className="button secondary-button" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>上一页</button>{pageNumbers.map((item, index) => <React.Fragment key={item}>{index > 0 && item - pageNumbers[index - 1] > 1 && <span className="pagination-ellipsis" aria-hidden="true">…</span>}<button className={`button pagination-number ${item === currentPage ? 'is-current' : ''}`} aria-current={item === currentPage ? 'page' : undefined} onClick={() => setPage(item)}>{item}</button></React.Fragment>)}<button className="button secondary-button" disabled={currentPage >= totalPages} onClick={() => setPage(currentPage + 1)}>下一页</button></div></nav>}
-      </> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>{applied || pageType ? '没有匹配的文章' : '还没有采集的文章'}</strong><span>{applied || pageType ? '试试其他关键词或切换查看类型。' : loggedIn ? '首次点击「开始采集」会自动拉取全部历史；也可以导入 CSV/XLSX。' : '先完成扫码登录，再开始采集；也可以直接导入 CSV/XLSX。'}</span></div>}
+      </> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>{applied || pageType ? '没有匹配的文章' : '还没有采集的文章'}</strong><span>{applied || pageType ? '试试其他关键词或切换查看类型。' : '去「数据采集」拉取公众号文章，或导入后台导出的 CSV/XLSX。'}</span>{!applied && !pageType && <button className="button primary-button" onClick={() => onNavigate?.('sync')}><Download size={14} />去数据采集</button>}</div>}
     </section>
   </div>;
 }
@@ -925,15 +895,25 @@ function CollectionLive({ collection, automation }) {
   </div>;
 }
 
-function SyncPage({ runs, status, onRefresh, onCollect, onSaveSchedule, notify }) {
+function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh, onOpenAdmin, onSync, onImportCsv, onSaveSchedule, notify }) {
   const automation = status?.automation;
   const collectionRunning = status?.collection?.status === 'running' || automation?.running;
   const last = automation?.lastRun;
   const recentRuns = useMemo(() => (Array.isArray(runs) ? runs : []).slice(0, 10), [runs]);
+  const [pageTypeOption, setPageTypeOption] = useState('published');
+  const [rangeMode, setRangeMode] = useState(hasArticles ? 'recent' : 'all');
+  const [days, setDays] = useState(90);
+  const [rangeInitialized, setRangeInitialized] = useState(false);
+  const importInputRef = useRef(null);
   const [scheduleValue, setScheduleValue] = useState('60');
   const [scheduleUnit, setScheduleUnit] = useState('minutes');
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [scheduleError, setScheduleError] = useState('');
+  useEffect(() => {
+    if (rangeInitialized) return;
+    setRangeMode(hasArticles ? 'recent' : 'all');
+    setRangeInitialized(true);
+  }, [hasArticles, rangeInitialized]);
   useEffect(() => {
     const minutes = Number(automation?.intervalMinutes);
     if (!Number.isFinite(minutes) || minutes <= 0) return;
@@ -944,18 +924,33 @@ function SyncPage({ runs, status, onRefresh, onCollect, onSaveSchedule, notify }
   const unitFactor = { minutes: 1, hours: 60, days: 1440 }[scheduleUnit] ?? 1;
   const totalMinutes = Math.round(Number(scheduleValue) * unitFactor);
   const validInterval = Number.isFinite(totalMinutes) && totalMinutes >= 5 && totalMinutes <= 10080;
+  const loggedIn = Boolean(status?.loggedIn);
+  const isFirstCollection = rangeInitialized && !hasArticles;
+  const selectedDays = isFirstCollection || rangeMode === 'all' ? null : Number(days);
+  const progressLabel = {
+    connecting: '正在连接已登录的公众号会话', navigating: '正在后台定位文章列表', loading_list: '正在等待文章列表加载',
+    reading: `正在读取第 ${progress?.page ?? 0} 屏`, saving: `正在保存 ${progress?.saved ?? 0} / ${progress?.items ?? 0} 篇`, complete: '采集完成，正在刷新数据',
+  }[progress?.phase] || '正在启动采集';
   const saveSchedule = async () => {
     if (!validInterval) { setScheduleError('间隔需在 5 分钟到 7 天之间'); return; }
     setSavingSchedule(true); setScheduleError('');
     try {
       const saved = await onSaveSchedule(totalMinutes);
       notify?.(`定时采集已改为每 ${formatInterval(saved.intervalMinutes)}`);
-    } catch (error) { setScheduleError(error.message); }
+    } catch (saveError) { setScheduleError(saveError.message); }
     finally { setSavingSchedule(false); }
   };
   return <>
-    <SectionTitle title="采集记录" subtitle="定时采集设置，以及最近 10 次读取或导入留痕" action={<div className="wechat-toolbar-actions"><button className="button secondary-button" onClick={onRefresh}><RefreshCw size={14} />刷新</button>{recentRuns.length > 0 && <button className="button primary-button" onClick={onCollect}><Download size={14} />去开始采集</button>}</div>} />
-    <div className="sync-status-line"><span className={status.loggedIn ? 'online-label' : 'offline-label'}><i />{status.loggedIn ? '采集扫码已登录' : '采集扫码未登录'}</span><span>最近 {recentRuns.length} 次记录</span></div>
+    <SectionTitle title="数据采集" subtitle="手动采集、导入 CSV/XLSX，以及定时任务与最近留痕" action={<div className="wechat-toolbar-actions"><button className="button secondary-button" onClick={onRefresh} disabled={busy}><RefreshCw size={14} />刷新</button><button className="button secondary-button" onClick={() => importInputRef.current?.click()} disabled={busy}><Upload size={14} />导入</button><input ref={importInputRef} type="file" accept=".csv,.xlsx,.xls" hidden onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) onImportCsv(file, pageTypeOption, selectedDays); }} /><button className="button primary-button" onClick={() => onSync(pageTypeOption, selectedDays)} disabled={!status.supported || busy || !loggedIn || (rangeMode === 'recent' && !isFirstCollection && (!Number.isInteger(selectedDays) || selectedDays < 1))}>{busy ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}{hasArticles ? '更新数据' : '开始采集'}</button></div>} />
+    <div className="collection-bar articles-control-bar sync-collect-bar" aria-label="本次采集或导入范围">
+      <label className="collection-bar-field"><span>采集范围</span><select className="wechat-page-type" aria-label="本次采集或导入范围" value={pageTypeOption} onChange={event => setPageTypeOption(event.target.value)} disabled={!status.supported || busy}><option value="published">已发表文章</option><option value="drafts">后台草稿</option><option value="analytics">数据分析</option><option value="">自动识别</option></select></label>
+      <div className="collection-bar-field"><span>时间</span><div className="wechat-range-control" role="group" aria-label="采集时间范围"><button type="button" className={(isFirstCollection || rangeMode === 'all') ? 'selected' : ''} onClick={() => setRangeMode('all')} aria-pressed={isFirstCollection || rangeMode === 'all'} disabled={busy || isFirstCollection}>全部</button><button type="button" className={!isFirstCollection && rangeMode === 'recent' ? 'selected' : ''} onClick={() => setRangeMode('recent')} aria-pressed={!isFirstCollection && rangeMode === 'recent'} disabled={busy || isFirstCollection}>最近</button>{!isFirstCollection && rangeMode === 'recent' && <><input aria-label="最近天数" type="number" min="1" max="3650" step="1" value={days} onChange={event => setDays(Math.max(1, Math.min(3650, Number(event.target.value) || 1)))} disabled={busy} /><span>天</span></>}</div></div>
+      <div className="sync-status-line compact"><span className={loggedIn ? 'online-label' : 'offline-label'}><i />{loggedIn ? '采集扫码已登录' : '采集扫码未登录'}</span><span>最近 {recentRuns.length} 次记录</span></div>
+      {isFirstCollection ? <div className="collection-login-hint"><CircleHelp size={14} /><span>首次采集将拉取全部历史；之后可用「最近」做增量更新。</span></div> : null}
+      {!loggedIn && <div className="collection-login-hint"><CircleHelp size={14} /><span>采集前需先完成扫码</span><button type="button" className="text-action" onClick={onOpenAdmin}>去扫码登录<ChevronRight size={14} /></button></div>}
+    </div>
+    {busy && <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{progressLabel}</strong><span>已发现 {progress?.items ?? 0} 篇</span><span className="wechat-progress-scope">范围：{selectedDays ? `最近 ${selectedDays} 天` : (isFirstCollection ? '首次全量' : '全部历史')}</span></div><div className="wechat-progress-track"><i /></div></section>}
+    {error && <div className="wechat-error"><CircleHelp size={15} /><span>{error}</span></div>}
     <section className="settings-section">
       <div className="settings-heading"><div><h2>定时采集</h2><p>服务运行期间自动读取「已发表文章」。</p></div><span className={`account-state ${automation?.enabled ? 'is-connected' : ''} ${collectionRunning ? 'is-running' : ''}`}><i />{automation?.enabled ? (collectionRunning ? '采集中' : '已开启') : '未开启'}</span></div>
       <CollectionLive collection={status?.collection} automation={automation} />
@@ -972,7 +967,7 @@ function SyncPage({ runs, status, onRefresh, onCollect, onSaveSchedule, notify }
       {scheduleError && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{scheduleError}</span></div>}
       {last?.error && <p className="settings-data-note">最近失败：{last.error}</p>}
     </section>
-    {recentRuns.length ? <div className="sync-run-table"><div className="sync-run-head"><span>时间</span><span>页面</span><span>状态</span><span>发现</span><span>新增</span><span>更新</span><span>跳过</span></div>{recentRuns.map(run => <div className="sync-run-row" key={run.id}><span>{formatDate(run.capturedAt ?? run.createdAt)}</span><span>{run.sourcePageTitle || pageTypeLabel(run.pageType)}</span><span className={`sync-status ${run.status}`}>{run.status === 'succeeded' ? '完成' : run.status === 'partial' ? '部分完成' : '失败'}</span><span>{run.itemCount ?? 0}</span><span>{run.insertedCount ?? 0}</span><span>{run.updatedCount ?? 0}</span><span>{run.skippedCount ?? 0}</span></div>)}</div> : <div className="empty-state"><div className="empty-icon"><Activity size={19} /></div><strong>还没有采集记录</strong><span>完成扫码登录后采集，或导入 CSV/XLSX 后，这里会留下每次结果。</span><button className="button primary-button" onClick={onCollect}><Download size={15} />去开始采集</button></div>}
+    {recentRuns.length ? <div className="sync-run-table"><div className="sync-run-head"><span>时间</span><span>页面</span><span>状态</span><span>发现</span><span>新增</span><span>更新</span><span>跳过</span></div>{recentRuns.map(run => <div className="sync-run-row" key={run.id}><span>{formatDate(run.capturedAt ?? run.createdAt)}</span><span>{run.sourcePageTitle || pageTypeLabel(run.pageType)}</span><span className={`sync-status ${run.status}`}>{run.status === 'succeeded' ? '完成' : run.status === 'partial' ? '部分完成' : '失败'}</span><span>{run.itemCount ?? 0}</span><span>{run.insertedCount ?? 0}</span><span>{run.updatedCount ?? 0}</span><span>{run.skippedCount ?? 0}</span></div>)}</div> : <div className="empty-state"><div className="empty-icon"><Activity size={19} /></div><strong>还没有采集记录</strong><span>完成扫码登录后在此开始采集，或导入 CSV/XLSX，这里会留下每次结果。</span></div>}
     <details className="settings-section sync-notes-disclosure"><summary><span>采集口径说明</span><ChevronDown size={15} /></summary><ul className="data-notes"><li>同一账号、同一文章按规范化链接识别；已有文章原位更新，历史快照保留。</li><li>本次没读取到的字段与指标保留原值，较旧的导入不会覆盖较新的数据。</li><li>不保存 Cookie、原始 HTML 或后台 token；只保存标题、链接、时间与统计指标。</li><li>微信后台统计有更新延迟，采集结果不等于实时数据。</li></ul></details>
   </>;
 }
@@ -2072,10 +2067,10 @@ function WechatAdminPage({ status, error, busy, onOpen, onReload, onClose, onSig
       {loggedIn && <button className="button secondary-button" onClick={onSignOut} disabled={busy || collecting}><LogOut size={14} />退出采集会话</button>}
     </div>} />
     {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
-    <section className="wechat-admin-status"><span className={`wechat-admin-status-dot ${loggedIn ? 'online' : loading ? 'loading' : status.status === 'load_failed' ? 'failed' : ''}`} /><div><strong>{statusLabel}</strong><span>{loggedIn ? '采集扫码有效，可以去文章数据开始采集。' : loading ? '正在自动打开微信登录页并探测登录态。' : loginRequired ? '用微信扫描下方二维码；登录成功后页面会自动更新。' : status.error || '正在准备登录页；若长时间无反应，可手动重试。'}</span></div>{status.title && <small>{status.title}</small>}</section>
+    <section className="wechat-admin-status"><span className={`wechat-admin-status-dot ${loggedIn ? 'online' : loading ? 'loading' : status.status === 'load_failed' ? 'failed' : ''}`} /><div><strong>{statusLabel}</strong><span>{loggedIn ? '采集扫码有效，可以去「数据采集」开始采集。' : loading ? '正在自动打开微信登录页并探测登录态。' : loginRequired ? '用微信扫描下方二维码；登录成功后页面会自动更新。' : status.error || '正在准备登录页；若长时间无反应，可手动重试。'}</span></div>{status.title && <small>{status.title}</small>}</section>
     {collecting && <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{collection.phase === 'reading' ? `正在读取第 ${collection.page ?? 0} 屏` : collection.phase === 'saving' ? '正在保存文章' : '正在准备公众号页面'}</strong><span>已发现 {collection.items ?? 0} 篇</span></div><div className="wechat-progress-track"><i /></div></section>}
     <section className="wechat-login-card">
-      {loggedIn ? <div className="wechat-login-success"><span className="wechat-login-success-icon"><Check size={24} /></span><strong>采集扫码已登录</strong><span>服务端会话已保存。关闭页面不会退出采集会话，下次启动会自动复用。</span><button className="button primary-button" onClick={() => window.location.hash = 'articles'}><Download size={14} />去开始采集</button></div>
+      {loggedIn ? <div className="wechat-login-success"><span className="wechat-login-success-icon"><Check size={24} /></span><strong>采集扫码已登录</strong><span>服务端会话已保存。关闭页面不会退出采集会话，下次启动会自动复用。</span><button className="button primary-button" onClick={() => window.location.hash = 'sync'}><Download size={14} />去数据采集</button></div>
         : loginRequired ? <div className="wechat-qr-panel">{qrFailed ? <div className="wechat-qr-fallback"><CircleHelp size={22} /><strong>二维码加载失败</strong><span>点击「刷新二维码」重新生成。</span></div> : <img className="wechat-qr-image" src={qrSrc} alt="公众号登录二维码" onError={() => setQrFailed(true)} />}<div className="wechat-qr-copy"><strong>微信扫码登录</strong><span>打开微信「扫一扫」，扫描二维码并在手机上确认。</span><small>二维码由服务端 Chromium 生成，不会上传账号密码。</small></div></div>
           : <div className="wechat-login-empty"><Globe2 size={26} /><strong>{loading || busy ? '正在打开扫码登录页' : '登录态探测未完成'}</strong><span>{loading || busy ? '会复用本机已保存的扫码会话，首次可能需要几秒。' : '可手动再试一次；成功后会自动显示二维码或登录结果。'}</span>{!loading && <button className="button primary-button" onClick={onOpen} disabled={busy}><ArrowUpRightFromSquare size={14} />重新探测登录</button>}{open && !loading && <button className="button secondary-button" onClick={onReload} disabled={busy}><RefreshCw size={14} />刷新二维码</button>}</div>}
     </section>
