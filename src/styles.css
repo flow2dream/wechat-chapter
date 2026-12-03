@@ -5157,22 +5157,34 @@ code {
   gap: 7px;
   min-width: 0;
 }
-.media-gallery-tile.is-editing .media-gallery-thumb,
-.media-gallery-tile.is-default .media-gallery-thumb {
+.media-gallery-tile.is-editing .media-gallery-frame,
+.media-gallery-tile.is-default .media-gallery-frame {
   box-shadow: 0 0 0 2px #e3f0e7;
 }
-.media-gallery-tile.is-default .media-gallery-thumb,
-.media-gallery-tile.is-editing .media-gallery-thumb {
+.media-gallery-tile.is-default .media-gallery-frame,
+.media-gallery-tile.is-editing .media-gallery-frame {
   outline: 1px solid #4f8a63;
   outline-offset: 0;
 }
-.media-gallery-thumb {
+.media-gallery-frame {
   position: relative;
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: #eef2ef;
+}
+.media-gallery-thumb {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
   aspect-ratio: 1.35;
+  cursor: zoom-in;
+  color: #7f8c83;
+}
+.media-gallery-thumb:disabled {
+  cursor: default;
 }
 .media-gallery.is-covers .media-gallery-thumb {
   aspect-ratio: 2.2;
@@ -5182,6 +5194,26 @@ code {
   height: 100%;
   object-fit: cover;
   display: block;
+}
+.media-gallery-zoom {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, .92);
+  color: #31513b;
+  opacity: 0;
+  transition: opacity .16s ease;
+  pointer-events: none;
+}
+.media-gallery-frame:hover .media-gallery-zoom,
+.media-gallery-frame:focus-within .media-gallery-zoom {
+  opacity: 1;
 }
 .media-gallery-badge {
   position: absolute;
@@ -5212,8 +5244,8 @@ code {
   transition: opacity .16s ease, transform .16s ease;
   pointer-events: none;
 }
-.media-gallery-tile:hover .media-gallery-actions,
-.media-gallery-tile:focus-within .media-gallery-actions {
+.media-gallery-frame:hover .media-gallery-actions,
+.media-gallery-frame:focus-within .media-gallery-actions {
   opacity: 1;
   transform: translateY(0);
   pointer-events: auto;
@@ -5287,11 +5319,94 @@ code {
   max-width: 360px;
 }
 @media (hover: none) {
-  .media-gallery-actions {
+  .media-gallery-actions,
+  .media-gallery-zoom {
     opacity: 1;
     transform: none;
     pointer-events: auto;
   }
+}
+.media-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgba(14, 22, 18, .72);
+  backdrop-filter: blur(6px);
+}
+.media-lightbox-panel {
+  width: min(960px, 100%);
+  max-height: min(92vh, 900px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, .12);
+  border-radius: 12px;
+  background: #121a16;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, .35);
+}
+.media-lightbox-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, .08);
+}
+.media-lightbox-copy {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.media-lightbox-copy strong {
+  color: #f3f7f4;
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.media-lightbox-copy span {
+  color: #9aaba0;
+  font-size: 12px;
+}
+.media-lightbox-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.media-lightbox-tools .icon-button {
+  color: #e7eee9;
+  background: transparent;
+}
+.media-lightbox-tools .icon-button:hover {
+  background: rgba(255, 255, 255, .08);
+}
+.media-lightbox-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  overflow: auto;
+}
+.media-lightbox-stage img {
+  max-width: 100%;
+  max-height: min(76vh, 760px);
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 6px;
+  background: #0d1310;
+}
+@media (max-width: 720px) {
+  .media-lightbox { padding: 10px; }
+  .media-lightbox-panel { max-height: 96vh; border-radius: 10px; }
+  .media-lightbox-stage { padding: 10px; }
+  .media-lightbox-stage img { max-height: min(70vh, 640px); }
 }
 @media (max-width: 900px) {
   .media-gallery {

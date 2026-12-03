@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Activity, ArrowUpRightFromSquare, BookOpenText, Check, ChevronDown, ChevronRight, CircleHelp,
+  Activity, ArrowUpRightFromSquare, BookOpenText, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp,
   ArrowUpCircle, Copy, DatabaseBackup, Download, Eye, Gauge, Globe2, Heart, Image as ImageIcon, Inbox, Layers3, LoaderCircle, LogOut, Menu,
   PanelLeftClose, Pencil, Plug, RefreshCw, Save, ScrollText, Search, Settings2, ShieldCheck, Terminal, Trash2, TrendingUp, Upload, X,
 } from 'lucide-react';
@@ -1058,6 +1058,7 @@ function MediaPage({ notify }) {
   const [error, setError] = useState('');
   const [editingId, setEditingId] = useState('');
   const [draft, setDraft] = useState({ name: '', caption: '' });
+  const [previewIndex, setPreviewIndex] = useState(-1);
   const editing = bodyItems.find(item => item.id === editingId) || null;
   const showingCovers = tab === 'covers';
 
@@ -1228,6 +1229,40 @@ function MediaPage({ notify }) {
 
   const uploadBusy = busy === 'upload';
   const list = showingCovers ? covers : bodyItems;
+  const previewItems = useMemo(() => list.map(item => ({
+    key: item.id || item.localId || item.mediaId,
+    url: item.localUrl || item.url || '',
+    name: item.name || (showingCovers ? '未命名封面' : '未命名图片'),
+    meta: showingCovers
+      ? `${item.mediaId ? '已同步微信' : '仅本机'}${isDefaultCover(item) ? ' · 默认' : ''}`
+      : formatBytes(item.size),
+  })), [list, showingCovers, defaultMediaId]);
+  const preview = previewIndex >= 0 ? previewItems[previewIndex] : null;
+
+  useEffect(() => {
+    if (!preview) return undefined;
+    const onKey = event => {
+      if (event.key === 'Escape') setPreviewIndex(-1);
+      if (event.key === 'ArrowLeft') setPreviewIndex(current => (current > 0 ? current - 1 : previewItems.length - 1));
+      if (event.key === 'ArrowRight') setPreviewIndex(current => (current >= 0 && current < previewItems.length - 1 ? current + 1 : 0));
+    };
+    window.addEventListener('keydown', onKey);
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = previous;
+    };
+  }, [preview, previewItems.length]);
+
+  useEffect(() => {
+    setPreviewIndex(-1);
+  }, [tab]);
+
+  const openPreview = index => {
+    if (index < 0 || index >= previewItems.length || !previewItems[index]?.url) return;
+    setPreviewIndex(index);
+  };
 
   return <div className="wechat-page media-page">
     <SectionTitle title="图片素材" action={<div className="wechat-toolbar-actions">
@@ -1246,20 +1281,24 @@ function MediaPage({ notify }) {
           <button type="button" role="tab" className={!showingCovers ? 'selected' : ''} aria-selected={!showingCovers} onClick={() => { setTabTouched(true); setTab('body'); }}>正文<span className="media-tab-count">{bodyItems.length}</span></button>
         </div>
       </div>
-      <span className="media-toolbar-hint">{showingCovers ? '待审核选用；可设默认封面' : '复制 Markdown 插入待审核正文'}</span>
+      <span className="media-toolbar-hint">{showingCovers ? '点击图片可放大预览；可设默认封面' : '点击图片放大；复制 Markdown 插入正文'}</span>
     </div>
     {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
     <div className="media-page-stack">
       {loading ? <div className="empty-small"><LoaderCircle size={16} className="spin" />正在读取素材…</div>
         : list.length ? <div className={`media-gallery ${showingCovers ? 'is-covers' : 'is-body'}`} aria-label={showingCovers ? '封面列表' : '正文图片列表'}>
-          {showingCovers ? covers.map(item => {
+          {showingCovers ? covers.map((item, index) => {
             const key = item.id || item.localId || item.mediaId;
             const synced = Boolean(item.mediaId);
             const isDefault = isDefaultCover(item);
+            const previewSrc = item.localUrl || item.url;
             return <article key={key} className={`media-gallery-tile ${isDefault ? 'is-default' : ''}`}>
-              <div className="media-gallery-thumb">
-                {(item.localUrl || item.url) ? <img src={item.localUrl || item.url} alt={item.name || '封面'} /> : <ImageIcon size={22} />}
-                {isDefault ? <em className="media-gallery-badge">默认</em> : null}
+              <div className="media-gallery-frame">
+                <button type="button" className="media-gallery-thumb" disabled={!previewSrc} onClick={() => openPreview(index)} aria-label={`预览 ${item.name || '封面'}`}>
+                  {previewSrc ? <img src={previewSrc} alt={item.name || '封面'} /> : <ImageIcon size={22} />}
+                  {isDefault ? <em className="media-gallery-badge">默认</em> : null}
+                  {previewSrc ? <span className="media-gallery-zoom" aria-hidden="true"><Eye size={14} /></span> : null}
+                </button>
                 <div className="media-gallery-actions">
                   <button type="button" className="media-gallery-action" disabled={Boolean(busy) || isDefault} onClick={() => setDefaultCover(item)} title="设为默认">{busy === key ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}</button>
                   <button type="button" className="media-gallery-action is-danger" disabled={Boolean(busy)} onClick={() => removeCover(item)} title="删除">{busy === `del-${key}` ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}</button>
@@ -1270,12 +1309,15 @@ function MediaPage({ notify }) {
                 <small>{synced ? '已同步微信' : '仅本机'}{isDefault ? ' · 默认' : ''}</small>
               </div>
             </article>;
-          }) : bodyItems.map(item => {
+          }) : bodyItems.map((item, index) => {
             const isEditing = editingId === item.id;
             const tileBusy = busy === `save-${item.id}` || busy === `delete-${item.id}`;
             return <article key={item.id} className={`media-gallery-tile ${isEditing ? 'is-editing' : ''}`}>
-              <div className="media-gallery-thumb">
-                <img src={item.url} alt={item.name || '图片'} />
+              <div className="media-gallery-frame">
+                <button type="button" className="media-gallery-thumb" onClick={() => openPreview(index)} aria-label={`预览 ${item.name || '图片'}`}>
+                  <img src={item.url} alt={item.name || '图片'} />
+                  <span className="media-gallery-zoom" aria-hidden="true"><Eye size={14} /></span>
+                </button>
                 {!isEditing && <div className="media-gallery-actions">
                   <button type="button" className="media-gallery-action" disabled={Boolean(busy)} onClick={() => copyMarkdown(item)} title="复制 Markdown"><Copy size={14} /></button>
                   <button type="button" className="media-gallery-action" disabled={Boolean(busy)} onClick={() => { setEditingId(item.id); setDraft({ name: item.name || '', caption: item.caption || '' }); }} title="改名称与图注"><Pencil size={14} /></button>
@@ -1302,6 +1344,26 @@ function MediaPage({ notify }) {
             <span>{showingCovers ? '上传后可在待审核页直接选用。' : '上传 PNG/JPEG 后可插入待审核正文。'}</span>
           </div>}
     </div>
+    {preview && <div className="media-lightbox" role="dialog" aria-modal="true" aria-label="图片预览" onMouseDown={event => { if (event.target === event.currentTarget) setPreviewIndex(-1); }}>
+      <div className="media-lightbox-panel">
+        <div className="media-lightbox-toolbar">
+          <div className="media-lightbox-copy">
+            <strong>{preview.name}</strong>
+            <span>{preview.meta}{previewItems.length > 1 ? ` · ${previewIndex + 1}/${previewItems.length}` : ''}</span>
+          </div>
+          <div className="media-lightbox-tools">
+            {previewItems.length > 1 && <>
+              <button type="button" className="icon-button" aria-label="上一张" onClick={() => setPreviewIndex(current => (current > 0 ? current - 1 : previewItems.length - 1))}><ChevronLeft size={18} /></button>
+              <button type="button" className="icon-button" aria-label="下一张" onClick={() => setPreviewIndex(current => (current < previewItems.length - 1 ? current + 1 : 0))}><ChevronRight size={18} /></button>
+            </>}
+            <button type="button" className="icon-button" aria-label="关闭预览" onClick={() => setPreviewIndex(-1)}><X size={18} /></button>
+          </div>
+        </div>
+        <div className="media-lightbox-stage">
+          <img src={preview.url} alt={preview.name} />
+        </div>
+      </div>
+    </div>}
   </div>;
 }
 
