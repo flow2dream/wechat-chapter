@@ -36,7 +36,7 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
     .map(day => ({ ...day, time: Date.parse(day.day + 'T00:00:00+08:00'), ...day[activeMode][activeMetric] })), [range, activeMode, activeMetric]);
   const rangeValue = readingRangeSummary(points, activeMode);
   const selected = points.find(point => point.day === selectedDay) || points.at(-1);
-  const label = `${activeMode === 'daily' ? '当天' : '累计'}${activeMetric === 'reads' ? '阅读量' : '阅读人数'}`;
+  const label = `${activeMode === 'daily' ? '当天' : '累计'}${activeMetric === 'reads' ? '阅读次数' : '阅读人数'}`;
   // 累计曲线常接近水平；概览默认优先展示「当天」以便看出日变化。
   useEffect(() => {
     if (!overview || mode) return;
