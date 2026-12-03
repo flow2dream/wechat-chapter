@@ -13,6 +13,8 @@ export function createCollectionScheduler({
   intervalMinutes = DEFAULT_INTERVAL_MINUTES,
   pageType = DEFAULT_PAGE_TYPE,
   days = null,
+  limit = 10,
+  resolveOptions = null,
   logger = null,
   now = () => new Date(),
   enabled = true,
@@ -60,7 +62,10 @@ export function createCollectionScheduler({
     running = true;
     const startedAt = timestamp(now);
     try {
-      await collector.startCollection({ pageType, days, save });
+      const options = typeof resolveOptions === 'function'
+        ? resolveOptions({ pageType, days, limit })
+        : { pageType, days, limit };
+      await collector.startCollection({ ...options, save });
       const collection = typeof collector.waitForCollection === 'function'
         ? await collector.waitForCollection()
         : collector.snapshot?.().collection;

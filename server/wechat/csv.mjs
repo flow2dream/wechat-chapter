@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { parse } from 'csv-parse/sync';
 import * as XLSX from '@e965/xlsx';
-import { filterWechatItemsByDays } from './collection.mjs';
+import { filterWechatItemsByDays, takeLatestWechatItems } from './collection.mjs';
 
 const metricHeader = /阅读|分享|收藏|点赞|在看|送达|打开/;
 
@@ -43,7 +43,7 @@ function safeArticleUrl(value) {
   }
 }
 
-export function parseWechatCsv(csvText, { fileName = '公众号导出.csv', capturedAt = new Date().toISOString(), pageType: forcedPageType = '', days = null } = {}) {
+export function parseWechatCsv(csvText, { fileName = '公众号导出.csv', capturedAt = new Date().toISOString(), pageType: forcedPageType = '', days = null, limit = null } = {}) {
   const records = parse(String(csvText ?? ''), { bom: true, skip_empty_lines: true, relax_column_count: true, trim: true });
   if (records.length < 2) throw new Error('CSV 文件没有可导入的数据行');
   const rawHeaders = records[0].map(value => String(value ?? '').trim());
@@ -92,25 +92,28 @@ export function parseWechatCsv(csvText, { fileName = '公众号导出.csv', capt
   }
   if (!items.length) throw new Error('CSV 中没有可导入的文章记录');
   const filtered = filterWechatItemsByDays(items, days, capturedAt);
+  const limited = takeLatestWechatItems(filtered.items, limit);
   return {
     sourceUrl: 'https://mp.weixin.qq.com/',
     sourcePageTitle: String(fileName).split(/[\\/]/).at(-1).slice(0, 200),
     pageType,
     accountId: 'wechat-account',
     capturedAt: new Date(capturedAt).toISOString(),
-    items: filtered.items,
-    filteredOutCount: filtered.filteredOutCount,
+    items: limited.items,
+    filteredOutCount: filtered.filteredOutCount + limited.truncatedCount,
     undatedCount: filtered.undatedCount,
+    capped: limited.truncatedCount > 0,
+    limit,
   };
 }
 
-export function parseWechatSpreadsheet(buffer, { fileName = '公众号导出.csv', capturedAt = new Date().toISOString(), pageType = '', days = null } = {}) {
+export function parseWechatSpreadsheet(buffer, { fileName = '公众号导出.csv', capturedAt = new Date().toISOString(), pageType = '', days = null, limit = null } = {}) {
   const extension = String(fileName).split('.').at(-1).toLowerCase();
-  if (extension === 'csv') return parseWechatCsv(Buffer.from(buffer).toString('utf8'), { fileName, capturedAt, pageType, days });
+  if (extension === 'csv') return parseWechatCsv(Buffer.from(buffer).toString('utf8'), { fileName, capturedAt, pageType, days, limit });
   if (!['xls', 'xlsx'].includes(extension)) throw new Error('仅支持 CSV、XLS、XLSX 文件');
   const workbook = XLSX.read(buffer, { type: 'buffer', cellDates: false, dense: false, bookVBA: false });
   const firstSheetName = workbook.SheetNames[0];
   if (!firstSheetName) throw new Error('Excel 文件没有可导入的工作表');
   const csvText = XLSX.utils.sheet_to_csv(workbook.Sheets[firstSheetName], { FS: ',' });
-  return parseWechatCsv(csvText, { fileName, capturedAt, pageType, days });
+  return parseWechatCsv(csvText, { fileName, capturedAt, pageType, days, limit });
 }

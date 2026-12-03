@@ -294,12 +294,12 @@ function App({ onAuthChange } = {}) {
     return automation;
   };
 
-  const syncWechatPage = async (pageType, days) => {
+  const syncWechatPage = async (pageType, { days = null, limit = null } = {}) => {
     setWechatBusy(true);
     setWechatProgress({ phase: 'connecting', page: 0, items: 0 });
     setWechatError('');
     try {
-      let state = await api('/wechat/collect', { method: 'POST', body: { pageType: pageType || '', days } });
+      let state = await api('/wechat/collect', { method: 'POST', body: { pageType: pageType || '', days, limit } });
       setWechatStatus(state);
       const deadline = Date.now() + 10 * 60 * 1000;
       while (state.collection?.status === 'running' && Date.now() < deadline) {
@@ -313,20 +313,26 @@ function App({ onAuthChange } = {}) {
       const result = state.collection?.result;
       if (!result) throw new Error('采集结束但没有返回结果');
       await refresh();
+      const effectiveLimit = state.collection?.limit ?? limit;
       const effectiveDays = state.collection?.days ?? days;
-      const scopeLabel = effectiveDays ? `最近 ${effectiveDays} 天` : '全部历史';
+      const scopeLabel = effectiveLimit ? `最近 ${effectiveLimit} 篇` : effectiveDays ? `最近 ${effectiveDays} 天` : '全部历史';
       const caveat = [result.filteredOutCount ? `范围外 ${result.filteredOutCount} 篇` : '', result.undatedCount ? `${result.undatedCount} 条日期未知` : '', result.capped ? '已达到采集保护上限' : ''].filter(Boolean).join('；');
       setToast(`已保存${scopeLabel}采集：${result.itemCount ?? 0} 篇，${result.pageCount ?? 1} 屏，新增 ${result.insertedCount ?? 0}，更新 ${result.updatedCount ?? 0}${caveat ? `；${caveat}` : ''}`);
     } catch (error) { setWechatError(error.message); }
     finally { setWechatBusy(false); setWechatProgress(null); }
   };
 
-  const importWechatCsv = async (file, pageType, days) => {
+  const importWechatCsv = async (file, pageType, { days = null, limit = null } = {}) => {
     if (!file) return;
     setWechatBusy(true);
     setWechatError('');
     try {
-      const params = new URLSearchParams({ pageType: pageType || '', name: file.name, ...(days ? { days: String(days) } : {}) });
+      const params = new URLSearchParams({
+        pageType: pageType || '',
+        name: file.name,
+        ...(days ? { days: String(days) } : {}),
+        limit: limit == null ? 'all' : String(limit),
+      });
       const response = await fetch(`/api/wechat/import?${params.toString()}`, {
         credentials: 'same-origin',
         method: 'POST',
@@ -895,7 +901,7 @@ const collectionPhaseLabels = {
   failed: '采集失败',
 };
 
-function CollectionLive({ collection, automation }) {
+function CollectionLive({ collection, automation, scopeLabel = '' }) {
   const running = collection?.status === 'running' || automation?.running;
   if (!running) return null;
   const active = collection?.status === 'running' ? collection : null;
@@ -903,14 +909,23 @@ function CollectionLive({ collection, automation }) {
   const page = Number(active?.page) || 0;
   const items = Number(active?.items) || 0;
   const saved = Number(active?.saved) || 0;
-  return <div className="collection-live" role="status" aria-live="polite">
-    <div className="collection-radar" aria-hidden="true"><span /><span /><span /><Activity size={18} /></div>
-    <div className="collection-live-main">
-      <div className="collection-live-head"><strong>{collectionPhaseLabels[phase] ?? '正在采集'}</strong><em>实时</em></div>
-      <div className="collection-live-meta"><span>{page ? `第 ${page} 页` : '正在连接'}</span><i /><span>已发现 {items} 篇</span><i /><span>已保存 {saved} 篇</span></div>
-      <div className="collection-progress"><i /></div>
+  const detail = {
+    connecting: '正在连接已登录的公众号会话',
+    navigating: '正在后台定位文章列表',
+    loading_list: '正在等待文章列表加载',
+    reading: page ? `正在读取第 ${page} 屏` : '正在读取文章列表',
+    saving: `正在保存 ${saved} / ${items} 篇`,
+    complete: '采集完成，正在刷新数据',
+  }[phase] || (collectionPhaseLabels[phase] ?? '正在采集');
+  return <section className="wechat-progress collection-live" role="status" aria-live="polite">
+    <div className="wechat-progress-copy">
+      <LoaderCircle size={15} className="spin" />
+      <strong>{detail}</strong>
+      <span>已发现 {items} 篇</span>
+      {scopeLabel ? <span className="wechat-progress-scope">范围：{scopeLabel}</span> : null}
     </div>
-  </div>;
+    <div className="wechat-progress-track"><i /></div>
+  </section>;
 }
 
 function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh, onOpenAdmin, onSync, onImportCsv, onSaveSchedule, notify }) {
@@ -920,7 +935,7 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
   const recentRuns = useMemo(() => (Array.isArray(runs) ? runs : []).slice(0, 10), [runs]);
   const [pageTypeOption, setPageTypeOption] = useState('published');
   const [rangeMode, setRangeMode] = useState(hasArticles ? 'recent' : 'all');
-  const [days, setDays] = useState(90);
+  const [recentCount, setRecentCount] = useState(10);
   const [rangeInitialized, setRangeInitialized] = useState(false);
   const importInputRef = useRef(null);
   const [scheduleValue, setScheduleValue] = useState('60');
@@ -944,11 +959,13 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
   const validInterval = Number.isFinite(totalMinutes) && totalMinutes >= 5 && totalMinutes <= 10080;
   const loggedIn = Boolean(status?.loggedIn);
   const isFirstCollection = rangeInitialized && !hasArticles;
-  const selectedDays = isFirstCollection || rangeMode === 'all' ? null : Number(days);
+  const selectedLimit = isFirstCollection || rangeMode === 'all' ? null : Number(recentCount);
+  const rangeOptions = { days: null, limit: selectedLimit };
+  const scopeLabel = selectedLimit ? `最近 ${selectedLimit} 篇` : (isFirstCollection ? '首次全量' : '全部历史');
   const progressLabel = {
     connecting: '正在连接已登录的公众号会话', navigating: '正在后台定位文章列表', loading_list: '正在等待文章列表加载',
     reading: `正在读取第 ${progress?.page ?? 0} 屏`, saving: `正在保存 ${progress?.saved ?? 0} / ${progress?.items ?? 0} 篇`, complete: '采集完成，正在刷新数据',
-  }[progress?.phase] || '正在启动采集';
+  }[progress?.phase] || '正在导入文件';
   const saveSchedule = async () => {
     if (!validInterval) { setScheduleError('间隔需在 5 分钟到 7 天之间'); return; }
     setSavingSchedule(true); setScheduleError('');
@@ -959,10 +976,10 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
     finally { setSavingSchedule(false); }
   };
   return <div className="sync-page">
-    <SectionTitle title="数据采集" action={<div className="wechat-toolbar-actions"><button className="button secondary-button" onClick={onRefresh} disabled={busy}><RefreshCw size={14} />刷新</button><button className="button secondary-button" onClick={() => importInputRef.current?.click()} disabled={busy}><Upload size={14} />导入</button><input ref={importInputRef} type="file" accept=".csv,.xlsx,.xls" hidden onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) onImportCsv(file, pageTypeOption, selectedDays); }} /><button className="button primary-button" onClick={() => onSync(pageTypeOption, selectedDays)} disabled={!status.supported || busy || !loggedIn || (rangeMode === 'recent' && !isFirstCollection && (!Number.isInteger(selectedDays) || selectedDays < 1))}>{busy ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}{hasArticles ? '更新数据' : '开始采集'}</button></div>} />
+    <SectionTitle title="数据采集" action={<div className="wechat-toolbar-actions"><button className="button secondary-button" onClick={onRefresh} disabled={busy}><RefreshCw size={14} />刷新</button><button className="button secondary-button" onClick={() => importInputRef.current?.click()} disabled={busy}><Upload size={14} />导入</button><input ref={importInputRef} type="file" accept=".csv,.xlsx,.xls" hidden onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) onImportCsv(file, pageTypeOption, rangeOptions); }} /><button className="button primary-button" onClick={() => onSync(pageTypeOption, rangeOptions)} disabled={!status.supported || busy || !loggedIn || (rangeMode === 'recent' && !isFirstCollection && (!Number.isInteger(selectedLimit) || selectedLimit < 1))}>{busy ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}{hasArticles ? '更新数据' : '开始采集'}</button></div>} />
     <div className="collection-bar articles-control-bar sync-collect-bar" aria-label="本次采集或导入范围">
       <label className="collection-bar-field"><span>范围</span><select className="wechat-page-type" aria-label="本次采集或导入范围" value={pageTypeOption} onChange={event => setPageTypeOption(event.target.value)} disabled={!status.supported || busy}><option value="published">已发表文章</option><option value="">自动识别</option></select></label>
-      <div className="collection-bar-field"><span>时间</span><div className="wechat-range-control" role="group" aria-label="采集时间范围"><button type="button" className={(isFirstCollection || rangeMode === 'all') ? 'selected' : ''} onClick={() => setRangeMode('all')} aria-pressed={isFirstCollection || rangeMode === 'all'} disabled={busy || isFirstCollection}>全部</button><button type="button" className={!isFirstCollection && rangeMode === 'recent' ? 'selected' : ''} onClick={() => setRangeMode('recent')} aria-pressed={!isFirstCollection && rangeMode === 'recent'} disabled={busy || isFirstCollection}>最近</button>{!isFirstCollection && rangeMode === 'recent' && <><input aria-label="最近天数" type="number" min="1" max="3650" step="1" value={days} onChange={event => setDays(Math.max(1, Math.min(3650, Number(event.target.value) || 1)))} disabled={busy} /><span>天</span></>}</div></div>
+      <div className="collection-bar-field"><span>数量</span><div className="wechat-range-control" role="group" aria-label="采集数量范围"><button type="button" className={(isFirstCollection || rangeMode === 'all') ? 'selected' : ''} onClick={() => setRangeMode('all')} aria-pressed={isFirstCollection || rangeMode === 'all'} disabled={busy || isFirstCollection}>全部</button><button type="button" className={!isFirstCollection && rangeMode === 'recent' ? 'selected' : ''} onClick={() => setRangeMode('recent')} aria-pressed={!isFirstCollection && rangeMode === 'recent'} disabled={busy || isFirstCollection}>最近</button>{!isFirstCollection && rangeMode === 'recent' && <><input aria-label="最近篇数" type="number" min="1" max="1000" step="1" value={recentCount} onChange={event => setRecentCount(Math.max(1, Math.min(1000, Number(event.target.value) || 1)))} disabled={busy} /><span>篇</span></>}</div></div>
       {isFirstCollection ? <div className="collection-login-hint"><CircleHelp size={14} /><span>首次将拉取全部历史</span></div> : null}
       {!loggedIn && <div className="collection-login-hint"><CircleHelp size={14} /><span>需先扫码</span><button type="button" className="text-action" onClick={onOpenAdmin}>去扫码登录<ChevronRight size={14} /></button></div>}
     </div>
@@ -976,8 +993,7 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
         <button className="button secondary-button" onClick={saveSchedule} disabled={savingSchedule || !validInterval}>{savingSchedule ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}保存</button>
       </div>
     </div>
-    {collectionRunning && <CollectionLive collection={status?.collection} automation={automation} />}
-    {busy && <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{progressLabel}</strong><span>已发现 {progress?.items ?? 0} 篇</span><span className="wechat-progress-scope">范围：{selectedDays ? `最近 ${selectedDays} 天` : (isFirstCollection ? '首次全量' : '全部历史')}</span></div><div className="wechat-progress-track"><i /></div></section>}
+    {(collectionRunning || (busy && progress)) ? <CollectionLive collection={status?.collection?.status === 'running' ? status.collection : { status: 'running', ...(progress || {}) }} automation={automation} scopeLabel={scopeLabel} /> : busy ? <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{progressLabel}</strong><span className="wechat-progress-scope">范围：{scopeLabel}</span></div><div className="wechat-progress-track"><i /></div></section> : null}
     {error && <div className="wechat-error"><CircleHelp size={15} /><span>{error}</span></div>}
     {scheduleError && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{scheduleError}</span></div>}
     {last?.error && <p className="settings-data-note">最近失败：{last.error}</p>}
