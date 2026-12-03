@@ -935,18 +935,17 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
   const recentRuns = useMemo(() => (Array.isArray(runs) ? runs : []).slice(0, 10), [runs]);
   const [pageTypeOption, setPageTypeOption] = useState('published');
   const [rangeMode, setRangeMode] = useState(hasArticles ? 'recent' : 'all');
+  const [rangeTouched, setRangeTouched] = useState(false);
   const [recentCount, setRecentCount] = useState(10);
-  const [rangeInitialized, setRangeInitialized] = useState(false);
   const importInputRef = useRef(null);
   const [scheduleValue, setScheduleValue] = useState('60');
   const [scheduleUnit, setScheduleUnit] = useState('minutes');
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [scheduleError, setScheduleError] = useState('');
   useEffect(() => {
-    if (rangeInitialized) return;
+    if (rangeTouched) return;
     setRangeMode(hasArticles ? 'recent' : 'all');
-    setRangeInitialized(true);
-  }, [hasArticles, rangeInitialized]);
+  }, [hasArticles, rangeTouched]);
   useEffect(() => {
     const minutes = Number(automation?.intervalMinutes);
     if (!Number.isFinite(minutes) || minutes <= 0) return;
@@ -958,7 +957,7 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
   const totalMinutes = Math.round(Number(scheduleValue) * unitFactor);
   const validInterval = Number.isFinite(totalMinutes) && totalMinutes >= 5 && totalMinutes <= 10080;
   const loggedIn = Boolean(status?.loggedIn);
-  const isFirstCollection = rangeInitialized && !hasArticles;
+  const isFirstCollection = !hasArticles;
   const selectedLimit = isFirstCollection || rangeMode === 'all' ? null : Number(recentCount);
   const rangeOptions = { days: null, limit: selectedLimit };
   const scopeLabel = selectedLimit ? `最近 ${selectedLimit} 篇` : (isFirstCollection ? '首次全量' : '全部历史');
@@ -979,7 +978,7 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
     <SectionTitle title="数据采集" action={<div className="wechat-toolbar-actions"><button className="button secondary-button" onClick={onRefresh} disabled={busy}><RefreshCw size={14} />刷新</button><button className="button secondary-button" onClick={() => importInputRef.current?.click()} disabled={busy}><Upload size={14} />导入</button><input ref={importInputRef} type="file" accept=".csv,.xlsx,.xls" hidden onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) onImportCsv(file, pageTypeOption, rangeOptions); }} /><button className="button primary-button" onClick={() => onSync(pageTypeOption, rangeOptions)} disabled={!status.supported || busy || !loggedIn || (rangeMode === 'recent' && !isFirstCollection && (!Number.isInteger(selectedLimit) || selectedLimit < 1))}>{busy ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}{hasArticles ? '更新数据' : '开始采集'}</button></div>} />
     <div className="collection-bar articles-control-bar sync-collect-bar" aria-label="本次采集或导入范围">
       <label className="collection-bar-field"><span>范围</span><select className="wechat-page-type" aria-label="本次采集或导入范围" value={pageTypeOption} onChange={event => setPageTypeOption(event.target.value)} disabled={!status.supported || busy}><option value="published">已发表文章</option><option value="">自动识别</option></select></label>
-      <div className="collection-bar-field"><span>数量</span><div className="wechat-range-control" role="group" aria-label="采集数量范围"><button type="button" className={(isFirstCollection || rangeMode === 'all') ? 'selected' : ''} onClick={() => setRangeMode('all')} aria-pressed={isFirstCollection || rangeMode === 'all'} disabled={busy || isFirstCollection}>全部</button><button type="button" className={!isFirstCollection && rangeMode === 'recent' ? 'selected' : ''} onClick={() => setRangeMode('recent')} aria-pressed={!isFirstCollection && rangeMode === 'recent'} disabled={busy || isFirstCollection}>最近</button>{!isFirstCollection && rangeMode === 'recent' && <><input aria-label="最近篇数" type="number" min="1" max="1000" step="1" value={recentCount} onChange={event => setRecentCount(Math.max(1, Math.min(1000, Number(event.target.value) || 1)))} disabled={busy} /><span>篇</span></>}</div></div>
+      <div className="collection-bar-field"><span>数量</span><div className="wechat-range-control" role="group" aria-label="采集数量范围"><button type="button" className={(isFirstCollection || rangeMode === 'all') ? 'selected' : ''} onClick={() => { setRangeTouched(true); setRangeMode('all'); }} aria-pressed={isFirstCollection || rangeMode === 'all'} disabled={busy || isFirstCollection}>全部</button><button type="button" className={!isFirstCollection && rangeMode === 'recent' ? 'selected' : ''} onClick={() => { setRangeTouched(true); setRangeMode('recent'); }} aria-pressed={!isFirstCollection && rangeMode === 'recent'} disabled={busy || isFirstCollection}>最近</button>{!isFirstCollection && rangeMode === 'recent' && <><input aria-label="最近篇数" type="number" min="1" max="1000" step="1" value={recentCount} onChange={event => setRecentCount(Math.max(1, Math.min(1000, Number(event.target.value) || 1)))} disabled={busy} /><span>篇</span></>}</div></div>
       {isFirstCollection ? <div className="collection-login-hint"><CircleHelp size={14} /><span>首次将拉取全部历史</span></div> : null}
       {!loggedIn && <div className="collection-login-hint"><CircleHelp size={14} /><span>需先扫码</span><button type="button" className="text-action" onClick={onOpenAdmin}>去扫码登录<ChevronRight size={14} /></button></div>}
     </div>
