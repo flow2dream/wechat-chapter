@@ -5309,3 +5309,203 @@ code {
     gap: 10px;
   }
 }
+
+/* ============================================================
+   tasteskill polish pass — kill sage leftovers, sharpen subpages
+   ============================================================ */
+
+.review-count {
+  border-radius: var(--radius) !important;
+  color: var(--muted) !important;
+  background: #fff !important;
+  border-color: var(--line) !important;
+}
+.review-count strong {
+  color: var(--ink) !important;
+  font-weight: 500 !important;
+  font-variant-numeric: tabular-nums;
+}
+.review-count.is-active {
+  color: var(--accent) !important;
+  border-color: #a5b4fc !important;
+  background: #eef0ff !important;
+  box-shadow: none !important;
+}
+.review-count.is-active strong { color: var(--accent) !important; }
+.review-item.is-selected {
+  background: #f4f5ff !important;
+  box-shadow: inset 2px 0 0 var(--accent) !important;
+}
+.review-preview-byline,
+.articles-summary-bar,
+.article-summary-inline,
+.article-summary-strip,
+.draft-cover-selected span {
+  color: var(--muted) !important;
+}
+.articles-summary-bar span:first-child,
+.article-summary-inline span:first-child,
+.article-summary-strip strong,
+.article-detail-stats strong {
+  color: var(--ink) !important;
+  font-weight: 500 !important;
+}
+
+.wechat-error {
+  align-items: flex-start !important;
+  max-width: 100%;
+  line-height: 1.55;
+  font-family: var(--font-text, var(--font-display)) !important;
+  font-size: 13px !important;
+}
+.wechat-error span {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.empty-state {
+  min-height: 220px !important;
+  max-width: none;
+  width: 100%;
+  margin: 0 !important;
+  border-style: solid !important;
+  border-color: var(--line) !important;
+  background: #fff !important;
+}
+.overview-empty {
+  min-height: min(46vh, 360px) !important;
+}
+.media-body-empty,
+.review-empty {
+  max-width: none !important;
+  margin: 0 !important;
+  width: 100% !important;
+  min-height: 200px !important;
+}
+.articles-page .empty-state,
+.sync-page .empty-state,
+.logs-page .empty-state {
+  min-height: 180px !important;
+}
+
+.wx-connect {
+  border-radius: var(--radius) !important;
+  border: 1px solid var(--line);
+  background: #fff;
+  padding: 5px 10px !important;
+}
+.wx-connect:hover { background: var(--canvas); }
+
+.log-row {
+  min-height: 0;
+  padding: 9px 14px !important;
+  grid-template-columns: 108px 52px 72px minmax(0, 1fr) !important;
+}
+.log-copy strong { font-family: var(--font-mono); font-size: 12px; font-weight: 400; }
+.log-copy details summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: 12px;
+  margin-top: 4px;
+}
+
+.media-page .media-gallery,
+.media-page .cover-grid {
+  width: 100%;
+}
+.media-toolbar,
+.media-type-bar {
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: var(--radius);
+  padding: 10px 12px;
+}
+
+.wechat-login-card {
+  min-height: 320px !important;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.wechat-admin-footer {
+  color: var(--muted);
+  font-size: 11px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.settings-section .button.primary-button,
+.sync-page .button.primary-button,
+.media-page .button.primary-button,
+.articles-page .button.primary-button {
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
+  color: #fff !important;
+}
+
+.segmented button.selected,
+.segmented button[aria-pressed="true"],
+.skills-file-tab.is-active,
+.export-tab.is-active,
+.export-platform.is-active {
+  color: var(--ink) !important;
+  border-color: var(--line) !important;
+  background: #fff !important;
+  box-shadow: none !important;
+}
+.form-field input:focus,
+.form-field select:focus,
+.form-field textarea:focus,
+.schedule-editor-controls input:focus,
+.schedule-editor-controls select:focus {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 2px #c7d2fe !important;
+}
+
+.sync-run-table,
+.review-list-panel,
+.review-preview-panel,
+.wechat-content-section,
+.settings-section,
+.log-list,
+.wechat-login-card,
+.wechat-admin-status {
+  border-radius: var(--radius) !important;
+}
+
+.articles-page > .wechat-content-section {
+  border-radius: var(--radius) !important;
+}
+
+/* Compact title rhythm on data pages */
+.wechat-page > .section-title,
+.sync-page > .section-title,
+.logs-page > .section-title,
+.review-page > .section-title,
+.media-page > .section-title,
+.wechat-admin-page > .section-title {
+  margin-bottom: 10px !important;
+  padding-top: 18px !important;
+}
+.section-title h1 {
+  font-size: 24px !important;
+  font-weight: 500 !important;
+  letter-spacing: var(--display-tracking);
+}
+
+.collection-login-hint,
+.sync-page .collection-login-hint {
+  border-radius: var(--radius) !important;
+}
+
+.policy-item strong { letter-spacing: 0; }
+.mcp-config-block pre {
+  max-height: 220px;
+}
+
+.drawer-heading h2,
+.review-preview-head h2 {
+  font-weight: 500 !important;
+  letter-spacing: var(--display-tracking);
+  color: var(--ink) !important;
+}

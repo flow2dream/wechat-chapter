@@ -405,7 +405,7 @@ function OverviewPage({ overview, account, topArticles, analyticsItems, status, 
   const hasReaders = (metrics.readers?.coverage ?? 0) > 0;
   return <>
     <SectionTitle title="数据概览" subtitle={account?.name || '我的公众号'} action={!empty ? <button className="button secondary-button" onClick={() => onNavigate(needsLogin ? 'admin' : 'sync')}>{needsLogin ? <Globe2 size={14} /> : <Download size={14} />}{needsLogin ? '去扫码登录' : '去数据采集'}</button> : null} />
-    {empty ? <div className="empty-state overview-empty"><div className="empty-icon"><BookOpenText size={22} /></div><strong>还没有公众号数据</strong><span>{needsLogin ? '先在「扫码登录」完成采集扫码，再到「数据采集」拉取或导入；也可以直接导入后台导出的 CSV/XLSX。' : '采集扫码已就绪。去「数据采集」开始采集，或导入后台导出的 CSV/XLSX。'}</span><div className="empty-actions">{needsLogin && <button className="button secondary-button" onClick={() => onNavigate('admin')}><Globe2 size={15} />去扫码登录</button>}<button className="button primary-button" onClick={() => onNavigate('sync')}><Download size={15} />去数据采集</button></div></div> : <>
+    {empty ? <div className="empty-state overview-empty"><div className="empty-icon"><BookOpenText size={22} /></div><strong>还没有公众号数据</strong><span>{needsLogin ? '先完成采集扫码，再到「数据采集」拉取或导入；也可以直接导入后台导出的 CSV/XLSX。' : '采集扫码已就绪。去「数据采集」开始采集，或导入后台导出的 CSV/XLSX。'}</span><div className="empty-actions">{needsLogin ? <button className="button primary-button" onClick={() => onNavigate('admin')}><Globe2 size={15} />去扫码登录</button> : null}<button className={`button ${needsLogin ? 'secondary-button' : 'primary-button'}`} onClick={() => onNavigate('sync')}><Download size={15} />去数据采集</button></div></div> : <>
       <div className="metric-row">
         <StatCard label="已采集文章" value={overview?.publishedArticles ?? 0} note={`共 ${overview?.totalArticles ?? 0} 条记录，含后台草稿 ${overview?.draftArticles ?? 0}`} icon={BookOpenText} />
         <StatCard
@@ -994,9 +994,9 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
       </div>
     </div>
     {(collectionRunning || (busy && progress)) ? <CollectionLive collection={status?.collection?.status === 'running' ? status.collection : { status: 'running', ...(progress || {}) }} automation={automation} scopeLabel={scopeLabel} /> : busy ? <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{progressLabel}</strong><span className="wechat-progress-scope">范围：{scopeLabel}</span></div><div className="wechat-progress-track"><i /></div></section> : null}
-    {error && <div className="wechat-error"><CircleHelp size={15} /><span>{error}</span></div>}
+    {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{formatCollectError(error)}</span></div>}
     {scheduleError && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{scheduleError}</span></div>}
-    {last?.error && <p className="settings-data-note">最近失败：{last.error}</p>}
+    {last?.error && <p className="settings-data-note">最近失败：{formatCollectError(last.error)}</p>}
     <div className="sync-page-body">
       {recentRuns.length ? <div className="sync-run-table"><div className="sync-run-head"><span>时间</span><span>页面</span><span>状态</span><span>发现</span><span>新增</span><span>更新</span><span>跳过</span></div>{recentRuns.map(run => <div className="sync-run-row" key={run.id}><span>{formatDate(run.capturedAt ?? run.createdAt)}</span><span>{run.sourcePageTitle || pageTypeLabel(run.pageType)}</span><span className={`sync-status ${run.status}`}>{run.status === 'succeeded' ? '完成' : run.status === 'partial' ? '部分完成' : '失败'}</span><span>{run.itemCount ?? 0}</span><span>{run.insertedCount ?? 0}</span><span>{run.updatedCount ?? 0}</span><span>{run.skippedCount ?? 0}</span></div>)}</div> : <div className="empty-state"><div className="empty-icon"><Activity size={19} /></div><strong>还没有采集记录</strong><span>完成扫码登录后在此开始采集，或导入 CSV/XLSX。</span></div>}
       <details className="settings-section sync-notes-disclosure"><summary><span>采集口径说明</span><ChevronDown size={15} /></summary><ul className="data-notes"><li>同一账号、同一文章按规范化链接识别；已有文章原位更新，历史快照保留。</li><li>本次没读取到的字段与指标保留原值，较旧的导入不会覆盖较新的数据。</li><li>不保存 Cookie、原始 HTML 或后台 token；只保存标题、链接、时间与统计指标。</li><li>微信后台统计有更新延迟，采集结果不等于实时数据。</li></ul></details>
@@ -1926,7 +1926,7 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
           <div className="policy-header"><div className="policy-icon"><ShieldCheck size={18} /></div><div><strong>数据边界</strong><span>本机保存 · 可写微信草稿 · 审核后才写入</span></div></div>
           <div className="policy-grid">
             <div className="policy-item"><strong>采集</strong><span>采集扫码后读取，或导入 CSV/XLSX</span></div>
-            <div className="policy-item"><strong>写入</strong><span>文章与指标进 SQLite；登录 Cookie 只在 DATA_DIR</span></div>
+            <div className="policy-item"><strong>写入</strong><span>文章与指标进 SQLite；登录 Cookie 只在本机数据目录</span></div>
             <div className="policy-item"><strong>Agent</strong><span>可查询、可投稿待审核；不能发布或群发</span></div>
           </div>
           {onOpenLogs && <button type="button" className="button secondary-button settings-side-logs" onClick={onOpenLogs}><Terminal size={14} />查看运行日志</button>}
@@ -2087,20 +2087,20 @@ function WechatAdminPage({ status, error, busy, onOpen, onReload, onClose, onSig
   const qrSrc = `/api/wechat/browser/qr?ts=${qrStamp}`;
   const statusLabel = loggedIn ? '已登录' : loginRequired ? '等待扫码' : loading ? '正在加载' : status.status === 'load_failed' ? '加载失败' : open ? '后台已打开' : '未打开';
   return <div className="wechat-admin-page">
-    <SectionTitle title="扫码登录" subtitle="会话保存在本机数据目录" action={<div className="wechat-admin-actions">
+    <SectionTitle title="扫码登录" subtitle="完成采集扫码后才能从微信后台读文章" action={<div className="wechat-admin-actions">
       {open && !loggedIn && <button className="button primary-button" onClick={onReload} disabled={busy}>{busy ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}刷新二维码</button>}
       {open && !loggedIn && <button className="button secondary-button" onClick={onClose} disabled={busy || collecting}><X size={14} />关闭后台</button>}
       {loggedIn && <button className="button secondary-button" onClick={onSignOut} disabled={busy || collecting}><LogOut size={14} />退出采集会话</button>}
     </div>} />
-    {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
-    <section className="wechat-admin-status"><span className={`wechat-admin-status-dot ${loggedIn ? 'online' : loading ? 'loading' : status.status === 'load_failed' ? 'failed' : ''}`} /><div><strong>{statusLabel}</strong><span>{loggedIn ? '采集扫码有效，可以去「数据采集」开始采集。' : loading ? '正在自动打开微信登录页并探测登录态。' : loginRequired ? '用微信扫描下方二维码；登录成功后页面会自动更新。' : status.error || '正在准备登录页；若长时间无反应，可手动重试。'}</span></div>{status.title && <small>{status.title}</small>}</section>
+    {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{formatCollectError(error)}</span></div>}
+    {!error && <section className="wechat-admin-status"><span className={`wechat-admin-status-dot ${loggedIn ? 'online' : loading ? 'loading' : status.status === 'load_failed' ? 'failed' : ''}`} /><div><strong>{statusLabel}</strong><span>{loggedIn ? '采集扫码有效，可以去「数据采集」开始采集。' : loading ? '正在自动打开微信登录页并探测登录态。' : loginRequired ? '用微信扫描下方二维码；登录成功后页面会自动更新。' : status.error || '正在准备登录页；若长时间无反应，可手动重试。'}</span></div>{status.title && <small>{status.title}</small>}</section>}
     {collecting && <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{collection.phase === 'reading' ? `正在读取第 ${collection.page ?? 0} 屏` : collection.phase === 'saving' ? '正在保存文章' : '正在准备公众号页面'}</strong><span>已发现 {collection.items ?? 0} 篇</span></div><div className="wechat-progress-track"><i /></div></section>}
     <section className="wechat-login-card">
       {loggedIn ? <div className="wechat-login-success"><span className="wechat-login-success-icon"><Check size={24} /></span><strong>采集扫码已登录</strong><span>服务端会话已保存。关闭页面不会退出采集会话，下次启动会自动复用。</span><button className="button primary-button" onClick={() => window.location.hash = 'sync'}><Download size={14} />去数据采集</button></div>
         : loginRequired ? <div className="wechat-qr-panel">{qrFailed ? <div className="wechat-qr-fallback"><CircleHelp size={22} /><strong>二维码加载失败</strong><span>点击「刷新二维码」重新生成。</span></div> : <img className="wechat-qr-image" src={qrSrc} alt="公众号登录二维码" onError={() => setQrFailed(true)} />}<div className="wechat-qr-copy"><strong>微信扫码登录</strong><span>打开微信「扫一扫」，扫描二维码并在手机上确认。</span><small>二维码由服务端 Chromium 生成，不会上传账号密码。</small></div></div>
           : <div className="wechat-login-empty"><Globe2 size={26} /><strong>{loading || busy ? '正在打开扫码登录页' : '登录态探测未完成'}</strong><span>{loading || busy ? '会复用本机已保存的扫码会话，首次可能需要几秒。' : '可手动再试一次；成功后会自动显示二维码或登录结果。'}</span>{!loading && <button className="button primary-button" onClick={onOpen} disabled={busy}><ArrowUpRightFromSquare size={14} />重新探测登录</button>}{open && !loading && <button className="button secondary-button" onClick={onReload} disabled={busy}><RefreshCw size={14} />刷新二维码</button>}</div>}
     </section>
-    <footer className="wechat-admin-footer"><span>登录会话保存在 DATA_DIR</span><span>二维码只在登录页可见</span></footer>
+    <footer className="wechat-admin-footer"><span>登录会话保存在本机数据目录</span><span>二维码只在登录页可见</span></footer>
   </div>;
 }
 
@@ -2170,6 +2170,14 @@ function formatDate(date) {
 
 function pageTypeLabel(type) {
   return { published: '已发表文章', drafts: '后台草稿', analytics: '数据分析' }[type] ?? type ?? '微信后台';
+}
+
+function formatCollectError(message) {
+  const text = String(message || '');
+  if (/playwright|Executable doesn't exist|chromium/i.test(text)) {
+    return '采集浏览器未安装。请在本机运行 npx playwright install chromium 后重试。';
+  }
+  return text;
 }
 
 window.addEventListener('keydown', event => {
