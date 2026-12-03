@@ -4404,57 +4404,84 @@ code {
   .article-detail-stats { grid-template-columns: 1fr 1fr; }
 }
 
-/* —— 子页占满视口：外层不再整页拉长，列表区内滚动 —— */
+/* —— 全站子页：占满视口、顶栏紧凑、主内容区内滚动 —— */
 .app-shell-wechat .content-wrap {
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
-  padding-bottom: 12px;
+  padding: 12px 28px 12px;
+  max-width: 1640px;
 }
-.app-shell-wechat .content-wrap-articles {
-  padding-top: 10px;
-  padding-bottom: 10px;
+.app-shell-wechat .content-wrap-admin {
+  padding: 0 20px 10px;
+}
+.app-shell-wechat .section-title {
+  min-height: 0;
+  margin: 0 0 10px;
+  padding: 0;
+  align-items: center;
+  gap: 10px;
+}
+.app-shell-wechat .section-title h1 {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: -.02em;
+  line-height: 1.25;
+}
+.app-shell-wechat .section-title p {
+  margin: 2px 0 0;
+  max-width: 52ch;
+  color: #7d8881;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.app-shell-wechat .wechat-toolbar-actions .button,
+.app-shell-wechat .section-action .button {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
 }
 .app-shell-wechat .content-wrap > .page-scroll,
-.app-shell-wechat .content-wrap > .wechat-page:not(.articles-page) {
+.app-shell-wechat .content-wrap > .wechat-page,
+.app-shell-wechat .content-wrap > .sync-page,
+.app-shell-wechat .content-wrap > .logs-page,
+.app-shell-wechat .content-wrap > .wechat-admin-page {
   flex: 1 1 auto;
   min-height: 0;
+}
+.app-shell-wechat .content-wrap > .page-scroll {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scrollbar-gutter: stable;
 }
-.app-shell-wechat .content-wrap > .wechat-page.articles-page {
-  flex: 1 1 auto;
-  min-height: 0;
+.app-shell-wechat .content-wrap > .wechat-page.articles-page,
+.app-shell-wechat .content-wrap > .wechat-page.review-page,
+.app-shell-wechat .content-wrap > .wechat-page.media-page,
+.app-shell-wechat .content-wrap > .sync-page,
+.app-shell-wechat .content-wrap > .logs-page {
   display: flex;
   flex-direction: column;
   gap: 8px;
   overflow: hidden;
 }
-.articles-page > .section-title {
-  flex: 0 0 auto;
-  min-height: 0;
-  margin: 0;
-  padding: 0;
-  align-items: center;
-  gap: 10px;
-}
-.articles-page > .section-title h1 {
-  margin: 0;
-  font-size: 20px;
-  letter-spacing: -.02em;
-}
 .articles-page > .section-title p { display: none; }
-.articles-page .wechat-toolbar-actions .button {
-  min-height: 32px;
-  padding: 0 10px;
-  font-size: 12px;
-}
 .articles-page > .articles-summary-bar,
 .articles-page > .wechat-progress,
-.articles-page > .wechat-error {
+.articles-page > .wechat-error,
+.sync-page > .section-title,
+.sync-page > .collection-bar,
+.sync-page > .wechat-progress,
+.sync-page > .wechat-error,
+.logs-page > .section-title,
+.logs-page > .log-toolbar,
+.logs-page > .article-page-note,
+.review-page > .section-title,
+.review-page > .review-count-row,
+.review-page > .wechat-notice,
+.review-page > .wechat-error,
+.media-page > .section-title {
   flex: 0 0 auto;
 }
 .articles-page .articles-summary-bar {
@@ -4476,16 +4503,14 @@ code {
   align-items: center;
   gap: 10px 14px;
   padding: 8px 12px !important;
-  margin: 0 0 12px;
+  margin: 0;
 }
 .articles-control-bar .collection-bar-field {
   flex-direction: row;
   align-items: center;
   gap: 8px;
 }
-.articles-control-bar .collection-bar-field > span {
-  white-space: nowrap;
-}
+.articles-control-bar .collection-bar-field > span { white-space: nowrap; }
 .article-summary-inline {
   margin-left: auto;
   display: flex;
@@ -4525,63 +4550,87 @@ code {
   border-radius: 0;
 }
 .articles-page .article-page-note,
-.articles-page .content-pagination {
-  flex: 0 0 auto;
-}
-.articles-page .content-pagination {
-  margin: 8px 0 0;
-  padding-top: 0;
-}
+.articles-page .content-pagination { flex: 0 0 auto; }
+.articles-page .content-pagination { margin: 8px 0 0; padding-top: 0; }
 .articles-page .data-article-table {
   flex: 1 1 auto;
   min-height: 0;
   max-height: none;
 }
-.articles-page .data-article-row {
-  min-height: 54px;
-}
+.articles-page .data-article-row { min-height: 54px; }
 .articles-page .empty-state {
   flex: 1 1 auto;
   min-height: 160px;
 }
-.review-page.wechat-page {
+.sync-page-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
   display: flex;
   flex-direction: column;
+  gap: 12px;
+  padding-bottom: 4px;
 }
 .review-page .review-layout {
   flex: 1 1 auto;
   min-height: 0;
   align-items: stretch;
+  margin: 0;
 }
 .review-page .review-list-panel,
 .review-page .review-preview-panel {
   min-height: 0;
+  height: 100%;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
-.review-page .review-items {
+.review-page .review-items,
+.review-page .review-body,
+.review-page .review-editor {
   flex: 1 1 auto;
   max-height: none;
   min-height: 0;
+  overflow: auto;
 }
-.review-page .review-body {
-  flex: 1 1 auto;
-  max-height: none;
-  min-height: 0;
-}
-.media-page.wechat-page {
-  display: flex;
-  flex-direction: column;
-}
+.review-page .review-actions { flex: 0 0 auto; }
 .media-page .media-page-stack {
   flex: 1 1 auto;
   min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.logs-page .log-toolbar {
+  flex: 0 0 auto;
+  margin-bottom: 0;
+}
+.logs-page .log-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  margin: 0;
+}
+.page-scroll .section-title { margin-bottom: 12px; }
+.wechat-page { gap: 8px; }
+@media (max-width: 980px) {
+  .app-shell-wechat .content-wrap { padding: 12px 16px; }
+  .review-page .review-layout { overflow: auto; }
 }
 @media (max-width: 720px) {
-  .app-shell-wechat .content-wrap {
-    overflow-y: auto;
-  }
-  .app-shell-wechat .content-wrap > .wechat-page.articles-page {
+  .app-shell-wechat .content-wrap { overflow-y: auto; padding: 12px 14px; }
+  .app-shell-wechat .content-wrap > .wechat-page.articles-page,
+  .app-shell-wechat .content-wrap > .wechat-page.review-page,
+  .app-shell-wechat .content-wrap > .wechat-page.media-page,
+  .app-shell-wechat .content-wrap > .sync-page,
+  .app-shell-wechat .content-wrap > .logs-page {
     overflow: visible;
     display: block;
   }
@@ -4589,8 +4638,11 @@ code {
     overflow: visible;
     display: block;
   }
-  .articles-page .data-article-table {
-    max-height: none;
+  .articles-page .data-article-table { max-height: none; }
+  .sync-page-body,
+  .media-page .media-page-stack,
+  .logs-page .log-list {
+    overflow: visible;
   }
   .articles-page .articles-summary-bar,
   .article-summary-inline {
