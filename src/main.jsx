@@ -866,10 +866,10 @@ function ReviewPage({ notify, onOpenSettings }) {
                   ) : null}
                 </div>
               ) : null}
-              {selected.rationale ? <details className="review-rationale" open={selected.status === 'pending'}>
-                <summary className="review-rationale-head"><span>选题说明</span><span className="review-rationale-note">仅审核可见</span></summary>
+              {selected.rationale ? <section className="review-rationale">
+                <div className="review-rationale-head"><span>选题说明</span><span className="review-rationale-note">仅审核可见</span></div>
                 <div className="review-rationale-body" dangerouslySetInnerHTML={{ __html: rationaleHtml }} />
-              </details> : null}
+              </section> : null}
               <article className="review-body" dangerouslySetInnerHTML={{ __html: previewHtml }} />
             </div>
             {selected.status === 'pending' ? <div className="review-actions"><label className="review-note-field"><span>退回原因（可选）</span><input value={note} maxLength={500} onChange={event => setNote(event.target.value)} placeholder="例如：标题需要调整、配图不符合要求" disabled={Boolean(busy)} /></label><div><button className="button secondary-button danger-quiet" onClick={() => setConfirmReject(true)} disabled={Boolean(busy)}><X size={14} />拒绝</button><button className="button primary-button" onClick={approve} disabled={!canApprove} title={!hasAssignedCover ? '请先选定封面' : undefined}>{busy === 'approve' ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}通过并写入微信草稿箱</button></div></div> : <div className="review-result-line"><ShieldCheck size={16} /><span>{selected.status === 'uploaded' ? '已写入微信草稿箱；正式发布请在公众号后台完成。' : `已拒绝${selected.reviewNote ? `：${selected.reviewNote}` : '。'}`}</span></div>}
