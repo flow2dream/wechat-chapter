@@ -4591,14 +4591,16 @@ code {
   overflow: hidden;
 }
 .review-page .review-items,
-.review-page .review-body,
+.review-page .review-preview-scroll,
 .review-page .review-editor {
   flex: 1 1 auto;
   max-height: none;
   min-height: 0;
   overflow: auto;
 }
-.review-page .review-actions { flex: 0 0 auto; }
+.review-page .review-actions,
+.review-page .review-result-line,
+.review-page .review-preview-head { flex: 0 0 auto; }
 .media-page .media-page-stack {
   flex: 1 1 auto;
   min-height: 0;
@@ -4773,4 +4775,232 @@ code {
   min-height: 40px;
   padding-top: 10px;
   padding-bottom: 10px;
+}
+
+/* —— 待审核页结构压缩 —— */
+.review-page > .section-title p { display: none; }
+.review-count-row {
+  display: flex !important;
+  flex-wrap: wrap;
+  gap: 6px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  overflow: visible !important;
+}
+.review-count {
+  min-width: 0 !important;
+  flex: 0 0 auto !important;
+  display: inline-flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 8px !important;
+  min-height: 32px;
+  padding: 4px 10px !important;
+  border: 1px solid var(--line) !important;
+  border-right: 1px solid var(--line) !important;
+  border-radius: 999px !important;
+  background: #fff !important;
+  color: #6f7f74 !important;
+  box-shadow: none !important;
+}
+.review-count strong {
+  font-size: 13px !important;
+  font-weight: 650 !important;
+  letter-spacing: 0 !important;
+  color: #2f4638 !important;
+}
+.review-count.is-active {
+  color: #256347 !important;
+  border-color: #9bc6aa !important;
+  background: #f3faf5 !important;
+}
+.review-count.is-active strong { color: #1f5a42 !important; }
+.review-layout {
+  grid-template-columns: minmax(240px, 0.72fr) minmax(0, 1.55fr) !important;
+  gap: 10px !important;
+}
+.review-list-heading {
+  padding: 10px 12px !important;
+  min-height: 0;
+}
+.review-list-heading h2 { margin: 0; font-size: 13px; }
+.review-list-heading p { display: none; }
+.review-item {
+  padding: 10px 12px !important;
+  gap: 0 !important;
+}
+.review-item-main strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: normal !important;
+  text-overflow: clip !important;
+  line-height: 1.45;
+}
+.review-item.is-selected {
+  background: #f2f9f4 !important;
+  box-shadow: inset 3px 0 0 #4f8a63 !important;
+}
+.review-preview-head {
+  flex: 0 0 auto;
+  padding: 12px 14px 10px !important;
+}
+.review-preview-head h2 {
+  font-size: 18px !important;
+  line-height: 1.4 !important;
+}
+.review-preview-byline {
+  margin: 4px 0 0 !important;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  color: #7c8b82;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.review-preview-meta {
+  flex-wrap: wrap;
+  gap: 6px 8px !important;
+  margin-bottom: 0 !important;
+}
+.review-media-id {
+  display: inline-block;
+  max-width: 160px;
+  margin-top: 0 !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.review-preview-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 0 12px;
+}
+.review-cover-inline {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 14px;
+  padding: 8px 10px;
+  border: 1px solid #e5ede7;
+  border-radius: 8px;
+  background: #fbfdfb;
+}
+.review-cover-inline > img,
+.review-cover-inline .review-cover-preview-fallback {
+  width: 56px;
+  height: 36px;
+  border-radius: 5px;
+  object-fit: cover;
+  background: #eef2ef;
+  flex: 0 0 auto;
+}
+.review-cover-inline-copy {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.review-cover-inline-copy strong {
+  overflow: hidden;
+  color: #2d4a39;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.review-cover-inline-copy span {
+  color: #8b9890;
+  font-size: 11px;
+}
+.review-cover-change {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+.review-cover-change > summary {
+  list-style: none;
+  cursor: pointer;
+  color: #2f6d4f;
+  font-size: 12px;
+  user-select: none;
+}
+.review-cover-change > summary::-webkit-details-marker { display: none; }
+.review-cover-change[open] {
+  width: 100%;
+  margin-left: 0;
+}
+.review-cover-change[open] > summary { margin-bottom: 8px; }
+.review-cover-change .review-cover-picker { margin-top: 0; }
+.review-page .review-cover-preview {
+  margin: 0 14px;
+  padding: 10px 12px;
+}
+.review-page .review-rationale {
+  margin: 0 14px;
+}
+.review-page .review-rationale > summary.review-rationale-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  cursor: pointer;
+  list-style: none;
+  border-bottom: 0;
+}
+.review-page .review-rationale > summary.review-rationale-head::-webkit-details-marker { display: none; }
+.review-page .review-rationale[open] > summary.review-rationale-head {
+  border-bottom: 1px solid #e6f0e9;
+}
+.review-page .review-rationale-head span:first-child {
+  color: #264534;
+  font-size: 13px;
+  font-weight: 600;
+}
+.review-page .review-rationale-body {
+  max-height: 180px;
+}
+.review-page .review-body {
+  flex: 1 1 auto;
+  max-height: none !important;
+  min-height: 180px;
+  padding: 4px 14px 8px !important;
+  overflow: visible !important;
+}
+.review-page .review-preview-panel > .wechat-notice,
+.review-page .review-preview-panel > .wechat-error {
+  flex: 0 0 auto;
+  margin: 0 14px;
+}
+.review-page .review-result-line {
+  flex: 0 0 auto;
+  margin: 0;
+  border-radius: 0;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
+}
+.review-page .review-actions {
+  flex: 0 0 auto;
+}
+.review-page .review-editor {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+@media (max-width: 980px) {
+  .review-layout { grid-template-columns: 1fr !important; }
+  .review-page .review-list-panel { max-height: 36vh; }
 }
