@@ -1,19 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   basicAuthHeader,
   createAuthService,
   formatSessionCookie,
+  hashPassword,
   isPublicAuthPath,
-  loadAccessPassword,
+  loadAccessRecord,
   parseCookies,
   passwordsEqual,
   readSessionToken,
   saveAccessPassword,
   SESSION_COOKIE,
+  verifyPassword,
 } from './app-auth.js';
 
 test('passwordsEqual compares utf8 secrets safely', () => {
@@ -21,6 +23,14 @@ test('passwordsEqual compares utf8 secrets safely', () => {
   assert.equal(passwordsEqual('', ''), true);
   assert.equal(passwordsEqual('abc', 'abd'), false);
   assert.equal(passwordsEqual('abc', 'ab'), false);
+});
+
+test('password hash verifies and does not keep the secret', () => {
+  const encoded = hashPassword('correct-horse');
+  assert.equal(encoded.includes('correct-horse'), false);
+  assert.equal(verifyPassword('correct-horse', encoded), true);
+  assert.equal(verifyPassword('wrong-horse', encoded), false);
+  assert.equal(verifyPassword('correct-horse', 'scrypt$2$8$1$aaaa$bbbb'), false);
 });
 
 test('parseCookies and session cookie helpers', () => {
@@ -40,20 +50,42 @@ test('isPublicAuthPath allows session and login endpoints', () => {
   assert.equal(isPublicAuthPath({ method: 'GET', path: '/api/overview' }), false);
 });
 
-test('access password file overrides env and can clear auth', () => {
+test('access password file overrides env, stores a hash, and can clear auth', () => {
   const dir = mkdtempSync(join(tmpdir(), 'app-auth-'));
   try {
-    assert.equal(loadAccessPassword(dir, 'from-env'), 'from-env');
+    assert.equal(loadAccessRecord(dir, 'from-env').source, 'env');
+    assert.equal(loadAccessRecord(dir, 'from-env').secret, 'from-env');
     saveAccessPassword(dir, 'from-file');
-    assert.equal(loadAccessPassword(dir, 'from-env'), 'from-file');
+    const stored = loadAccessRecord(dir, 'from-env');
+    assert.equal(stored.source, 'settings');
+    assert.equal(stored.secret, '');
+    assert.equal(verifyPassword('from-file', stored.hash), true);
+    assert.equal(readFileSync(join(dir, 'app-access.json'), 'utf8').includes('from-file'), false);
     saveAccessPassword(dir, '');
-    assert.equal(loadAccessPassword(dir, 'from-env'), '');
+    const cleared = loadAccessRecord(dir, 'from-env');
+    assert.equal(cleared.enabled, false);
+    assert.equal(cleared.source, 'settings');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('createAuthService supports cookie login and basic auth', () => {
+test('legacy plaintext password file is rewritten as a hash', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'app-auth-legacy-'));
+  try {
+    writeFileSync(join(dir, 'app-access.json'), JSON.stringify({ password: 'legacy-secret' }));
+    const auth = createAuthService({ dataDir: dir, envPassword: 'env-secret' });
+    assert.equal(auth.login('legacy-secret').authenticated, true);
+    const raw = readFileSync(join(dir, 'app-access.json'), 'utf8');
+    assert.equal(raw.includes('legacy-secret'), false);
+    assert.match(raw, /scrypt\$/);
+    assert.throws(() => auth.login('env-secret', { clientKey: 'other' }), /不正确/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('createAuthService supports cookie login and basic auth without revealing the password', () => {
   const dir = mkdtempSync(join(tmpdir(), 'app-auth-svc-'));
   try {
     const auth = createAuthService({ dataDir: dir, envPassword: 'secret' });
@@ -68,16 +100,48 @@ test('createAuthService supports cookie login and basic auth', () => {
     const request = { headers: { cookie: loggedIn.cookie.split(';')[0] }, get: () => '' };
     assert.equal(auth.isAuthorized(request), true);
 
+    const basicHeader = basicAuthHeader('secret');
     const basic = {
-      headers: { authorization: basicAuthHeader('secret') },
-      get: name => (name.toLowerCase() === 'authorization' ? basicAuthHeader('secret') : ''),
+      headers: { authorization: basicHeader },
+      get: name => (name.toLowerCase() === 'authorization' ? basicHeader : ''),
     };
     assert.equal(auth.isAuthorized(basic), true);
 
-    auth.setPassword('newer', { currentPassword: 'secret', keepToken: readSessionToken(request) });
-    assert.equal(auth.getPassword(), 'newer');
+    const internal = auth.internalHeader();
+    const internalRequest = {
+      headers: { authorization: internal.Authorization },
+      get: name => (name.toLowerCase() === 'authorization' ? internal.Authorization : ''),
+    };
+    assert.equal(auth.isAuthorized(internalRequest), true);
+
+    auth.setPassword('newer-password', { currentPassword: 'secret', keepToken: readSessionToken(request) });
+    assert.equal(readFileSync(join(dir, 'app-access.json'), 'utf8').includes('newer-password'), false);
     assert.equal(auth.isAuthorized(request), true);
     assert.equal(auth.isAuthorized(basic), false);
+    assert.equal(auth.login('newer-password').authenticated, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('login failures are throttled per client and then expire', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'app-auth-throttle-'));
+  let now = 1_000_000;
+  try {
+    const auth = createAuthService({
+      dataDir: dir,
+      envPassword: 'secret-value',
+      now: () => now,
+      loginLimit: 3,
+      loginWindowMs: 10_000,
+    });
+    assert.throws(() => auth.login('nope', { clientKey: 'a' }), /不正确/);
+    assert.throws(() => auth.login('nope', { clientKey: 'a' }), /不正确/);
+    assert.throws(() => auth.login('nope', { clientKey: 'a' }), error => error.code === 'AUTH_THROTTLED');
+    assert.throws(() => auth.login('secret-value', { clientKey: 'a' }), error => error.code === 'AUTH_THROTTLED');
+    assert.equal(auth.login('secret-value', { clientKey: 'b' }).authenticated, true);
+    now += 10_001;
+    assert.equal(auth.login('secret-value', { clientKey: 'a' }).authenticated, true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

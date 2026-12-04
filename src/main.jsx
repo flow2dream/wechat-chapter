@@ -12,6 +12,28 @@ import WechatAnalytics from './WechatAnalytics.jsx';
 
 const sanitizeHtml = html => DOMPurify.sanitize(html, { ADD_ATTR: ['target'], ADD_TAGS: ['img'], ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|\/api\/media\/|data:image\/)/i });
 
+function basicAuthorization(password, username = 'admin') {
+  const bytes = new TextEncoder().encode(`${username}:${password}`);
+  let binary = '';
+  bytes.forEach(byte => { binary += String.fromCharCode(byte); });
+  return `Basic ${btoa(binary)}`;
+}
+
+function configWithPassword(text, password) {
+  if (!password) return text;
+  try {
+    const parsed = JSON.parse(text);
+    const server = parsed?.mcpServers?.['wechat-data'];
+    if (!server || typeof server !== 'object') return text;
+    const header = basicAuthorization(password);
+    if (server.command) server.env = { ...(server.env ?? {}), WECHAT_MCP_AUTH: header };
+    else server.headers = { ...(server.headers ?? {}), Authorization: header };
+    return JSON.stringify(parsed, null, 2);
+  } catch {
+    return text;
+  }
+}
+
 const pageIds = ['overview', 'articles', 'review', 'sync', 'media', 'skills', 'evolution', 'settings', 'logs', 'admin'];
 const initialPage = () => {
   const id = window.location.hash.slice(1);
@@ -89,7 +111,7 @@ function LoginPage({ onSuccess }) {
         {busy ? <LoaderCircle size={15} className="spin" /> : <ShieldCheck size={15} />}
         进入数据台
       </button>
-      <p className="login-footnote">密码可在登录后于「设置与 MCP」中修改。MCP 仍使用同一密码的 Basic Auth。</p>
+      <p className="login-footnote">密码可在登录后于「设置与 MCP」中修改。服务只保存密码哈希；MCP 仍使用同一密码的 Basic Auth。</p>
     </form>
   </div>;
 }
@@ -1023,7 +1045,7 @@ function WechatCredentialSection({ notify }) {
         <label className="form-field"><span>AppID</span><input value={appId} autoComplete="off" disabled={saving} onChange={event => setAppId(event.target.value)} placeholder="公众号 AppID" /></label>
         <label className="form-field"><span>AppSecret</span><input type="password" value={appSecret} autoComplete="new-password" disabled={saving} onChange={event => setAppSecret(event.target.value)} placeholder={status?.hasSecret ? '已保存，留空保持不变' : '公众号 AppSecret'} /></label>
       </div>
-      <div className="settings-save"><span>只保存在本机，不写入迁移包；AppSecret 不会回显。</span><button className="button primary-button" onClick={save} disabled={saving || !appId.trim()}>{saving ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}保存接口配置</button></div>
+      <div className="settings-save"><span>AppSecret 加密后只存在本机，不写入迁移包，也不会回显。</span><button className="button primary-button" onClick={save} disabled={saving || !appId.trim()}>{saving ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}保存接口配置</button></div>
     </>}
   </section>;
 }
@@ -1544,17 +1566,17 @@ function AccessPasswordSection({ notify, onAuthChange }) {
   };
   return <section className="settings-section">
     <div className="settings-heading">
-      <div><h2>访问密码</h2><p>用登录页代替浏览器弹窗；可随时自定义或关闭密码。MCP 仍走同一密码的 Basic Auth。</p></div>
+      <div><h2>访问密码</h2><p>用登录页代替浏览器弹窗。密码以慢哈希保存，页面不会回显明文。新密码至少 8 位。</p></div>
       <span className={`account-state ${status?.hasPassword ? 'is-connected' : ''}`}><i />{status?.hasPassword ? '已启用' : '未启用'}</span>
     </div>
     {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
     <div className="form-grid">
       {status?.hasPassword && <label className="form-field"><span>当前密码</span><input type="password" value={currentPassword} autoComplete="current-password" disabled={Boolean(busy)} onChange={event => setCurrentPassword(event.target.value)} placeholder="验证身份后才能修改" /></label>}
-      <label className="form-field"><span>{status?.hasPassword ? '新密码' : '设置密码'}</span><input type="password" value={password} autoComplete="new-password" disabled={Boolean(busy)} onChange={event => setPassword(event.target.value)} placeholder={status?.hasPassword ? '至少 4 位；留空则关闭密码' : '至少 4 位'} /></label>
+      <label className="form-field"><span>{status?.hasPassword ? '新密码' : '设置密码'}</span><input type="password" value={password} autoComplete="new-password" disabled={Boolean(busy)} onChange={event => setPassword(event.target.value)} placeholder={status?.hasPassword ? '至少 8 位；留空则关闭密码' : '至少 8 位'} /></label>
       <label className="form-field"><span>确认新密码</span><input type="password" value={confirm} autoComplete="new-password" disabled={Boolean(busy)} onChange={event => setConfirm(event.target.value)} placeholder="再输入一次" /></label>
     </div>
     <div className="settings-save">
-      <span>{status?.source === 'env' ? '当前密码来自环境变量 APP_PASSWORD；保存后改由本机设置接管。' : '密码只保存在本机数据目录，不会进迁移包。'}</span>
+      <span>{status?.source === 'env' ? '当前密码来自环境变量 APP_PASSWORD。在这里保存后会改成哈希，并以本机设置为准。' : '密码以哈希存在本机数据目录，不会保存明文，也不会进迁移包。'}</span>
       <div className="settings-save-actions">
         {status?.hasPassword && <button type="button" className="button secondary-button" onClick={logout} disabled={Boolean(busy)}>{busy === 'logout' ? <LoaderCircle size={15} className="spin" /> : <LogOut size={15} />}退出访问</button>}
         <button
@@ -1565,7 +1587,7 @@ function AccessPasswordSection({ notify, onAuthChange }) {
             Boolean(busy)
             || (status?.hasPassword && !currentPassword)
             || (!status?.hasPassword && !password)
-            || (Boolean(password) && password.length < 4)
+            || (Boolean(password) && password.length < 8)
             || (Boolean(password) && password !== confirm)
           }
         >
@@ -1832,6 +1854,7 @@ function SkillsPage({ notify, onOpenEvolution }) {
 }
 
 function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvolution, onAuthChange }) {
+  const [mcpPassword, setMcpPassword] = useState('');
   const httpUrl = useMemo(() => {
     const raw = String(mcpInfo?.transports?.http?.url ?? '').trim();
     if (!raw) return 'http://127.0.0.1:3001/mcp';
@@ -1840,29 +1863,35 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
     catch { return `http://127.0.0.1:3001${raw.startsWith('/') ? raw : `/${raw}`}`; }
   }, [mcpInfo?.transports?.http?.url]);
   const httpConfigText = useMemo(() => {
-    if (mcpInfo?.clientConfigs?.http) return JSON.stringify(mcpInfo.clientConfigs.http, null, 2);
-    return JSON.stringify({
-      mcpServers: {
-        'wechat-data': { type: 'http', url: httpUrl },
-      },
-    }, null, 2);
-  }, [mcpInfo?.clientConfigs?.http, httpUrl]);
-  const stdioConfigText = useMemo(() => {
-    if (mcpInfo?.clientConfigs?.stdio) return JSON.stringify(mcpInfo.clientConfigs.stdio, null, 2);
-    const stdio = mcpInfo?.transports?.stdio;
-    if (!stdio?.command || !Array.isArray(stdio?.args) || !stdio.args.length) return '';
-    // 容器内路径不能给本机客户端用。
-    if (String(stdio.args[0] || '').startsWith('/app/')) return '';
-    return JSON.stringify({
-      mcpServers: {
-        'wechat-data': {
-          command: stdio.command,
-          args: stdio.args,
-          env: stdio.env ?? {},
+    const raw = mcpInfo?.clientConfigs?.http
+      ? JSON.stringify(mcpInfo.clientConfigs.http, null, 2)
+      : JSON.stringify({
+        mcpServers: {
+          'wechat-data': { type: 'http', url: httpUrl },
         },
-      },
-    }, null, 2);
-  }, [mcpInfo?.clientConfigs?.stdio, mcpInfo?.transports?.stdio]);
+      }, null, 2);
+    return configWithPassword(raw, mcpInfo?.authRequired ? mcpPassword : '');
+  }, [mcpInfo?.clientConfigs?.http, mcpInfo?.authRequired, httpUrl, mcpPassword]);
+  const stdioConfigText = useMemo(() => {
+    let raw = '';
+    if (mcpInfo?.clientConfigs?.stdio) raw = JSON.stringify(mcpInfo.clientConfigs.stdio, null, 2);
+    else {
+      const stdio = mcpInfo?.transports?.stdio;
+      if (!stdio?.command || !Array.isArray(stdio?.args) || !stdio.args.length) return '';
+      // 容器内路径不能给本机客户端用。
+      if (String(stdio.args[0] || '').startsWith('/app/')) return '';
+      raw = JSON.stringify({
+        mcpServers: {
+          'wechat-data': {
+            command: stdio.command,
+            args: stdio.args,
+            env: stdio.env ?? {},
+          },
+        },
+      }, null, 2);
+    }
+    return configWithPassword(raw, mcpInfo?.authRequired ? mcpPassword : '');
+  }, [mcpInfo?.clientConfigs?.stdio, mcpInfo?.transports?.stdio, mcpInfo?.authRequired, mcpPassword]);
   const httpNote = mcpInfo?.notes?.http || '把下方配置粘贴到 Cursor 的 MCP 设置。';
   const stdioNote = mcpInfo?.notes?.stdio || (stdioConfigText
     ? '仅在本机源码目录直接运行本服务时使用 stdio。'
@@ -1890,6 +1919,7 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
         <section className="settings-section mcp-section">
           <div className="settings-heading"><div><h2>MCP 接入</h2><p>Agent 可查询已采集数据，并把文章提交到「待审核」；你确认后才写入微信草稿箱。</p></div><Plug size={17} /></div>
           <div className="mcp-endpoint-row"><div><span className="mcp-endpoint-label">推荐 · Streamable HTTP</span><code>{httpUrl}</code></div><button className="button secondary-button" onClick={() => copy(httpUrl, 'HTTP 地址')}><Copy size={14} />复制地址</button></div>
+          {mcpInfo?.authRequired ? <label className="form-field mcp-auth-field"><span>访问密码（只用来生成下面的配置）</span><input type="password" value={mcpPassword} autoComplete="current-password" spellCheck={false} onChange={event => setMcpPassword(event.target.value)} placeholder="不会发送到服务器" /></label> : null}
           <div className="mcp-config-block">
             <div className="mcp-config-head">
               <span>HTTP 客户端配置</span>

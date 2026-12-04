@@ -1,5 +1,5 @@
 // 数据迁移包：SQLite + 文章素材 + manifest。
-// 不包含 .env、公众号登录态和 Chromium 配置；这些需要在新机器重新配置或扫码登录。
+// 不包含 .env、访问密码、公众号密钥与解密钥匙、登录态和 Chromium 配置；这些需要在新机器重新配置或扫码登录。
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -90,7 +90,7 @@ export function exportMigrationPackage({ store, dataDir, appVersion = 'unknown',
       exportedAt: (now instanceof Date ? now : new Date(now)).toISOString(),
       appVersion,
       includes: ['publisher.sqlite', 'article-media'],
-      excludes: ['.env', 'wechat-browser-profile'],
+      excludes: ['.env', 'wechat-browser-profile', 'wechat-credentials.json', 'app-access.json', '.app-data-key'],
       counts: { ...countRows(databaseFile), mediaFiles: mediaFiles(sourceMedia) },
     };
     writeFileSync(join(staging, 'manifest.json'), JSON.stringify(manifest, null, 2));
@@ -98,7 +98,7 @@ export function exportMigrationPackage({ store, dataDir, appVersion = 'unknown',
       '稿序公众号数据台 · 迁移包',
       '',
       '包含：SQLite 数据库、文章封面/正文图片及素材元数据。',
-      '不包含：.env 中的密钥、公众号登录态、Chromium 配置。',
+      '不包含：.env、访问密码、加密后的公众号密钥、解密钥匙、公众号登录态、Chromium 配置。',
       '',
       '迁移步骤：',
       '1. 在新服务器启动本服务，确认页面可以打开。',
