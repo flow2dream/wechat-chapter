@@ -2025,7 +2025,6 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .mcp-endpoint-row > div { min-width: 0; display: flex; flex-direction: column; gap: 5px; }
 .mcp-endpoint-label { color: #97a19a; font-size: 11px; }
 .mcp-endpoint-row code { overflow: hidden; color: #31553f; font-family: 'SFMono-Regular', Menlo, monospace; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.mcp-auth-field { margin-top: 12px; }
 .mcp-config-block { margin-top: 12px; border: 1px solid #e4ebe6; border-radius: 7px; overflow: hidden; }
 .mcp-config-head { min-height: 42px; padding: 8px 11px; display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #fafcfa; border-bottom: 1px solid #eef2ef; color: #7c8880; font-size: 11px; }
 .mcp-config-block pre { max-height: 260px; margin: 0; padding: 13px; overflow: auto; color: #3f5447; background: #fbfcfb; font-family: 'SFMono-Regular', Menlo, monospace; font-size: 11px; line-height: 1.65; }

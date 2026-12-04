@@ -192,7 +192,7 @@ app.put('/api/auth/password', (request, response) => {
       ok: true,
       ...auth.snapshot(request),
       mcpNote: status.authRequired
-        ? '访问密码已更新。请在「MCP 接入」填入新密码后再复制配置，服务不会回显密码。'
+        ? '访问密码已更新。请把 MCP 配置里的 Authorization 掩码换成 Basic（用户名 admin + 新密码）。'
         : '已关闭访问密码。',
     });
   } catch (error) {
@@ -1083,7 +1083,7 @@ app.get('/api/mcp', (_request, response) => {
     },
     notes: {
       http: authRequired
-        ? '访问密码已启用。配置里不包含密码；在页面填入访问密码后再复制，或自行加上 Authorization: Basic（用户名 admin）。'
+        ? '访问密码已启用。配置里 Authorization 以 ******** 占位，粘贴后请改成 Basic（用户名 admin + 访问密码）；服务不回显明文。'
         : '把下方 HTTP 配置粘贴到 Cursor MCP 设置即可。',
       stdio: stdioUsable
         ? '仅在本机源码目录直接运行本服务时使用 stdio。'
