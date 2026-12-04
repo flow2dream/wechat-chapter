@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import {
   Activity, ArrowUpRightFromSquare, BookOpenText, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp,
   ArrowUpCircle, Copy, DatabaseBackup, Download, Eye, Gauge, Globe2, Heart, Image as ImageIcon, Inbox, Layers3, LoaderCircle, LogOut, Menu,
-  PanelLeftClose, Pencil, Plug, RefreshCw, Save, ScrollText, Search, Settings2, ShieldCheck, Terminal, Trash2, TrendingUp, Upload, X,
+  PanelLeftClose, Pencil, Plug, RefreshCw, RotateCcw, Save, ScrollText, Search, Settings2, ShieldCheck, Terminal, Trash2, TrendingUp, Upload, X,
 } from 'lucide-react';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
@@ -589,6 +589,8 @@ function ReviewPage({ notify, onOpenSettings }) {
   const [busy, setBusy] = useState('');
   const [note, setNote] = useState('');
   const [confirmReject, setConfirmReject] = useState(false);
+  const [confirmReopen, setConfirmReopen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [editing, setEditing] = useState(false);
   const [coverBusy, setCoverBusy] = useState(false);
   const [form, setForm] = useState({ title: '', author: '', digest: '', content: '', rationale: '', cover: '' });
@@ -808,6 +810,41 @@ function ReviewPage({ notify, onOpenSettings }) {
     finally { setBusy(''); }
   };
 
+  const reopen = async () => {
+    if (!selected) return;
+    setBusy('reopen'); setError('');
+    try {
+      const id = selected.id;
+      const result = await api(`/wechat/submissions/${encodeURIComponent(id)}/reopen`, { method: 'POST' });
+      if (result.draftDeleteError && !result.draftDeleted) {
+        notify?.(`已退回待审核；微信草稿未删掉：${result.draftDeleteError}`, 'error');
+      } else {
+        notify?.(result.draftDeleted ? '已退回待审核，并删除了微信草稿' : '已退回待审核');
+      }
+      setConfirmReopen(false); setNote(''); setEditing(false);
+      setSelectedId(id);
+      if (filter === 'pending') await refresh('pending');
+      else setFilter('pending');
+    } catch (err) { setError(err.message); }
+    finally { setBusy(''); }
+  };
+
+  const removeSubmission = async () => {
+    if (!selected) return;
+    setBusy('delete'); setError('');
+    try {
+      const result = await api(`/wechat/submissions/${encodeURIComponent(selected.id)}`, { method: 'DELETE' });
+      if (result.draftDeleteError && !result.draftDeleted) {
+        notify?.(`本地记录已删除；微信草稿未删掉：${result.draftDeleteError}`, 'error');
+      } else {
+        notify?.(result.draftDeleted ? '已删除投稿，并删除了微信草稿' : '已删除投稿');
+      }
+      setConfirmDelete(false); setSelectedId(''); setNote(''); setEditing(false);
+      await refresh(filter);
+    } catch (err) { setError(err.message); }
+    finally { setBusy(''); }
+  };
+
   const counts = data.counts ?? {};
   const filters = [['pending', '待审核', counts.pending ?? 0], ['uploaded', '已入微信草稿箱', counts.uploaded ?? 0], ['rejected', '已拒绝', counts.rejected ?? 0]];
   const statusLabel = { pending: '待审核', uploaded: '已入微信草稿箱', rejected: '已拒绝' }[selected?.status] ?? '';
@@ -917,12 +954,14 @@ function ReviewPage({ notify, onOpenSettings }) {
               ) : null}
               <article className="review-body" dangerouslySetInnerHTML={{ __html: previewHtml }} />
             </div>
-            {selected.status === 'pending' ? <div className="review-actions"><label className="review-note-field"><span>退回原因（可选）</span><input value={note} maxLength={500} onChange={event => setNote(event.target.value)} placeholder="例如：标题需要调整、配图不符合要求" disabled={Boolean(busy)} /></label><div><button className="button secondary-button danger-quiet" onClick={() => setConfirmReject(true)} disabled={Boolean(busy)}><X size={14} />拒绝</button><button className="button primary-button" onClick={approve} disabled={!canApprove} title={!hasAssignedCover ? '请先选定封面' : undefined}>{busy === 'approve' ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}通过并写入微信草稿箱</button></div></div> : <div className="review-result-line"><ShieldCheck size={16} /><span>{selected.status === 'uploaded' ? '已写入微信草稿箱；正式发布请在公众号后台完成。' : `已拒绝${selected.reviewNote ? `：${selected.reviewNote}` : '。'}`}</span></div>}
+            {selected.status === 'pending' ? <div className="review-actions"><label className="review-note-field"><span>退回原因（可选）</span><input value={note} maxLength={500} onChange={event => setNote(event.target.value)} placeholder="例如：标题需要调整、配图不符合要求" disabled={Boolean(busy)} /></label><div><button className="button secondary-button danger-quiet" onClick={() => setConfirmReject(true)} disabled={Boolean(busy)}><X size={14} />拒绝</button><button className="button secondary-button danger-quiet" onClick={() => setConfirmDelete(true)} disabled={Boolean(busy)}><Trash2 size={14} />删除</button><button className="button primary-button" onClick={approve} disabled={!canApprove} title={!hasAssignedCover ? '请先选定封面' : undefined}>{busy === 'approve' ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}通过并写入微信草稿箱</button></div></div> : <div className="review-result-block"><div className="review-result-line"><ShieldCheck size={16} /><span>{selected.status === 'uploaded' ? '已写入微信草稿箱；正式发布请在公众号后台完成。若点错可通过，可退回待审核或删除。' : `已拒绝${selected.reviewNote ? `：${selected.reviewNote}` : '。'}可退回待审核后重新处理，或直接删除。`}</span></div><div className="review-actions review-actions-secondary"><div><button className="button secondary-button" onClick={() => setConfirmReopen(true)} disabled={Boolean(busy)}>{busy === 'reopen' ? <LoaderCircle size={14} className="spin" /> : <RotateCcw size={14} />}退回待审核</button><button className="button secondary-button danger-quiet" onClick={() => setConfirmDelete(true)} disabled={Boolean(busy)}>{busy === 'delete' ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}删除</button></div></div></div>}
           </>}
         </> : <div className="empty-state review-empty"><div className="empty-icon"><Eye size={19} /></div><strong>选择一篇投稿</strong><span>左侧列表点选后，这里显示完整正文。</span></div>}
       </section>
     </div>
     {confirmReject && <ConfirmDialog title="拒绝这篇投稿？" description={`「${article.title || '无标题'}」会标记为已拒绝，不会写入微信草稿箱。`} confirmLabel="拒绝投稿" busy={busy === 'reject'} onCancel={() => setConfirmReject(false)} onConfirm={reject} />}
+    {confirmReopen && <ConfirmDialog title="退回待审核？" description={selected?.status === 'uploaded' ? `「${article.title || '无标题'}」会从「已入微信草稿箱」退回待审核，并尽量删除微信侧对应草稿。` : `「${article.title || '无标题'}」会从「已拒绝」退回待审核，可再次编辑或通过。`} confirmLabel="退回待审核" busy={busy === 'reopen'} onCancel={() => setConfirmReopen(false)} onConfirm={reopen} />}
+    {confirmDelete && <ConfirmDialog title="删除这篇投稿？" description={selected?.status === 'uploaded' ? `「${article.title || '无标题'}」会从本系统删除，并尽量同步删除微信草稿箱中的对应草稿。此操作不可撤销。` : `「${article.title || '无标题'}」会从本系统删除，此操作不可撤销。`} confirmLabel="删除投稿" busy={busy === 'delete'} onCancel={() => setConfirmDelete(false)} onConfirm={removeSubmission} />}
   </div>;
 }
 

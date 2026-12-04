@@ -420,7 +420,7 @@ export const mcpTools = [
   },
   {
     name: 'wechat_delete_submission',
-    description: '从审核队列删除一篇投稿。仅 pending（待审核）或 rejected（已拒绝）可删；已写入公众号草稿箱的 uploaded 不能删。用户要求撤回/作废未通过稿件时使用；删除后不可恢复，需重写请再 wechat_submit_draft。',
+    description: '从审核队列删除一篇投稿（pending / rejected / uploaded 均可）。若已写入公众号草稿箱，会尽量同步删除微信侧草稿。删除后不可恢复，需重写请再 wechat_submit_draft。',
     inputSchema: {
       type: 'object',
       properties: {
