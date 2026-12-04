@@ -5318,9 +5318,9 @@ code {
 .review-page .review-body {
   flex: 1 1 auto;
   max-height: none !important;
-  min-height: 180px;
+  min-height: 0;
   padding: 4px 14px 8px !important;
-  overflow: visible !important;
+  overflow: auto !important;
 }
 .review-page .review-preview-panel > .wechat-notice,
 .review-page .review-preview-panel > .wechat-error {
@@ -5355,14 +5355,14 @@ code {
   .review-page .review-list-panel { max-height: 36vh; }
 }
 
-/* —— 待审核双栏拉满视口并完整展示 —— */
+/* —— 待审核双栏：吃满 content-wrap，不溢出视口；正文占满剩余高度 —— */
 .app-shell-wechat .content-wrap-review {
   display: flex;
   flex-direction: column;
   flex: 1 1 0;
   min-height: 0;
   overflow: hidden;
-  padding-bottom: 10px;
+  padding-bottom: 12px;
 }
 .app-shell-wechat .content-wrap-review > .review-page {
   display: flex;
@@ -5376,7 +5376,7 @@ code {
 }
 .review-page .review-layout {
   flex: 1 1 0 !important;
-  min-height: calc(100dvh - 150px) !important;
+  min-height: 0 !important;
   height: auto !important;
   display: grid !important;
   grid-template-columns: minmax(260px, 0.68fr) minmax(0, 1.62fr) !important;
@@ -5403,12 +5403,14 @@ code {
   overscroll-behavior: contain;
 }
 .review-page .review-preview-scroll {
+  display: flex !important;
+  flex-direction: column !important;
   flex: 1 1 auto !important;
   min-height: 0 !important;
-  overflow-x: hidden !important;
-  overflow-y: auto !important;
+  overflow: hidden !important;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
+  gap: 8px;
+  padding: 0 0 4px;
 }
 .review-page .review-editor {
   flex: 1 1 auto !important;
@@ -5416,35 +5418,45 @@ code {
   overflow: auto !important;
 }
 .review-page .review-preview-byline {
-  display: block !important;
-  -webkit-line-clamp: unset !important;
-  overflow: visible !important;
+  display: -webkit-box !important;
+  -webkit-box-orient: vertical !important;
+  -webkit-line-clamp: 2 !important;
+  overflow: hidden !important;
   white-space: normal !important;
 }
 .review-page .review-media-id {
-  max-width: min(420px, 55vw);
-  white-space: normal;
-  overflow-wrap: anywhere;
+  max-width: min(180px, 28vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .review-page .review-rationale {
   flex: 0 0 auto;
   margin: 0 14px;
-  overflow: visible;
+  overflow: hidden;
   border: 1px solid #dbe9df;
   border-radius: 9px;
   background: #f7fbf8;
 }
-.review-page .review-rationale-head {
+.review-page .review-rationale > summary.review-rationale-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 14px 10px;
+  padding: 10px 14px;
+  border-bottom: 0;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.review-page .review-rationale > summary.review-rationale-head::-webkit-details-marker { display: none; }
+.review-page .review-rationale[open] > summary.review-rationale-head {
   border-bottom: 1px solid #e6f0e9;
+  padding-bottom: 9px;
 }
 .review-page .review-rationale-kicker {
   display: block;
-  margin-bottom: 4px;
+  margin-bottom: 2px;
   color: #6c8c78;
   font-size: 10px;
   font-weight: 700;
@@ -5453,8 +5465,8 @@ code {
 .review-page .review-rationale-head h3 {
   margin: 0;
   color: #264534;
-  font-size: 15px;
-  line-height: 1.45;
+  font-size: 14px;
+  line-height: 1.4;
 }
 .review-page .review-rationale-note {
   flex: 0 0 auto;
@@ -5464,19 +5476,30 @@ code {
   line-height: 1.5;
 }
 .review-page .review-rationale-body {
-  max-height: none !important;
-  overflow: visible !important;
-  padding: 12px 14px 14px;
+  max-height: min(28vh, 180px) !important;
+  overflow: auto !important;
+  padding: 10px 14px 12px;
   color: #4b6053;
-  font-size: 13px;
-  line-height: 1.8;
+  font-size: 12.5px;
+  line-height: 1.75;
 }
 .review-page .review-body {
-  flex: 0 0 auto !important;
+  flex: 1 1 auto !important;
   min-height: 0 !important;
   max-height: none !important;
-  overflow: visible !important;
-  padding: 4px 14px 18px !important;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+  overscroll-behavior: contain;
+  padding: 4px 14px 16px !important;
+  scrollbar-gutter: stable;
+}
+.review-page .review-cover-inline,
+.review-page .review-cover-preview {
+  flex: 0 0 auto;
+}
+.review-page .review-result-block,
+.review-page .review-actions {
+  flex: 0 0 auto;
 }
 .review-item-main strong {
   display: -webkit-box !important;
@@ -5490,12 +5513,73 @@ code {
 @media (max-width: 980px) {
   .review-page .review-layout {
     grid-template-columns: 1fr !important;
-    grid-template-rows: auto minmax(52vh, 1fr) !important;
-    min-height: calc(100dvh - 140px) !important;
+    grid-template-rows: minmax(0, 34vh) minmax(0, 1fr) !important;
+    min-height: 0 !important;
+    overflow: hidden !important;
   }
   .review-page .review-list-panel {
-    max-height: 32vh !important;
+    max-height: none !important;
   }
+  .review-page .review-preview-scroll {
+    overflow: hidden !important;
+  }
+}
+
+/* 待审核：再压顶栏占用，给正文更多高度；列表末项不贴边裁切 */
+.review-page {
+  gap: 6px !important;
+}
+.review-page > .section-title {
+  margin-bottom: 0 !important;
+  min-height: 0;
+}
+.review-page > .section-title h1 {
+  font-size: 18px !important;
+}
+.review-page > .wechat-notice,
+.review-page > .wechat-error {
+  flex: 0 0 auto;
+  margin: 0 !important;
+  padding: 6px 10px !important;
+  font-size: 11.5px !important;
+  line-height: 1.4 !important;
+}
+.review-page .review-items {
+  padding-bottom: 8px !important;
+}
+.review-page .review-item:last-child {
+  margin-bottom: 2px;
+}
+.review-page .review-cover-inline {
+  margin: 0 14px;
+  padding: 6px 8px;
+  gap: 8px;
+}
+.review-page .review-cover-inline > img,
+.review-page .review-cover-inline .review-cover-preview-fallback {
+  width: 48px;
+  height: 30px;
+}
+.review-page .review-actions {
+  padding: 10px 14px 12px !important;
+}
+.review-page .review-note-field {
+  margin-bottom: 8px;
+}
+.review-page .review-result-line {
+  padding: 10px 14px !important;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.review-page .review-preview-head {
+  padding: 10px 14px 8px !important;
+}
+.review-page .review-preview-head h2 {
+  font-size: 17px !important;
+  line-height: 1.35 !important;
+}
+.review-page .review-rationale-body {
+  max-height: min(22vh, 140px) !important;
 }
 
 /* —— 图片素材页：分段切换 + 图优先画廊 —— */

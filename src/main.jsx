@@ -907,16 +907,16 @@ function ReviewPage({ notify, onOpenSettings }) {
             <div className="review-actions"><div><button className="button secondary-button" onClick={() => { setEditing(false); setError(''); }} disabled={Boolean(busy)}>取消</button><button className="button primary-button" onClick={saveEdit} disabled={!canSave}>{busy === 'save' ? <LoaderCircle size={14} className="spin" /> : <Save size={14} />}保存修改</button></div></div>
           </div> : <>
             <div className="review-preview-scroll">
-              {selected.rationale ? <section className="review-rationale" aria-label="写稿理由">
-                <div className="review-rationale-head">
+              {selected.rationale ? <details className="review-rationale" aria-label="写稿理由">
+                <summary className="review-rationale-head">
                   <div>
                     <span className="review-rationale-kicker">选题说明 / 写稿理由</span>
                     <h3>为什么选这个题</h3>
                   </div>
-                  <span className="review-rationale-note">只给审核看，不写入公众号正文</span>
-                </div>
+                  <span className="review-rationale-note">点击展开 · 不写入公众号正文</span>
+                </summary>
                 <div className="review-rationale-body" dangerouslySetInnerHTML={{ __html: rationaleHtml }} />
-              </section> : null}
+              </details> : null}
               {needsCoverPicker ? (
                 <section className="review-cover-preview is-required">
                   <div className="review-cover-preview-head"><div><strong>封面（必选）</strong><span>选用已有封面或上传新封面后才能通过。</span></div><ImageIcon size={16} /></div>
