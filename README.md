@@ -100,7 +100,7 @@ wechat.example.com {
 
 二维码过期时点「刷新二维码」重新生成。登录会话持久化在 `DATA_DIR`，服务重启后自动复用；点「退出登录」会删除浏览器配置目录。
 
-服务运行期间默认每小时自动采集一次「已发表文章」。在「数据采集」→「定时采集」可以直接改间隔，支持 5 分钟到 7 天；保存后立即生效，写入本机设置，服务重启后继续使用。停留在「数据采集」页时，页面每 2.5 秒读取一次采集状态，自动显示当前阶段、页码、已发现与已保存数量，完成后给出提示。`WECHAT_COLLECT_INTERVAL_MINUTES` 只作为首次启动的默认值，页面保存过以后以页面值为准。
+服务运行期间默认按间隔自动采集「已发表文章」中**最近 3 天发布**的篇目（可用环境变量 `WECHAT_COLLECT_DAYS` 调整；`all` 表示不按天截断）。在「数据采集」→「定时采集」可以直接改间隔，支持 5 分钟到 7 天；保存后立即生效，写入本机设置，服务重启后继续使用。停留在「数据采集」页时，页面每 2.5 秒读取一次采集状态，自动显示当前阶段、页码、已发现与已保存数量，完成后给出提示。`WECHAT_COLLECT_INTERVAL_MINUTES` 只作为首次启动的默认值，页面保存过以后以页面值为准。
 
 ## 文件导入
 
@@ -250,6 +250,8 @@ MCP 读取本机数据 API，服务需要先运行。对外部署时把 `PUBLIC_
 | `DATA_DIR` | `./data` | SQLite、素材、进化记忆与 Chromium 登录态目录 |
 | `WECHAT_BROWSER_HEADLESS` | `true` | 本地调试可设 `false` |
 | `WECHAT_COLLECT_INTERVAL_MINUTES` | `60` | 首次启动的默认采集间隔（分钟）；页面保存后以页面值为准，`0` 仅首次关闭 |
+| `WECHAT_COLLECT_DAYS` | `3` | 定时自动更新只刷新最近 N 天发布的文章；`all` 表示不按天截断 |
+| `WECHAT_COLLECT_LIMIT` | 空 | 定时采集最多保留最新 N 篇；默认不按篇数截断 |
 | `WECHAT_COLLECT_PAGE_TYPE` | `published` | 定时采集页面：`published` / `drafts` / `analytics` |
 | `WECHAT_COLLECT_RUN_ON_START` | `false` | 服务启动后是否立刻跑一次定时采集 |
 | `WECHAT_BROWSER_PROBE_ON_START` | `true` | 服务启动后是否自动打开公众号后台并探测登录态；测试可设 `false` |

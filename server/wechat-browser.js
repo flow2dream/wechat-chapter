@@ -521,6 +521,24 @@ export class WechatBrowserCollector {
       this.collection.page = currentPage;
       this.collection.items = gatheredCandidates.size;
       if (gatheredCandidates.size >= extractionLimit) { capped = true; break; }
+      // 列表通常按发布时间倒序：本页已发表日期全部早于「最近 N 天」窗口时停止翻页。
+      if (collectionDays !== null && Number.isFinite(Date.parse(extracted.capturedAt))) {
+        const cutoff = Date.parse(extracted.capturedAt) - collectionDays * 24 * 60 * 60 * 1000;
+        let datedOnPage = 0;
+        let allOlderThanWindow = true;
+        for (const table of extracted.tables) {
+          for (const row of table.rows) {
+            const dateIndex = table.headers.findIndex(header => /时间|日期/.test(header));
+            const dateLabel = row.dateLabel || extractWechatDateLabel([dateIndex >= 0 ? row.cells[dateIndex] : '', ...row.cells]);
+            const publishedAt = parseWechatArticleDate(dateIndex >= 0 ? row.cells[dateIndex] : '') ?? parseWechatArticleDate(dateLabel);
+            const publishedTime = Date.parse(publishedAt ?? '');
+            if (!Number.isFinite(publishedTime)) continue;
+            datedOnPage += 1;
+            if (publishedTime >= cutoff) allOlderThanWindow = false;
+          }
+        }
+        if (datedOnPage > 0 && allOlderThanWindow) break;
+      }
       const beforeAdvanceUrl = this.page.url();
       const advance = await this.evaluateStable(WECHAT_LIST_ADVANCE_SCRIPT);
       if (!advance?.moved) break;

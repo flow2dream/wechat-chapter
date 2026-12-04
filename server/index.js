@@ -91,13 +91,21 @@ const collectIntervalMinutes = Number.isFinite(storedCollectInterval) && storedC
 const collectPageType = ['published', 'drafts', 'analytics'].includes(String(process.env.WECHAT_COLLECT_PAGE_TYPE ?? ''))
   ? String(process.env.WECHAT_COLLECT_PAGE_TYPE)
   : 'published';
+const collectDaysEnv = String(process.env.WECHAT_COLLECT_DAYS ?? '3').trim().toLowerCase();
+const collectDays = (collectDaysEnv === '' || collectDaysEnv === 'all')
+  ? null
+  : (Number.isInteger(Number(collectDaysEnv)) && Number(collectDaysEnv) > 0 ? Number(collectDaysEnv) : 3);
+const collectLimitEnv = String(process.env.WECHAT_COLLECT_LIMIT ?? '').trim().toLowerCase();
+const collectLimit = (collectLimitEnv === '' || collectLimitEnv === 'all')
+  ? null
+  : (Number.isInteger(Number(collectLimitEnv)) && Number(collectLimitEnv) > 0 ? Number(collectLimitEnv) : null);
 const collectScheduler = createCollectionScheduler({
   collector: wechatBrowser,
   save: saveWechatCollection,
   intervalMinutes: collectIntervalMinutes,
   pageType: collectPageType,
-  days: null,
-  limit: 10,
+  days: collectDays,
+  limit: collectLimit,
   resolveOptions: ({ pageType, days, limit }) => {
     const hasExistingContent = hasExistingWechatContent(store, pageType);
     return {
