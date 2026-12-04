@@ -1,7 +1,7 @@
 {
   "name": "wechat-data-console",
-  "version": "2.1.45",
-  "description": "\u516c\u4f17\u53f7\u6587\u7ae0\u6570\u636e\u91c7\u96c6\u3001\u6307\u6807\u67e5\u8be2\u3001\u626b\u7801\u91c7\u96c6\u4e0e\u8349\u7a3f\u4e0a\u4f20\u7684 Web \u670d\u52a1",
+  "version": "2.1.48",
+  "description": "公众号文章数据采集、指标查询、扫码采集与草稿上传的 Web 服务",
   "private": true,
   "type": "module",
   "scripts": {

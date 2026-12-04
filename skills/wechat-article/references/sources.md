@@ -63,28 +63,31 @@
 
 ## 配图：取源 vs 生成
 
+**硬规则：图必须让人认出文中实体**（产品 / 品牌 / 模型 / 项目）。讲 MiniMax 就配 MiniMax 图标或官网视觉，禁止通用科技氛围图。详见 `SKILL.md` §6.0。
+
 ### 取源
 
-官网 / 报道主图 / OG / 可直链图库 → 上传 MCP → rationale 记 URL。
+用「实体名 + logo/UI/product」搜官网 / 报道主图 / OG → 上传 MCP → rationale 记 URL **与正文关联**。
 
 ### 生成
 
-横版封面提示词骨架：
+仅取源失败时用；提示词必须点名实体与可识别视觉特征：
 
 ```text
-Widescreen 16:9 editorial cover, topic: {热点一句话},
-scene: {具体场景},
-style: clean documentary photo OR flat editorial illustration,
-no text, no watermark, no logo, no purple neon glow cliché,
-high detail, natural light
+Widescreen 16:9 editorial cover about {实体全名},
+clearly recognizable {logo OR product UI OR official motif},
+scene: {与论点相关的具体场景},
+style: clean product photography OR brand-faithful editorial illustration,
+no watermark, no unrelated brand logos, no purple neon glow cliché,
+high detail, natural or soft studio light
 ```
 
-生成方式**只记 rationale**（如 `配图：AI 生成（封面/正文×N）`）。  
-正文图注禁止「AI 生成 / AI 生产 / 示意·AI / 非新闻现场」等字眼；图注只写画面信息。
+生成方式**只记 rationale**（如 `配图：AI 生成（封面/正文×N）；实体：{名}`）。  
+正文图注禁止「AI 生成 / AI 生产 / 示意·AI / 非新闻现场」等字眼；图注只写画面实体信息。
 
 ### 失败回退
 
-换同源图 → 换第二来源 → 图库另搜 → AI 生成 → 仍失败则停，不用占位图。
+换同源「仍含该实体」的图 → 换第二来源（主体不变）→ 图库按实体名另搜 → AI 生成点名实体 → 仍失败则停，**不用无关氛围图**。
 
 ## 封面必填（现网）
 
@@ -104,7 +107,7 @@ high detail, natural light
 - 来源：URL1 ；URL2
 - 账号依据：近文《……》
 - 角度：……
-- 配图：AI 生成 / 取自 URL…（仅此处；勿写入正文图注）
+- 配图：AI 生成 / 取自 URL…；关联：{实体 ↔ 段落}（仅此处；勿写入正文图注）
 - 作者：BANG
 - （若代选）用户授权代选：是
 ```
