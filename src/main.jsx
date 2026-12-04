@@ -1581,7 +1581,7 @@ function MigrationSection({ notify }) {
     }
   };
   return <section className="settings-section migration-section">
-    <div className="settings-heading"><div><h2>数据迁移</h2><p>换机时带走文章、指标、待审核与图片；导入会覆盖当前库。</p></div><DatabaseBackup size={17} /></div>
+    <div className="settings-heading"><div><h2>数据迁移</h2><p>换机时带走文章、指标、待审核、图片与写稿进化记忆；导入会覆盖当前库。</p></div><DatabaseBackup size={17} /></div>
     <div className="migration-actions">
       <a className="button secondary-button" href="/api/migration/export" download><Download size={14} />导出迁移包</a>
       <label className={`button secondary-button migration-file-button ${importing ? 'is-busy' : ''}`}>{importing ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}{file ? '重新选择' : '选择迁移包'}<input type="file" accept=".zip,application/zip" hidden disabled={importing} onChange={event => { setFile(event.target.files?.[0] ?? null); setResult(null); setError(''); event.target.value = ''; }} /></label>
@@ -1597,14 +1597,14 @@ function MigrationSection({ notify }) {
     <details className="settings-advanced migration-scope-disclosure">
       <summary><span>迁移范围说明</span><ChevronDown size={15} /></summary>
       <div className="migration-scope">
-        <div><strong>会迁移</strong><ul><li>文章、阅读指标与历史快照</li><li>采集记录、待审核与草稿</li><li>封面、正文图片、账号设置与日志</li></ul></div>
-        <div><strong>不会迁移</strong><ul><li><code>.env</code> 密钥</li><li>采集扫码登录态</li><li>运行环境与依赖</li></ul></div>
+        <div><strong>会迁移</strong><ul><li>文章、阅读指标与历史快照</li><li>采集记录、待审核与草稿</li><li>封面、正文图片、账号设置与日志</li><li>写稿进化记忆（<code>article-evolution</code>）</li></ul></div>
+        <div><strong>不会迁移</strong><ul><li><code>.env</code>、访问密码与公众号密钥</li><li>采集扫码登录态</li><li>仓库内 <code>skills/</code> 约定（随版本更新，经 MCP 读取）</li></ul></div>
       </div>
       <p className="settings-data-note">导入前自动备份到 <code>data/.migration-backups</code>；完成后刷新页面并重新扫码。</p>
     </details>
     {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
-    {result && <div className="draft-success"><Check size={16} /><div><strong>迁移完成</strong><span>已导入 {result.manifest?.counts?.wechatContents ?? 0} 篇内容、{result.manifest?.counts?.mediaFiles ?? 0} 个素材；备份在 {result.backupPath}</span></div><button className="button secondary-button" onClick={() => window.location.reload()}>刷新页面</button></div>}
-    {confirming && <ConfirmDialog title="用迁移包覆盖当前数据？" description="当前 SQLite 和文章素材会被迁移包替换。导入前会自动备份，但新数据会立即生效。" confirmLabel="导入并覆盖" busy={importing} onCancel={() => setConfirming(false)} onConfirm={runImport} />}
+    {result && <div className="draft-success"><Check size={16} /><div><strong>迁移完成</strong><span>已导入 {result.manifest?.counts?.wechatContents ?? 0} 篇内容、{result.manifest?.counts?.mediaFiles ?? 0} 个素材{result.manifest?.counts?.evolutionFiles != null ? `、${result.manifest.counts.evolutionFiles} 个进化记忆文件` : ''}；备份在 {result.backupPath}</span></div><button className="button secondary-button" onClick={() => window.location.reload()}>刷新页面</button></div>}
+    {confirming && <ConfirmDialog title="用迁移包覆盖当前数据？" description="当前 SQLite、文章素材与写稿进化记忆会被迁移包替换。导入前会自动备份，但新数据会立即生效。" confirmLabel="导入并覆盖" busy={importing} onCancel={() => setConfirming(false)} onConfirm={runImport} />}
   </section>;
 }
 
