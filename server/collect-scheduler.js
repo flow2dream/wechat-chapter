@@ -1,5 +1,7 @@
 // 定时采集：服务运行期间按固定间隔触发公众号后台采集。
 // 采集器本身负责登录态、翻页和保存；这里只负责调度、防重入和记录最近一次结果。
+import { normalizeCollectionDays, normalizeCollectionLimit } from './wechat/collection.mjs';
+
 const DEFAULT_INTERVAL_MINUTES = 60;
 const DEFAULT_PAGE_TYPE = 'published';
 /** 定时自动更新默认只刷新「最近 N 天发布」的文章。 */
@@ -35,14 +37,16 @@ export function createCollectionScheduler({
   let running = false;
   let lastRun = null;
   let nextRunAt = null;
+  let collectDays = days;
+  let collectLimit = limit;
 
   function getStatus() {
     return {
       enabled: active,
       intervalMinutes: intervalMs ? intervalMs / 60_000 : 0,
       pageType,
-      days,
-      limit,
+      days: collectDays,
+      limit: collectLimit,
       running,
       lastRun,
       nextRunAt,
@@ -67,8 +71,8 @@ export function createCollectionScheduler({
     const startedAt = timestamp(now);
     try {
       const options = typeof resolveOptions === 'function'
-        ? resolveOptions({ pageType, days, limit })
-        : { pageType, days, limit };
+        ? resolveOptions({ pageType, days: collectDays, limit: collectLimit })
+        : { pageType, days: collectDays, limit: collectLimit };
       await collector.startCollection({ ...options, save });
       const collection = typeof collector.waitForCollection === 'function'
         ? await collector.waitForCollection()
@@ -129,6 +133,17 @@ export function createCollectionScheduler({
     return getStatus();
   }
 
+  function setScope(scope = {}) {
+    if ('days' in scope) {
+      collectDays = normalizeCollectionDays(scope.days);
+    }
+    if ('limit' in scope) {
+      collectLimit = normalizeCollectionLimit(scope.limit);
+    }
+    logger?.info?.('wechat', '定时采集范围已更新', `最近 ${collectDays ?? '全部'} 天 · 篇数 ${collectLimit ?? '不限'}`);
+    return getStatus();
+  }
+
   function start() {
     if (!active || timer) return getStatus();
     started = true;
@@ -148,5 +163,5 @@ export function createCollectionScheduler({
     return getStatus();
   }
 
-  return { start, stop, run, setIntervalMinutes, status: getStatus };
+  return { start, stop, run, setIntervalMinutes, setScope, status: getStatus };
 }

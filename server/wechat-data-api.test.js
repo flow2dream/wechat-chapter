@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listWechatArticles, latestMetricValue, wechatOverview, dailyTrend, wechatArticleDetail } from './wechat-data.js';
+import { collectMetricChanges, listWechatArticles, latestMetricValue, wechatOverview, dailyTrend, wechatArticleDetail } from './wechat-data.js';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -56,6 +56,19 @@ test('latestMetricValue ignores daily periods and picks the cumulative count', (
   assert.equal(latestMetricValue(record.metrics, 'reads'), 1200);
   assert.equal(latestMetricValue(record.metrics, 'readers'), 900);
   assert.equal(latestMetricValue(record.metrics, 'favorites'), null);
+});
+
+test('collectMetricChanges reports readable from-to diffs', () => {
+  const previous = [{ name: '阅读次数', value: 10, unit: '次', period: 'total' }];
+  const next = [
+    { name: '阅读次数', value: 18, unit: '次', period: 'total' },
+    { name: '点赞次数', value: 2, unit: '次', period: 'total' },
+  ];
+  const changes = collectMetricChanges(previous, next);
+  assert.deepEqual(changes, [
+    { field: 'reads', label: '阅读量', from: 10, to: 18 },
+    { field: 'likes', label: '点赞', from: null, to: 2 },
+  ]);
 });
 
 test('listWechatArticles sorts by reads, filters drafts and paginates', () => {

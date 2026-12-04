@@ -1,10 +1,13 @@
 import { aggregateWechatDays } from './wechat-daily.js';
 import { isWechatArticleTitle } from './wechat-content-filter.js';
+import { collectMetricChanges } from './wechat-data.js';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { wechatArticleIdentity, wechatContentIdentityKeys } from './wechat-sync.js';
+
+const MAX_RUN_CHANGES = 100;
 
 const dbPath = resolve(process.env.DATA_DIR ?? 'data', 'publisher.sqlite');
 mkdirSync(dirname(dbPath), { recursive: true });const db = new DatabaseSync(dbPath);
@@ -490,6 +493,7 @@ export const store = {
       insertedCount: 0,
       updatedCount: 0,
       skippedCount: 0,
+      changes: [],
       createdAt,
     };
     db.exec('BEGIN IMMEDIATE');
@@ -585,8 +589,31 @@ export const store = {
           ON CONFLICT(content_id, run_id) DO UPDATE SET data = excluded.data, captured_at = excluded.captured_at`)
           .run(randomUUID(), id, runId, JSON.stringify(snapshotData), snapshotCapturedAt, createdAt);
         if (savedContentIds.has(id)) { run.skippedCount += 1; run.itemCount -= 1; }
-        else if (existing) run.updatedCount += 1;
-        else run.insertedCount += 1;
+        else if (existing) {
+          run.updatedCount += 1;
+          const metrics = collectMetricChanges(existing.data?.metrics, data.metrics);
+          if (metrics.length && run.changes.length < MAX_RUN_CHANGES) {
+            run.changes.push({
+              action: 'updated',
+              contentId: id,
+              title: data.title || item.title || '',
+              url: data.url || item.url || '',
+              metrics,
+            });
+          }
+        } else {
+          run.insertedCount += 1;
+          const metrics = collectMetricChanges([], data.metrics);
+          if (metrics.length && run.changes.length < MAX_RUN_CHANGES) {
+            run.changes.push({
+              action: 'inserted',
+              contentId: id,
+              title: data.title || item.title || '',
+              url: data.url || item.url || '',
+              metrics,
+            });
+          }
+        }
         savedContentIds.add(id);
       }
       db.prepare('INSERT INTO wechat_sync_runs (id, data, created_at) VALUES (?, ?, ?)').run(runId, JSON.stringify(run), createdAt);

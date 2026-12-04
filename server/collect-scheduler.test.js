@@ -144,3 +144,21 @@ test('scheduler can be enabled from a disabled startup by setting an interval an
   assert.equal(started.nextRunAt, '2026-12-01T00:30:00.000Z');
   scheduler.stop();
 });
+
+test('scheduler can update collection days scope', async () => {
+  const collector = fakeCollector();
+  const scheduler = createCollectionScheduler({
+    collector,
+    save: async () => {},
+    intervalMinutes: 60,
+    days: 3,
+    logger: null,
+  });
+
+  assert.equal(scheduler.status().days, 3);
+  const updated = scheduler.setScope({ days: 7 });
+  assert.equal(updated.days, 7);
+  await scheduler.run('test');
+  assert.equal(collector.calls[0].days, 7);
+  assert.throws(() => scheduler.setScope({ days: 0 }), /1 到 3650/);
+});
