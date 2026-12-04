@@ -4,7 +4,7 @@ name: wechat-data-console
 services:
   wechat-data:
     build: .
-    image: wechat-data-console:${IMAGE_TAG:-2.1.55}
+    image: wechat-data-console:${IMAGE_TAG:-2.1.56}
     container_name: wechat-data-console
     restart: unless-stopped
     env_file:
