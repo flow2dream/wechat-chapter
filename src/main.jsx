@@ -1012,10 +1012,6 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
   const last = automation?.lastRun;
   const recentRuns = useMemo(() => (Array.isArray(runs) ? runs : []).slice(0, 10), [runs]);
   const [pageTypeOption, setPageTypeOption] = useState('published');
-  const [rangeMode, setRangeMode] = useState(hasArticles ? 'days' : 'all');
-  const [rangeTouched, setRangeTouched] = useState(false);
-  const [recentCount, setRecentCount] = useState(10);
-  const [recentDays, setRecentDays] = useState(3);
   const importInputRef = useRef(null);
   const [scheduleValue, setScheduleValue] = useState('60');
   const [scheduleUnit, setScheduleUnit] = useState('minutes');
@@ -1023,10 +1019,6 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [scheduleError, setScheduleError] = useState('');
   const [expandedRunId, setExpandedRunId] = useState(null);
-  useEffect(() => {
-    if (rangeTouched) return;
-    setRangeMode(hasArticles ? 'days' : 'all');
-  }, [hasArticles, rangeTouched]);
   useEffect(() => {
     const minutes = Number(automation?.intervalMinutes);
     if (!Number.isFinite(minutes) || minutes <= 0) return;
@@ -1044,16 +1036,12 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
   const validScheduleDays = Number.isInteger(Number(scheduleDays)) && Number(scheduleDays) >= 1 && Number(scheduleDays) <= 3650;
   const loggedIn = Boolean(status?.loggedIn);
   const isFirstCollection = !hasArticles;
-  const selectedLimit = !isFirstCollection && rangeMode === 'count' ? Number(recentCount) : null;
-  const selectedDays = !isFirstCollection && rangeMode === 'days' ? Number(recentDays) : null;
-  const rangeOptions = { days: selectedDays, limit: selectedLimit };
-  const scopeLabel = selectedDays
-    ? `最近 ${selectedDays} 天`
-    : selectedLimit
-      ? `最近 ${selectedLimit} 篇`
-      : (isFirstCollection ? '首次全量' : '全部历史');
-  const invalidManualRange = (!isFirstCollection && rangeMode === 'count' && (!Number.isInteger(selectedLimit) || selectedLimit < 1))
-    || (!isFirstCollection && rangeMode === 'days' && (!Number.isInteger(selectedDays) || selectedDays < 1));
+  const selectedDays = isFirstCollection ? null : Number(scheduleDays);
+  const rangeOptions = { days: selectedDays, limit: null };
+  const scopeLabel = isFirstCollection
+    ? '首次全量'
+    : (validScheduleDays ? `最近 ${selectedDays} 天` : '范围无效');
+  const invalidManualRange = !isFirstCollection && !validScheduleDays;
   const progressLabel = {
     connecting: '正在连接已登录的公众号会话', navigating: '正在后台定位文章列表', loading_list: '正在等待文章列表加载',
     reading: `正在读取第 ${progress?.page ?? 0} 屏`, saving: `正在保存 ${progress?.saved ?? 0} / ${progress?.items ?? 0} 篇`, complete: '采集完成，正在刷新数据',
@@ -1064,43 +1052,41 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
     setSavingSchedule(true); setScheduleError('');
     try {
       const saved = await onSaveSchedule({ intervalMinutes: totalMinutes, days: Number(scheduleDays) });
-      notify?.(`定时采集已改为每 ${formatInterval(saved.intervalMinutes)} · 最近 ${saved.days ?? scheduleDays} 天`);
+      notify?.(`采集范围已改为最近 ${saved.days ?? scheduleDays} 天 · 每 ${formatInterval(saved.intervalMinutes)}`);
     } catch (saveError) { setScheduleError(saveError.message); }
     finally { setSavingSchedule(false); }
   };
   return <div className="sync-page">
     <SectionTitle title="数据采集" action={<div className="wechat-toolbar-actions"><button className="button secondary-button" onClick={onRefresh} disabled={busy}><RefreshCw size={14} />刷新</button><button className="button secondary-button" onClick={() => importInputRef.current?.click()} disabled={busy}><Upload size={14} />导入</button><input ref={importInputRef} type="file" accept=".csv,.xlsx,.xls" hidden onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) onImportCsv(file, pageTypeOption, rangeOptions); }} /><button className="button primary-button" onClick={() => onSync(pageTypeOption, rangeOptions)} disabled={!status.supported || busy || !loggedIn || invalidManualRange}>{busy ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}{hasArticles ? '更新数据' : '开始采集'}</button></div>} />
-    <div className="sync-setup-grid">
-      <section className="settings-section sync-card" aria-label="本次采集或导入范围">
-        <div className="settings-heading"><div><h2>采集范围</h2><p>可按最近天数或篇数采集，也可拉全部历史。</p></div></div>
-        <div className="collection-bar articles-control-bar sync-collect-bar">
-          <label className="collection-bar-field"><span>范围</span><select className="wechat-page-type" aria-label="本次采集或导入范围" value={pageTypeOption} onChange={event => setPageTypeOption(event.target.value)} disabled={!status.supported || busy}><option value="published">已发表文章</option><option value="">自动识别</option></select></label>
-          <div className="collection-bar-field"><span>数量</span><div className="wechat-range-control" role="group" aria-label="采集数量范围">
-            <button type="button" className={(isFirstCollection || rangeMode === 'all') ? 'selected' : ''} onClick={() => { setRangeTouched(true); setRangeMode('all'); }} aria-pressed={isFirstCollection || rangeMode === 'all'} disabled={busy || isFirstCollection}>全部</button>
-            <button type="button" className={!isFirstCollection && rangeMode === 'days' ? 'selected' : ''} onClick={() => { setRangeTouched(true); setRangeMode('days'); }} aria-pressed={!isFirstCollection && rangeMode === 'days'} disabled={busy || isFirstCollection}>近几天</button>
-            <button type="button" className={!isFirstCollection && rangeMode === 'count' ? 'selected' : ''} onClick={() => { setRangeTouched(true); setRangeMode('count'); }} aria-pressed={!isFirstCollection && rangeMode === 'count'} disabled={busy || isFirstCollection}>最近篇数</button>
-            {!isFirstCollection && rangeMode === 'days' && <><input aria-label="最近天数" type="number" min="1" max="3650" step="1" value={recentDays} onChange={event => setRecentDays(Math.max(1, Math.min(3650, Number(event.target.value) || 1)))} disabled={busy} /><span>天</span></>}
-            {!isFirstCollection && rangeMode === 'count' && <><input aria-label="最近篇数" type="number" min="1" max="1000" step="1" value={recentCount} onChange={event => setRecentCount(Math.max(1, Math.min(1000, Number(event.target.value) || 1)))} disabled={busy} /><span>篇</span></>}
-          </div></div>
+    <section className="settings-section sync-card sync-collect-schedule" aria-label="采集范围与定时">
+      <div className="settings-heading">
+        <div>
+          <h2>采集范围与定时</h2>
+          <p>手动更新与定时采集共用同一天数；登录有效时按间隔自动拉取。</p>
         </div>
-        {isFirstCollection ? <p className="settings-data-note sync-hint">首次将拉取全部历史。</p> : null}
-        {!loggedIn && <div className="sync-login-hint"><CircleHelp size={14} /><span>需先扫码登录后再采集</span><button type="button" className="text-action" onClick={onOpenAdmin}>去扫码登录<ChevronRight size={14} /></button></div>}
-      </section>
-      <section className="settings-section sync-card" aria-label="定时采集">
-        <div className="settings-heading"><div><h2>定时采集</h2><p>登录有效时按间隔自动更新指定天数内发布的文章。</p></div><span className={`account-state ${automation?.enabled ? 'is-connected' : ''} ${collectionRunning ? 'is-running' : ''}`}><i />{automation?.enabled ? (collectionRunning ? '采集中' : '定时已开') : '定时未开'}</span></div>
-        <div className="sync-schedule-bar">
-          <span className="sync-schedule-meta">下次 {automation?.nextRunAt ? formatDate(automation.nextRunAt) : '—'}</span>
-          <div className="schedule-editor-controls sync-schedule-controls">
-            <span>最近</span>
-            <input aria-label="定时采集天数" type="number" min="1" max="3650" step="1" value={scheduleDays} disabled={savingSchedule} onChange={event => setScheduleDays(Math.max(1, Math.min(3650, Number(event.target.value) || 1)))} />
-            <span>天 · 每</span>
-            <input aria-label="采集间隔" type="number" min="1" step="1" value={scheduleValue} disabled={savingSchedule} onChange={event => setScheduleValue(event.target.value)} />
-            <select aria-label="间隔单位" value={scheduleUnit} disabled={savingSchedule} onChange={event => setScheduleUnit(event.target.value)}><option value="minutes">分钟</option><option value="hours">小时</option><option value="days">天</option></select>
-            <button className="button secondary-button" onClick={saveSchedule} disabled={savingSchedule || !validInterval || !validScheduleDays}>{savingSchedule ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}保存</button>
-          </div>
+        <span className={`account-state ${automation?.enabled ? 'is-connected' : ''} ${collectionRunning ? 'is-running' : ''}`}><i />{automation?.enabled ? (collectionRunning ? '采集中' : '定时已开') : '定时未开'}</span>
+      </div>
+      <div className="sync-schedule-bar">
+        <label className="collection-bar-field sync-page-type-field">
+          <span>类型</span>
+          <select className="wechat-page-type" aria-label="采集内容类型" value={pageTypeOption} onChange={event => setPageTypeOption(event.target.value)} disabled={!status.supported || busy}>
+            <option value="published">已发表文章</option>
+            <option value="">自动识别</option>
+          </select>
+        </label>
+        <div className="schedule-editor-controls sync-schedule-controls">
+          <span>最近</span>
+          <input aria-label="采集天数" type="number" min="1" max="3650" step="1" value={scheduleDays} disabled={savingSchedule || busy || isFirstCollection} onChange={event => setScheduleDays(Math.max(1, Math.min(3650, Number(event.target.value) || 1)))} />
+          <span>天 · 每</span>
+          <input aria-label="采集间隔" type="number" min="1" step="1" value={scheduleValue} disabled={savingSchedule} onChange={event => setScheduleValue(event.target.value)} />
+          <select aria-label="间隔单位" value={scheduleUnit} disabled={savingSchedule} onChange={event => setScheduleUnit(event.target.value)}><option value="minutes">分钟</option><option value="hours">小时</option><option value="days">天</option></select>
+          <button className="button secondary-button" onClick={saveSchedule} disabled={savingSchedule || !validInterval || !validScheduleDays}>{savingSchedule ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}保存</button>
         </div>
-      </section>
-    </div>
+        <span className="sync-schedule-meta">下次 {automation?.nextRunAt ? formatDate(automation.nextRunAt) : '—'}</span>
+      </div>
+      {isFirstCollection ? <p className="settings-data-note sync-hint">首次将拉取全部历史；之后手动与定时都按上方「最近 N 天」。</p> : <p className="settings-data-note sync-hint">「更新数据」与定时任务都使用最近 {scheduleDays} 天。</p>}
+      {!loggedIn && <div className="sync-login-hint"><CircleHelp size={14} /><span>需先扫码登录后再采集</span><button type="button" className="text-action" onClick={onOpenAdmin}>去扫码登录<ChevronRight size={14} /></button></div>}
+    </section>
     {(collectionRunning || (busy && progress)) ? <CollectionLive collection={status?.collection?.status === 'running' ? status.collection : { status: 'running', ...(progress || {}) }} automation={automation} scopeLabel={scopeLabel} /> : busy ? <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{progressLabel}</strong><span className="wechat-progress-scope">范围：{scopeLabel}</span></div><div className="wechat-progress-track"><i /></div></section> : null}
     {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{formatCollectError(error)}</span></div>}
     {scheduleError && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{scheduleError}</span></div>}
