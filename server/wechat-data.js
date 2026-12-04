@@ -75,11 +75,15 @@ const timeValue = value => {
 };
 
 const sorters = {
-  reads: (left, right) => (right.reads ?? right.readers ?? -1) - (left.reads ?? left.readers ?? -1),
-  title: (left, right) => String(left.title).localeCompare(String(right.title), 'zh-CN'),
-  // 无发布时间的沉底，避免「今天」未解析时顶到列表最前。
-  published: (left, right) => timeValue(right.publishedAt) - timeValue(left.publishedAt),
-  captured: (left, right) => timeValue(right.lastSeenAt) - timeValue(left.lastSeenAt),
+  reads: (left, right) => (right.reads ?? right.readers ?? -1) - (left.reads ?? left.readers ?? -1)
+    || timeValue(right.publishedAt) - timeValue(left.publishedAt),
+  title: (left, right) => String(left.title).localeCompare(String(right.title), 'zh-CN')
+    || String(right.id).localeCompare(String(left.id)),
+  // 无发布时间的沉底；同日再按采集时间，避免刷新后顺序乱跳。
+  published: (left, right) => timeValue(right.publishedAt) - timeValue(left.publishedAt)
+    || timeValue(right.lastSeenAt) - timeValue(left.lastSeenAt),
+  captured: (left, right) => timeValue(right.lastSeenAt) - timeValue(left.lastSeenAt)
+    || timeValue(right.publishedAt) - timeValue(left.publishedAt),
 };
 
 export function listWechatArticles(store, { query = '', pageType = '', accountId = '', sort = 'published', minReads = 0, limit = 20, offset = 0 } = {}) {

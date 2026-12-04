@@ -1010,21 +1010,28 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
   };
   return <div className="sync-page">
     <SectionTitle title="数据采集" action={<div className="wechat-toolbar-actions"><button className="button secondary-button" onClick={onRefresh} disabled={busy}><RefreshCw size={14} />刷新</button><button className="button secondary-button" onClick={() => importInputRef.current?.click()} disabled={busy}><Upload size={14} />导入</button><input ref={importInputRef} type="file" accept=".csv,.xlsx,.xls" hidden onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) onImportCsv(file, pageTypeOption, rangeOptions); }} /><button className="button primary-button" onClick={() => onSync(pageTypeOption, rangeOptions)} disabled={!status.supported || busy || !loggedIn || (rangeMode === 'recent' && !isFirstCollection && (!Number.isInteger(selectedLimit) || selectedLimit < 1))}>{busy ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}{hasArticles ? '更新数据' : '开始采集'}</button></div>} />
-    <div className="collection-bar articles-control-bar sync-collect-bar" aria-label="本次采集或导入范围">
-      <label className="collection-bar-field"><span>范围</span><select className="wechat-page-type" aria-label="本次采集或导入范围" value={pageTypeOption} onChange={event => setPageTypeOption(event.target.value)} disabled={!status.supported || busy}><option value="published">已发表文章</option><option value="">自动识别</option></select></label>
-      <div className="collection-bar-field"><span>数量</span><div className="wechat-range-control" role="group" aria-label="采集数量范围"><button type="button" className={(isFirstCollection || rangeMode === 'all') ? 'selected' : ''} onClick={() => { setRangeTouched(true); setRangeMode('all'); }} aria-pressed={isFirstCollection || rangeMode === 'all'} disabled={busy || isFirstCollection}>全部</button><button type="button" className={!isFirstCollection && rangeMode === 'recent' ? 'selected' : ''} onClick={() => { setRangeTouched(true); setRangeMode('recent'); }} aria-pressed={!isFirstCollection && rangeMode === 'recent'} disabled={busy || isFirstCollection}>最近</button>{!isFirstCollection && rangeMode === 'recent' && <><input aria-label="最近篇数" type="number" min="1" max="1000" step="1" value={recentCount} onChange={event => setRecentCount(Math.max(1, Math.min(1000, Number(event.target.value) || 1)))} disabled={busy} /><span>篇</span></>}</div></div>
-      {isFirstCollection ? <div className="collection-login-hint"><CircleHelp size={14} /><span>首次将拉取全部历史</span></div> : null}
-      {!loggedIn && <div className="collection-login-hint"><CircleHelp size={14} /><span>需先扫码</span><button type="button" className="text-action" onClick={onOpenAdmin}>去扫码登录<ChevronRight size={14} /></button></div>}
-    </div>
-    <div className="sync-schedule-bar" aria-label="定时采集">
-      <span className={`account-state ${automation?.enabled ? 'is-connected' : ''} ${collectionRunning ? 'is-running' : ''}`}><i />{automation?.enabled ? (collectionRunning ? '采集中' : '定时已开') : '定时未开'}</span>
-      <span className="sync-schedule-meta">下次 {automation?.nextRunAt ? formatDate(automation.nextRunAt) : '—'}</span>
-      <div className="schedule-editor-controls sync-schedule-controls">
-        <span>每</span>
-        <input aria-label="采集间隔" type="number" min="1" step="1" value={scheduleValue} disabled={savingSchedule} onChange={event => setScheduleValue(event.target.value)} />
-        <select aria-label="间隔单位" value={scheduleUnit} disabled={savingSchedule} onChange={event => setScheduleUnit(event.target.value)}><option value="minutes">分钟</option><option value="hours">小时</option><option value="days">天</option></select>
-        <button className="button secondary-button" onClick={saveSchedule} disabled={savingSchedule || !validInterval}>{savingSchedule ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}保存</button>
-      </div>
+    <div className="sync-setup-grid">
+      <section className="settings-section sync-card" aria-label="本次采集或导入范围">
+        <div className="settings-heading"><div><h2>采集范围</h2><p>选择页面类型与篇数后开始采集或导入。</p></div></div>
+        <div className="collection-bar articles-control-bar sync-collect-bar">
+          <label className="collection-bar-field"><span>范围</span><select className="wechat-page-type" aria-label="本次采集或导入范围" value={pageTypeOption} onChange={event => setPageTypeOption(event.target.value)} disabled={!status.supported || busy}><option value="published">已发表文章</option><option value="">自动识别</option></select></label>
+          <div className="collection-bar-field"><span>数量</span><div className="wechat-range-control" role="group" aria-label="采集数量范围"><button type="button" className={(isFirstCollection || rangeMode === 'all') ? 'selected' : ''} onClick={() => { setRangeTouched(true); setRangeMode('all'); }} aria-pressed={isFirstCollection || rangeMode === 'all'} disabled={busy || isFirstCollection}>全部</button><button type="button" className={!isFirstCollection && rangeMode === 'recent' ? 'selected' : ''} onClick={() => { setRangeTouched(true); setRangeMode('recent'); }} aria-pressed={!isFirstCollection && rangeMode === 'recent'} disabled={busy || isFirstCollection}>最近</button>{!isFirstCollection && rangeMode === 'recent' && <><input aria-label="最近篇数" type="number" min="1" max="1000" step="1" value={recentCount} onChange={event => setRecentCount(Math.max(1, Math.min(1000, Number(event.target.value) || 1)))} disabled={busy} /><span>篇</span></>}</div></div>
+        </div>
+        {isFirstCollection ? <p className="settings-data-note sync-hint">首次将拉取全部历史。</p> : null}
+        {!loggedIn && <div className="sync-login-hint"><CircleHelp size={14} /><span>需先扫码登录后再采集</span><button type="button" className="text-action" onClick={onOpenAdmin}>去扫码登录<ChevronRight size={14} /></button></div>}
+      </section>
+      <section className="settings-section sync-card" aria-label="定时采集">
+        <div className="settings-heading"><div><h2>定时采集</h2><p>登录有效时按间隔自动更新。</p></div><span className={`account-state ${automation?.enabled ? 'is-connected' : ''} ${collectionRunning ? 'is-running' : ''}`}><i />{automation?.enabled ? (collectionRunning ? '采集中' : '定时已开') : '定时未开'}</span></div>
+        <div className="sync-schedule-bar">
+          <span className="sync-schedule-meta">下次 {automation?.nextRunAt ? formatDate(automation.nextRunAt) : '—'}</span>
+          <div className="schedule-editor-controls sync-schedule-controls">
+            <span>每</span>
+            <input aria-label="采集间隔" type="number" min="1" step="1" value={scheduleValue} disabled={savingSchedule} onChange={event => setScheduleValue(event.target.value)} />
+            <select aria-label="间隔单位" value={scheduleUnit} disabled={savingSchedule} onChange={event => setScheduleUnit(event.target.value)}><option value="minutes">分钟</option><option value="hours">小时</option><option value="days">天</option></select>
+            <button className="button secondary-button" onClick={saveSchedule} disabled={savingSchedule || !validInterval}>{savingSchedule ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}保存</button>
+          </div>
+        </div>
+      </section>
     </div>
     {(collectionRunning || (busy && progress)) ? <CollectionLive collection={status?.collection?.status === 'running' ? status.collection : { status: 'running', ...(progress || {}) }} automation={automation} scopeLabel={scopeLabel} /> : busy ? <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{progressLabel}</strong><span className="wechat-progress-scope">范围：{scopeLabel}</span></div><div className="wechat-progress-track"><i /></div></section> : null}
     {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{formatCollectError(error)}</span></div>}
@@ -1382,6 +1389,11 @@ function MediaPage({ notify }) {
             <div className="empty-icon"><ImageIcon size={22} /></div>
             <strong>{showingCovers ? '还没有封面' : '还没有正文图片'}</strong>
             <span>{showingCovers ? '上传后可在待审核页直接选用。' : '上传 PNG/JPEG 后可插入待审核正文。'}</span>
+            <label className={`button primary-button cover-upload-button media-empty-upload ${uploadBusy ? 'is-busy' : ''}`}>
+              {uploadBusy ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}
+              {uploadBusy ? '上传中…' : (showingCovers ? '上传封面' : '上传图片')}
+              <input type="file" accept="image/png,image/jpeg" hidden disabled={Boolean(busy)} onChange={showingCovers ? uploadCover : uploadBody} />
+            </label>
           </div>}
     </div>
     {preview && <div className="media-lightbox" role="dialog" aria-modal="true" aria-label="图片预览" onMouseDown={event => { if (event.target === event.currentTarget) setPreviewIndex(-1); }}>
@@ -1813,7 +1825,8 @@ function EvolutionMemoryPage({ notify }) {
             <div className="empty-state evolution-empty">
               <div className="empty-icon"><TrendingUp size={22} /></div>
               <strong>还没有进化记忆</strong>
-              <span>写稿 Agent 完成近作落盘与表现复盘后，内容会出现在这里（<code>/data/article-evolution</code>）。</span>
+              <span>写稿 Agent 完成近作落盘与表现复盘后，内容会出现在这里。</span>
+              <code className="evolution-empty-path">/data/article-evolution</code>
             </div>
           ) : null}
           {!emptyAll && tab === 'published' ? (
@@ -2411,6 +2424,18 @@ function LogsPage() {
   const visible = hideNoise
     ? items.filter(item => !(item.source === 'http' && item.level === 'info' && /→\s*(2\d\d|304)\b/.test(String(item.message ?? ''))))
     : items;
+  const collapsed = useMemo(() => {
+    const groups = [];
+    for (const item of visible) {
+      const prev = groups.at(-1);
+      if (prev && prev.message === item.message && prev.level === item.level && prev.source === item.source) {
+        prev.count += 1;
+        continue;
+      }
+      groups.push({ ...item, count: 1 });
+    }
+    return groups;
+  }, [visible]);
   const clearAll = async () => {
     setClearing(true);
     try { await api('/logs', { method: 'DELETE' }); setConfirmClear(false); await load(); }
@@ -2419,9 +2444,14 @@ function LogsPage() {
   };
   return <div className="logs-page">
     <SectionTitle title="运行日志" subtitle="默认隐藏成功的 HTTP 轮询噪音" action={<button className="button secondary-button" onClick={load} disabled={loading}>{loading ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}刷新</button>} />
-    <div className="log-toolbar"><div className="segmented">{levels.map(item => <button key={item} className={level === item ? 'selected' : ''} onClick={() => setLevel(item)}>{item === '全部' ? '全部' : levelLabels[item]}</button>)}</div><label className="inline-search"><Search size={15} /><input aria-label="搜索日志" value={keyword} onChange={event => setKeyword(event.target.value)} placeholder="搜索日志内容" /></label><label className="log-noise-toggle"><input type="checkbox" checked={hideNoise} onChange={event => setHideNoise(event.target.checked)} />隐藏成功请求</label><button className="button danger-button" onClick={() => setConfirmClear(true)} disabled={!items.length}><X size={14} />清空日志</button></div>
+    <div className="log-toolbar">
+      <div className="segmented">{levels.map(item => <button key={item} className={level === item ? 'selected' : ''} onClick={() => setLevel(item)}>{item === '全部' ? '全部' : levelLabels[item]}</button>)}</div>
+      <label className="inline-search"><Search size={15} /><input aria-label="搜索日志" value={keyword} onChange={event => setKeyword(event.target.value)} placeholder="搜索日志内容" /></label>
+      <label className="log-noise-toggle"><input type="checkbox" checked={hideNoise} onChange={event => setHideNoise(event.target.checked)} />隐藏成功请求</label>
+      <button className="button secondary-button danger-quiet log-clear-button" onClick={() => setConfirmClear(true)} disabled={!items.length}><X size={14} />清空日志</button>
+    </div>
     {error && <p className="article-page-note" role="alert">日志加载失败：{error}</p>}
-    <div className="log-list">{visible.map(item => <article className={`log-row log-${item.level}`} key={item.id}><time>{formatDate(item.createdAt)}</time><span className={`log-level log-level-${item.level}`}>{levelLabels[item.level] ?? item.level}</span><code className="log-source">{item.source}</code><div className="log-copy"><strong>{item.message}</strong>{item.detail && <details><summary>详情</summary><pre>{item.detail}</pre></details>}</div></article>)}{!visible.length && !loading && <div className="empty-state"><div className="empty-icon"><Terminal size={19} /></div><strong>{items.length ? '没有符合筛选的日志' : '还没有日志'}</strong><span>{items.length ? '关闭「隐藏成功请求」，或换一个级别再看。' : '开始采集或调用 API 后，这里会记录运行情况。'}</span></div>}{loading && !items.length && <div className="empty-state"><div className="empty-icon"><LoaderCircle size={19} className="spin" /></div><strong>正在加载日志…</strong></div>}</div>
+    <div className="log-list">{collapsed.map(item => <article className={`log-row log-${item.level}`} key={item.id}><time>{formatDate(item.createdAt)}</time><span className={`log-level log-level-${item.level}`}>{levelLabels[item.level] ?? item.level}</span><code className="log-source">{item.source}</code><div className="log-copy"><strong>{item.message}{item.count > 1 ? <span className="log-repeat-count"> ×{item.count}</span> : null}</strong>{item.detail && <details><summary>详情</summary><pre>{item.detail}</pre></details>}</div></article>)}{!collapsed.length && !loading && <div className="empty-state"><div className="empty-icon"><Terminal size={19} /></div><strong>{items.length ? '没有符合筛选的日志' : '还没有日志'}</strong><span>{items.length ? '关闭「隐藏成功请求」，或换一个级别再看。' : '开始采集或调用 API 后，这里会记录运行情况。'}</span></div>}{loading && !items.length && <div className="empty-state"><div className="empty-icon"><LoaderCircle size={19} className="spin" /></div><strong>正在加载日志…</strong></div>}</div>
     {confirmClear && <ConfirmDialog title="清空全部日志？" description="所有运行日志将被删除，操作不可撤销。" confirmLabel="清空日志" busy={clearing} onCancel={() => setConfirmClear(false)} onConfirm={clearAll} />}
   </div>;
 }

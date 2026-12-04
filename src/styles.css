@@ -4738,6 +4738,7 @@ code {
 .articles-page > .wechat-progress,
 .articles-page > .wechat-error,
 .sync-page > .section-title,
+.sync-page > .sync-setup-grid,
 .sync-page > .collection-bar,
 .sync-page > .sync-schedule-bar,
 .sync-page > .collection-live,
@@ -6385,5 +6386,529 @@ code {
   .mcp-field-row {
     align-items: stretch;
     flex-direction: column;
+  }
+}
+
+/* ============================================================
+   UI detail polish — equal edges, density, type, controls
+   ============================================================ */
+
+:root {
+  --control-h-md: 36px;
+  --control-h-sm: 32px;
+  --page-pad-x: 32px;
+  --page-pad-x-md: 20px;
+  --page-pad-x-sm: 16px;
+}
+
+/* Symmetric page gutters; avoid scrollbar-gutter eating one side on phone */
+.app-shell-wechat .content-wrap {
+  padding-left: var(--page-pad-x) !important;
+  padding-right: var(--page-pad-x) !important;
+  scrollbar-gutter: auto;
+}
+.app-shell-wechat .content-wrap > .page-scroll {
+  scrollbar-gutter: auto;
+}
+.app-shell-wechat .section-title {
+  min-height: 44px;
+  margin: 0 0 14px !important;
+  padding-top: 16px !important;
+  padding-bottom: 0 !important;
+  align-items: center;
+  box-sizing: border-box;
+}
+.app-shell-wechat .section-title h1 {
+  margin: 0 !important;
+  font-size: 22px !important;
+  line-height: 1.2 !important;
+}
+.app-shell-wechat .section-title p {
+  margin: 2px 0 0 !important;
+  font-size: 13px !important;
+  color: var(--muted) !important;
+}
+.app-shell-wechat .section-title > div:first-child {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 44px;
+}
+
+/* Settings: same left edge as other pages */
+.settings-page {
+  width: 100% !important;
+  max-width: none !important;
+  margin: 0 !important;
+  gap: 16px !important;
+}
+.settings-page > .section-title {
+  padding-top: 16px !important;
+}
+.settings-panel > .settings-section,
+.settings-panel > .skill-guide-section {
+  max-width: 920px;
+}
+.settings-tabs {
+  border-radius: var(--radius);
+}
+.settings-tabs button {
+  min-height: var(--control-h-sm);
+  height: var(--control-h-sm);
+  transition: background .14s ease, color .14s ease, border-color .14s ease;
+}
+.settings-panel {
+  gap: 14px !important;
+}
+.settings-heading {
+  align-items: flex-start !important;
+  flex-wrap: nowrap !important;
+  gap: 10px 12px !important;
+}
+.settings-heading > div:first-child {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.settings-heading .account-state {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  margin-top: 2px;
+}
+.settings-data-note,
+.settings-save span,
+.mcp-config-block pre,
+.skill-guide-prompt pre {
+  font-size: 12px !important;
+}
+.settings-page .settings-data-note + .settings-data-note,
+.settings-page .settings-data-note + .mcp-tool-disclosure,
+.settings-page .mcp-stdio-disclosure + .settings-data-note,
+.settings-page .settings-data-note + details {
+  margin-top: 12px !important;
+}
+.mcp-tool-disclosure {
+  margin-top: 14px !important;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+/* Buttons: two heights + one primary */
+.button {
+  min-height: var(--control-h-md) !important;
+  height: auto !important;
+  padding: 0 12px !important;
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  border-radius: var(--radius) !important;
+  transition: background .14s ease, border-color .14s ease, color .14s ease, transform .12s ease !important;
+}
+.button:hover:not(:disabled) { transform: translateY(-1px); }
+.button:active:not(:disabled) { transform: translateY(1px); }
+.primary-button {
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
+  color: #fff !important;
+}
+.primary-button:hover:not(:disabled) {
+  background: var(--green-dark) !important;
+  border-color: var(--green-dark) !important;
+}
+.secondary-button {
+  background: #fff !important;
+  border-color: var(--line-strong) !important;
+  color: var(--ink) !important;
+}
+.app-shell-wechat .wechat-toolbar-actions .button,
+.app-shell-wechat .section-action .button,
+.skills-reader-actions .button,
+.media-gallery-editor-actions .button,
+.button.button-sm {
+  min-height: var(--control-h-sm) !important;
+  padding: 0 10px !important;
+  font-size: 12px !important;
+}
+.danger-button,
+.button.danger-quiet,
+.log-clear-button {
+  color: #8a4b44 !important;
+  border-color: var(--line-strong) !important;
+  background: #fff !important;
+}
+.danger-button:hover:not(:disabled),
+.button.danger-quiet:hover:not(:disabled),
+.log-clear-button:hover:not(:disabled) {
+  color: #7a3530 !important;
+  background: #faf4f3 !important;
+  border-color: #d4b5b0 !important;
+}
+.log-toolbar {
+  gap: 10px 12px !important;
+}
+.log-clear-button {
+  margin-left: auto;
+}
+.log-repeat-count {
+  margin-left: 6px;
+  color: var(--muted);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.log-copy details > summary {
+  color: var(--accent);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* Type floor: muted helpers ≥ 12px */
+.nav-heading {
+  color: #c4c5c9 !important;
+  font-size: 12px !important;
+  font-weight: 500 !important;
+  letter-spacing: 0.06em !important;
+}
+.collection-bar-field > span,
+.trend-control-label,
+.trend-range-line,
+.trend-coverage-note,
+.chart-footnote,
+.chart-hint,
+.articles-summary-bar,
+.article-summary-inline,
+.media-toolbar-hint,
+.account-state,
+.sidebar-note,
+.sync-schedule-meta {
+  font-size: 12px !important;
+}
+.trend-chart .chart-axis-label,
+.trend-chart .chart-point-label,
+.chart-break-label {
+  font-size: 11px !important;
+}
+.create-task {
+  border-color: #4a4c55 !important;
+  background: #1a1c22 !important;
+}
+.create-task:hover {
+  border-color: var(--accent) !important;
+  background: #22242c !important;
+}
+.nav-item {
+  transition: background .14s ease, color .14s ease;
+}
+.nav-item svg {
+  width: 17px;
+  height: 17px;
+  stroke-width: 1.75;
+}
+
+/* Articles toolbar: search left, sort right */
+.articles-page .article-toolbar {
+  display: flex !important;
+  align-items: center;
+  gap: 10px;
+  justify-content: flex-start;
+  margin: 0 0 10px !important;
+}
+.articles-page .article-toolbar .inline-search {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 420px;
+  margin-left: 0 !important;
+}
+.articles-page .article-toolbar .sort-select {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+/* Review empty: no nested card border */
+.review-page .review-list-panel .review-empty,
+.review-page .review-preview-panel .review-empty {
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  min-height: 220px !important;
+}
+.review-page .review-preview-panel:has(> .review-empty) {
+  background: var(--canvas) !important;
+}
+@media (min-width: 981px) {
+  .review-page .review-layout:has(.review-list-panel .review-empty):has(.review-preview-panel > .review-empty) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, .85fr);
+  }
+}
+
+/* Sync: two cards + content-sized table */
+.sync-setup-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.sync-card .collection-bar,
+.sync-card .sync-collect-bar {
+  border: 0 !important;
+  background: transparent !important;
+  padding: 0 !important;
+  box-shadow: none !important;
+}
+.sync-card .sync-schedule-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.sync-login-hint,
+.sync-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  background: var(--canvas);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.sync-login-hint .text-action {
+  color: var(--accent);
+}
+.sync-page-body > .sync-run-table,
+.sync-page-body > .empty-state {
+  flex: 0 1 auto !important;
+  min-height: 0 !important;
+  max-height: none;
+}
+.sync-run-table {
+  height: auto !important;
+}
+
+/* Skills: scrollable tabs/actions with edge fade */
+.skills-file-toolbar {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+.agent-panel-tabs {
+  position: relative;
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 28px), transparent);
+  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 28px), transparent);
+}
+.agent-panel-tabs button {
+  flex: 0 0 auto;
+}
+.skills-reader-actions {
+  width: 100%;
+  margin-left: 0 !important;
+  flex-wrap: wrap !important;
+  overflow: visible !important;
+  gap: 8px !important;
+}
+
+/* Media / evolution empty */
+.media-page-stack:has(.media-body-empty) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: min(52vh, 420px);
+}
+.media-body-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  border: 0 !important;
+  background: transparent !important;
+  min-height: 0 !important;
+  padding: 24px 16px !important;
+}
+.media-empty-upload {
+  margin-top: 8px;
+  cursor: pointer;
+}
+.media-toolbar {
+  align-items: center !important;
+  min-height: 0 !important;
+  padding: 12px 14px !important;
+}
+.media-toolbar-hint {
+  color: var(--muted);
+  line-height: 1.5;
+  max-width: 48ch;
+  font-size: 12px !important;
+}
+.evolution-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.evolution-empty-path {
+  display: inline-block;
+  margin-top: 4px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+/* Chart chrome density */
+.trend-focus strong {
+  font-size: 28px !important;
+  letter-spacing: var(--display-tracking);
+}
+.trend-focus-meta,
+.trend-focus small {
+  font-size: 12px !important;
+}
+.trend-toolbar-structured {
+  margin-bottom: 4px !important;
+}
+.trend-range-line {
+  display: none !important;
+}
+
+/* Page enter / list hover */
+.wechat-page,
+.sync-page,
+.logs-page,
+.settings-page,
+.wechat-admin-page {
+  animation: page-enter .18s ease;
+}
+@keyframes page-enter {
+  from { opacity: .72; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+.data-article-row,
+.review-item,
+.sync-run-row,
+.log-row,
+.media-gallery-tile,
+.skills-rail-item {
+  transition: background .14s ease, border-color .14s ease, transform .14s ease;
+}
+.data-article-row:hover,
+.review-item:hover,
+.skills-rail-item:hover {
+  transform: translateY(-1px);
+}
+
+@media (max-width: 980px) {
+  .app-shell-wechat .content-wrap {
+    padding-left: var(--page-pad-x-md) !important;
+    padding-right: var(--page-pad-x-md) !important;
+  }
+  .sync-setup-grid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 720px) {
+  .app-shell-wechat .content-wrap {
+    padding-left: var(--page-pad-x-sm) !important;
+    padding-right: var(--page-pad-x-sm) !important;
+    padding-top: 10px !important;
+    padding-bottom: 28px !important;
+  }
+  .app-shell-wechat .section-title {
+    padding-top: 10px !important;
+    flex-direction: column;
+    align-items: stretch !important;
+    gap: 10px;
+  }
+  .app-shell-wechat .section-title h1 {
+    font-size: 20px !important;
+  }
+  .app-shell-wechat .wechat-toolbar-actions,
+  .app-shell-wechat .section-action {
+    width: 100%;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+  .settings-heading {
+    flex-wrap: nowrap !important;
+  }
+  .settings-heading .account-state {
+    margin-left: 0;
+  }
+  .sync-page-body {
+    margin-top: 8px;
+    gap: 10px !important;
+  }
+  .sync-run-table {
+    border-radius: var(--radius);
+  }
+  .sync-run-row {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto;
+    gap: 4px 10px;
+  }
+  .sync-run-head { display: none !important; }
+  .sync-run-row > span:nth-child(1) { grid-column: 1; font-weight: 500; }
+  .sync-run-row > span:nth-child(2) { grid-column: 2; color: var(--muted); }
+  .sync-run-row > span:nth-child(3) { grid-column: 3; justify-self: end; }
+  .sync-run-row > .sync-run-metric {
+    grid-column: 1 / -1;
+    display: inline-flex !important;
+    gap: 12px;
+    text-align: left !important;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .sync-run-row > .sync-run-metric:nth-child(4)::before { content: "发现 "; }
+  .sync-run-row > .sync-run-metric:nth-child(5)::before { content: "新增 "; }
+  .sync-run-row > .sync-run-metric:nth-child(6)::before { content: "更新 "; }
+  .articles-page .article-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .articles-page .article-toolbar .inline-search,
+  .articles-page .article-toolbar .sort-select {
+    max-width: none;
+    width: 100%;
+    margin-left: 0 !important;
+  }
+  .log-clear-button {
+    margin-left: 0;
+    width: 100%;
+  }
+  .evolution-empty-path {
+    white-space: normal;
+    word-break: break-all;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wechat-page,
+  .sync-page,
+  .logs-page,
+  .settings-page,
+  .wechat-admin-page,
+  .data-article-row,
+  .review-item,
+  .skills-rail-item {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
   }
 }

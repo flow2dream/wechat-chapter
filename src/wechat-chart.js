@@ -7,9 +7,10 @@ export function niceStep(rough) {
 }
 
 /** Build inclusive nice ticks and expand the domain to tick edges. */
-export function niceScale(rawMin, rawMax, count = 4) {
+export function niceScale(rawMin, rawMax, count = 4, { minSpan = 0 } = {}) {
   const floor = Math.min(rawMin, rawMax);
-  const ceil = Math.max(rawMin, rawMax, floor + 1);
+  let ceil = Math.max(rawMin, rawMax, floor + 1);
+  if (minSpan > 0 && ceil - floor < minSpan) ceil = floor + minSpan;
   const step = niceStep((ceil - floor) / Math.max(1, count - 1));
   const yMin = Math.floor(floor / step) * step;
   let yMax = Math.ceil(ceil / step) * step;
