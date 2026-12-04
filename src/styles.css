@@ -2100,6 +2100,28 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .mcp-fields-disclosure .mcp-field-list {
   margin-top: 10px;
 }
+.mcp-password-scrim {
+  z-index: 130;
+}
+.mcp-password-dialog {
+  grid-template-columns: auto 1fr;
+}
+.mcp-password-dialog .confirm-icon {
+  color: #2f6b48;
+  background: #e8f4ec;
+}
+.mcp-password-dialog .confirm-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.mcp-password-dialog-field {
+  margin-top: 10px;
+}
+.mcp-password-dialog-field input {
+  width: 100%;
+}
 .mcp-tool-list { margin-top: 14px; border-top: 1px solid var(--line); }
 .mcp-tool-list > strong { display: block; padding: 11px 0 5px; color: #65736a; font-size: 12px; }
 .mcp-tool-row { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 12px; padding: 8px 0; border-bottom: 1px solid #f0f3f0; }
