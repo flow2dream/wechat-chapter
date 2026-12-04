@@ -1,4 +1,4 @@
-// 数据迁移包：SQLite + 文章素材 + manifest。
+// 数据迁移包：SQLite + 文章素材 + 写稿进化记忆 + manifest。
 // 不包含 .env、访问密码、公众号密钥与解密钥匙、登录态和 Chromium 配置；这些需要在新机器重新配置或扫码登录。
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -7,7 +7,10 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 export const MIGRATION_FORMAT = 'gaoxu-migration';
-export const MIGRATION_VERSION = 1;
+export const MIGRATION_VERSION = 2;
+export const SUPPORTED_MIGRATION_VERSIONS = new Set([1, 2]);
+
+const PACKAGE_DIRS = ['article-media', 'article-evolution'];
 
 const dateStamp = (now = new Date()) => {
   const date = now instanceof Date ? now : new Date(now);
@@ -34,6 +37,16 @@ function countRows(databaseFile) {
 function mediaFiles(directory) {
   if (!existsSync(directory)) return 0;
   return readdirSync(directory).filter(name => !name.endsWith('.json')).length;
+}
+
+function evolutionFiles(directory) {
+  if (!existsSync(directory)) return 0;
+  return readdirSync(directory).filter(name => !name.startsWith('.')).length;
+}
+
+function stageDirectory(sourceDir, stagingDir) {
+  mkdirSync(stagingDir, { recursive: true });
+  if (existsSync(sourceDir)) cpSync(sourceDir, stagingDir, { recursive: true });
 }
 
 function assertSafeArchive(archiveFile) {
@@ -72,7 +85,29 @@ function assertNoSymlinks(directory) {
   }
 }
 
-/** 打包当前 SQLite 与文章素材，返回可直接下载的 zip 字节。 */
+function replaceDataDirectory({ dataDir, name, sourceDir, stamp, backupDir }) {
+  const currentDir = join(dataDir, name);
+  const backupTarget = join(backupDir, name);
+  if (existsSync(currentDir)) cpSync(currentDir, backupTarget, { recursive: true });
+
+  const nextDir = join(dataDir, `.${name}.next-${stamp}`);
+  if (existsSync(nextDir)) rmSync(nextDir, { recursive: true, force: true });
+  cpSync(sourceDir, nextDir, { recursive: true });
+
+  try {
+    if (existsSync(currentDir)) rmSync(currentDir, { recursive: true, force: true });
+    renameSync(nextDir, currentDir);
+  } catch (error) {
+    try {
+      if (existsSync(currentDir)) rmSync(currentDir, { recursive: true, force: true });
+      if (existsSync(backupTarget)) cpSync(backupTarget, currentDir, { recursive: true });
+      if (existsSync(nextDir)) rmSync(nextDir, { recursive: true, force: true });
+    } catch { /* 备份已落盘，恢复失败时仍可从 backupDir 手动恢复 */ }
+    throw error;
+  }
+}
+
+/** 打包当前 SQLite、文章素材与写稿进化记忆，返回可直接下载的 zip 字节。 */
 export function exportMigrationPackage({ store, dataDir, appVersion = 'unknown', now = new Date() } = {}) {
   if (!store || typeof store.vacuumInto !== 'function') throw new Error('当前存储不支持迁移导出');
   const workDir = mkdtempSync(join(tmpdir(), 'gaoxu-migration-export-'));
@@ -81,24 +116,31 @@ export function exportMigrationPackage({ store, dataDir, appVersion = 'unknown',
     mkdirSync(staging, { recursive: true });
     const databaseFile = join(staging, 'publisher.sqlite');
     store.vacuumInto(databaseFile);
+
     const sourceMedia = join(dataDir, 'article-media');
-    mkdirSync(join(staging, 'article-media'), { recursive: true });
-    if (existsSync(sourceMedia)) cpSync(sourceMedia, join(staging, 'article-media'), { recursive: true });
+    const sourceEvolution = join(dataDir, 'article-evolution');
+    stageDirectory(sourceMedia, join(staging, 'article-media'));
+    stageDirectory(sourceEvolution, join(staging, 'article-evolution'));
+
     const manifest = {
       format: MIGRATION_FORMAT,
       version: MIGRATION_VERSION,
       exportedAt: (now instanceof Date ? now : new Date(now)).toISOString(),
       appVersion,
-      includes: ['publisher.sqlite', 'article-media'],
+      includes: ['publisher.sqlite', 'article-media', 'article-evolution'],
       excludes: ['.env', 'wechat-browser-profile', 'wechat-credentials.json', 'app-access.json', '.app-data-key'],
-      counts: { ...countRows(databaseFile), mediaFiles: mediaFiles(sourceMedia) },
+      counts: {
+        ...countRows(databaseFile),
+        mediaFiles: mediaFiles(sourceMedia),
+        evolutionFiles: evolutionFiles(sourceEvolution),
+      },
     };
     writeFileSync(join(staging, 'manifest.json'), JSON.stringify(manifest, null, 2));
     writeFileSync(join(staging, 'README.txt'), [
       '稿序公众号数据台 · 迁移包',
       '',
-      '包含：SQLite 数据库、文章封面/正文图片及素材元数据。',
-      '不包含：.env、访问密码、加密后的公众号密钥、解密钥匙、公众号登录态、Chromium 配置。',
+      '包含：SQLite 数据库、文章封面/正文图片及素材元数据、写稿进化记忆（近作快照与复盘）。',
+      '不包含：.env、访问密码、加密后的公众号密钥、解密钥匙、公众号登录态、Chromium 配置、仓库内 skills/ 约定。',
       '',
       '迁移步骤：',
       '1. 在新服务器启动本服务，确认页面可以打开。',
@@ -118,7 +160,7 @@ export function exportMigrationPackage({ store, dataDir, appVersion = 'unknown',
   }
 }
 
-/** 导入迁移包：校验、备份当前数据、替换 SQLite 与 article-media。 */
+/** 导入迁移包：校验、备份当前数据、替换 SQLite / article-media / article-evolution。 */
 export function importMigrationPackage({ store, dataDir, buffer, now = new Date() } = {}) {
   if (!Buffer.isBuffer(buffer) || !buffer.length) throw new Error('迁移包为空');
   if (!store || typeof store.replaceFromSqlite !== 'function') throw new Error('当前存储不支持迁移导入');
@@ -133,41 +175,43 @@ export function importMigrationPackage({ store, dataDir, buffer, now = new Date(
     const manifestFile = join(extractDir, 'manifest.json');
     if (!existsSync(manifestFile)) throw new Error('迁移包缺少 manifest.json');
     const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
-    if (manifest.format !== MIGRATION_FORMAT || Number(manifest.version) !== MIGRATION_VERSION) {
+    const packageVersion = Number(manifest.version);
+    if (manifest.format !== MIGRATION_FORMAT || !SUPPORTED_MIGRATION_VERSIONS.has(packageVersion)) {
       throw new Error('迁移包格式或版本不兼容');
     }
     const sourceDatabase = join(extractDir, 'publisher.sqlite');
     validateSourceDatabase(sourceDatabase);
     const sourceMedia = join(extractDir, 'article-media');
     if (!existsSync(sourceMedia) || !lstatSync(sourceMedia).isDirectory()) throw new Error('迁移包缺少 article-media');
+    const sourceEvolution = join(extractDir, 'article-evolution');
+    const hasEvolution = existsSync(sourceEvolution) && lstatSync(sourceEvolution).isDirectory();
+    if (packageVersion >= 2 && !hasEvolution) throw new Error('迁移包缺少 article-evolution');
 
     const stamp = dateStamp(now);
     const backupDir = join(dataDir, '.migration-backups', stamp);
     mkdirSync(backupDir, { recursive: true });
     store.vacuumInto(join(backupDir, 'publisher.sqlite'));
-    const currentMedia = join(dataDir, 'article-media');
-    const backupMedia = join(backupDir, 'article-media');
-    if (existsSync(currentMedia)) cpSync(currentMedia, backupMedia, { recursive: true });
-
-    const nextMedia = join(dataDir, `.article-media.next-${stamp}`);
-    if (existsSync(nextMedia)) rmSync(nextMedia, { recursive: true, force: true });
-    cpSync(sourceMedia, nextMedia, { recursive: true });
 
     let replaced = false;
     try {
       store.replaceFromSqlite(sourceDatabase);
       replaced = true;
-      if (existsSync(currentMedia)) rmSync(currentMedia, { recursive: true, force: true });
-      renameSync(nextMedia, currentMedia);
+      replaceDataDirectory({ dataDir, name: 'article-media', sourceDir: sourceMedia, stamp, backupDir });
+      if (hasEvolution) {
+        replaceDataDirectory({ dataDir, name: 'article-evolution', sourceDir: sourceEvolution, stamp, backupDir });
+      }
     } catch (error) {
       if (replaced) {
         try { store.replaceFromSqlite(join(backupDir, 'publisher.sqlite')); } catch { /* 保留原数据库备份供人工恢复 */ }
       }
-      try {
-        if (existsSync(currentMedia)) rmSync(currentMedia, { recursive: true, force: true });
-        if (existsSync(backupMedia)) cpSync(backupMedia, currentMedia, { recursive: true });
-        if (existsSync(nextMedia)) rmSync(nextMedia, { recursive: true, force: true });
-      } catch { /* 备份已落盘，恢复失败时仍可从 backupDir 手动恢复 */ }
+      for (const name of PACKAGE_DIRS) {
+        const currentDir = join(dataDir, name);
+        const backupTarget = join(backupDir, name);
+        try {
+          if (existsSync(currentDir)) rmSync(currentDir, { recursive: true, force: true });
+          if (existsSync(backupTarget)) cpSync(backupTarget, currentDir, { recursive: true });
+        } catch { /* 备份已落盘 */ }
+      }
       throw error;
     }
 
