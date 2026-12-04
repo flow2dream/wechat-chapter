@@ -2220,7 +2220,7 @@ function SkillGuideSection({ notify, onOpenSkills, onOpenEvolution }) {
     <div className="settings-heading">
       <div>
         <h2>写稿 Skills</h2>
-        <p>完整说明与进化记忆从这里打开；需要时再复制提示词。</p>
+        <p>约定以线上为准：Agent 经 MCP <code>wechat_get_skill</code> 拉取后再写稿；这里可预览或复制提示词。</p>
       </div>
       <BookOpenText size={17} />
     </div>

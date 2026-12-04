@@ -60,8 +60,32 @@ function downloadUrls(publicBase, id) {
       sources: `${root}/download/references/sources.md`,
       voice: `${root}/download/references/voice.md`,
       examples: `${root}/download/references/examples.md`,
+      evolution: `${root}/download/references/evolution.md`,
     },
   };
+}
+
+function newestMtimeMs(paths) {
+  let newest = 0;
+  for (const path of paths) {
+    if (!existsSync(path)) continue;
+    newest = Math.max(newest, statSync(path).mtimeMs || 0);
+  }
+  return newest;
+}
+
+export function getSkillRevision(rootDir, skillId) {
+  const id = String(skillId || '').trim();
+  if (!SAFE_NAME.test(id)) return '';
+  const skillDir = join(resolveSkillsRoot(rootDir), id);
+  const skillPath = join(skillDir, 'SKILL.md');
+  if (!existsSync(skillPath)) return '';
+  const refsDir = join(skillDir, 'references');
+  const refPaths = existsSync(refsDir)
+    ? readdirSync(refsDir).filter(name => name.endsWith('.md') && SAFE_FILE.test(name)).map(name => join(refsDir, name))
+    : [];
+  const stamp = newestMtimeMs([skillPath, ...refPaths]);
+  return stamp ? new Date(stamp).toISOString() : '';
 }
 
 export function listSkills(rootDir, { publicBase = '' } = {}) {
@@ -77,6 +101,7 @@ export function listSkills(rootDir, { publicBase = '' } = {}) {
         name: skill.name,
         description: skill.description,
         path: skill.path,
+        revision: skill.revision,
         files: skill.files.map(file => ({ name: file.name, path: file.path, bytes: file.bytes })),
         downloads: skill.downloads,
         guide: skill.guide,
@@ -106,16 +131,53 @@ export function getSkill(rootDir, skillId, { publicBase = '' } = {}) {
     description: meta.description,
     downloads,
   });
+  const revision = getSkillRevision(rootDir, id);
   return {
     id,
     name: meta.name || id,
     description: meta.description,
     path: `skills/${id}`,
+    revision,
+    updatedAt: revision || null,
     skillMarkdown: markdown,
     body: meta.body,
     files,
     downloads,
     guide,
+  };
+}
+
+/** MCP / 按需读取：省略 path 时返回元信息 + SKILL.md；指定 path 时只返回该文件。 */
+export function getSkillForAgent(rootDir, skillId, { path: relativePath = '', publicBase = '' } = {}) {
+  const skill = getSkill(rootDir, skillId, { publicBase });
+  if (!skill) return null;
+  const rel = String(relativePath || '').trim().replace(/^\/+/, '');
+  if (!rel || rel === 'SKILL.md') {
+    return {
+      id: skill.id,
+      name: skill.name,
+      description: skill.description,
+      revision: skill.revision,
+      updatedAt: skill.updatedAt,
+      path: 'SKILL.md',
+      content: skill.skillMarkdown,
+      body: skill.body,
+      files: skill.files.map(file => ({ name: file.name, path: file.path, bytes: file.bytes })),
+      downloads: skill.downloads,
+      message: '已返回线上最新 SKILL.md。需要 references 时再调用并传 path=references/xxx.md。拉取失败请停止写稿。',
+    };
+  }
+  const file = readSkillFile(rootDir, skillId, rel);
+  if (!file) return null;
+  return {
+    id: skill.id,
+    name: skill.name,
+    revision: skill.revision,
+    updatedAt: skill.updatedAt,
+    path: rel,
+    content: file.buffer.toString('utf8'),
+    bytes: file.buffer.length,
+    message: `已返回 ${rel}。`,
   };
 }
 
@@ -169,11 +231,13 @@ export function buildSkillBundleZip(rootDir, skillId) {
 }
 
 function buildGuide({ id, name, description, downloads }) {
-  const bundleUrl = downloads.bundleUrl;
   const prompt = [
-    `下载：${bundleUrl}`,
-    '安装：解压后放到 Agent 可读取的 skills 目录（保留 SKILL.md 与 references/）',
-    '然后按 SKILL.md 写公众号文章，经 wechat-data MCP 提交待审核。',
+    '写稿前必须先经 MCP 拉取最新约定（不必本机安装 skills 包）：',
+    `1. wechat_get_skill  skillId=${id}  （默认返回 SKILL.md + revision）`,
+    '2. 需要细则再传 path=references/evolution.md | examples.md | sources.md | voice.md',
+    '3. 拉取失败则停止写稿，等 MCP 恢复后再继续',
+    '4. 然后按拉取到的 SKILL.md 执行 §0 起全流程，经 wechat_* 提交待审核',
+    `可选下载备份：${downloads.bundleUrl}`,
   ].join('\n');
   return {
     title: '写稿 Skill',
@@ -181,7 +245,11 @@ function buildGuide({ id, name, description, downloads }) {
     steps: [],
     prompt,
     downloads,
-    rules: [],
+    rules: [
+      '不依赖本机 skills/ 落盘；以 MCP wechat_get_skill 返回为准',
+      '先读 SKILL.md，按需再读 references，控制上下文体积',
+      'rationale 中记录本次 revision / updatedAt',
+    ],
   };
 }
 

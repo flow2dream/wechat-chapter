@@ -26,8 +26,8 @@ test('tools/list exposes WeChat data tools and the draft upload tool', async () 
   const response = await server.handle({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
   assert.deepEqual(response.result.tools.map(tool => tool.name).sort(), names);
   assert.deepEqual(names, [
-    'wechat_delete_submission', 'wechat_get_account', 'wechat_get_article', 'wechat_get_evolution_memory', 'wechat_get_submission', 'wechat_list_articles', 'wechat_list_covers',
-    'wechat_list_drafts', 'wechat_list_rejected_feedback', 'wechat_list_submissions', 'wechat_list_sync_runs', 'wechat_overview',
+    'wechat_delete_submission', 'wechat_get_account', 'wechat_get_article', 'wechat_get_evolution_memory', 'wechat_get_skill', 'wechat_get_submission', 'wechat_list_articles', 'wechat_list_covers',
+    'wechat_list_drafts', 'wechat_list_rejected_feedback', 'wechat_list_skills', 'wechat_list_submissions', 'wechat_list_sync_runs', 'wechat_overview',
     'wechat_publisher_status', 'wechat_save_evolution_analysis', 'wechat_save_published_memory', 'wechat_submit_draft', 'wechat_top_articles', 'wechat_trend',
     'wechat_update_submission', 'wechat_upload_cover', 'wechat_upload_draft', 'wechat_upload_image',
   ]);
@@ -202,6 +202,45 @@ test('evolution memory tools read and write published snapshots', async () => {
     'GET /api/wechat/evolution',
     'PUT /api/wechat/evolution/published-recent',
     'PUT /api/wechat/evolution/analysis',
+  ]);
+});
+
+test('wechat_get_skill and wechat_list_skills map to skills API', async () => {
+  const calls = [];
+  const request = async (method, path) => {
+    calls.push({ method, path });
+    if (path === '/api/skills') return { items: [{ id: 'wechat-article', revision: '2026-12-04T00:00:00.000Z' }] };
+    if (path === '/api/skills/wechat-article') {
+      return { id: 'wechat-article', path: 'SKILL.md', revision: '2026-12-04T00:00:00.000Z', content: '# skill', body: '# skill' };
+    }
+    if (path === '/api/skills/wechat-article?path=references%2Fexamples.md') {
+      return { id: 'wechat-article', path: 'references/examples.md', content: 'examples' };
+    }
+    throw new Error(`unexpected ${method} ${path}`);
+  };
+  const server = createMcpServer({ tools: mcpTools });
+
+  const listed = await server.handle({
+    jsonrpc: '2.0', id: 40, method: 'tools/call',
+    params: { name: 'wechat_list_skills', arguments: {} },
+  }, { request });
+  assert.equal(JSON.parse(listed.result.content[0].text).items[0].id, 'wechat-article');
+
+  const main = await server.handle({
+    jsonrpc: '2.0', id: 41, method: 'tools/call',
+    params: { name: 'wechat_get_skill', arguments: {} },
+  }, { request });
+  assert.equal(JSON.parse(main.result.content[0].text).path, 'SKILL.md');
+
+  const ref = await server.handle({
+    jsonrpc: '2.0', id: 42, method: 'tools/call',
+    params: { name: 'wechat_get_skill', arguments: { path: 'references/examples.md' } },
+  }, { request });
+  assert.equal(JSON.parse(ref.result.content[0].text).path, 'references/examples.md');
+  assert.deepEqual(calls.map(call => call.path), [
+    '/api/skills',
+    '/api/skills/wechat-article',
+    '/api/skills/wechat-article?path=references%2Fexamples.md',
   ]);
 });
 
