@@ -2,6 +2,8 @@
 // 采集器本身负责登录态、翻页和保存；这里只负责调度、防重入和记录最近一次结果。
 const DEFAULT_INTERVAL_MINUTES = 60;
 const DEFAULT_PAGE_TYPE = 'published';
+/** 定时自动更新默认只刷新「最近 N 天发布」的文章。 */
+export const DEFAULT_COLLECT_DAYS = 3;
 
 function timestamp(now) {
   return now().toISOString();
@@ -12,8 +14,8 @@ export function createCollectionScheduler({
   save,
   intervalMinutes = DEFAULT_INTERVAL_MINUTES,
   pageType = DEFAULT_PAGE_TYPE,
-  days = null,
-  limit = 10,
+  days = DEFAULT_COLLECT_DAYS,
+  limit = null,
   resolveOptions = null,
   logger = null,
   now = () => new Date(),
@@ -39,6 +41,8 @@ export function createCollectionScheduler({
       enabled: active,
       intervalMinutes: intervalMs ? intervalMs / 60_000 : 0,
       pageType,
+      days,
+      limit,
       running,
       lastRun,
       nextRunAt,

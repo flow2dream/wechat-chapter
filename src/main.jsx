@@ -1021,9 +1021,9 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
         {!loggedIn && <div className="sync-login-hint"><CircleHelp size={14} /><span>需先扫码登录后再采集</span><button type="button" className="text-action" onClick={onOpenAdmin}>去扫码登录<ChevronRight size={14} /></button></div>}
       </section>
       <section className="settings-section sync-card" aria-label="定时采集">
-        <div className="settings-heading"><div><h2>定时采集</h2><p>登录有效时按间隔自动更新。</p></div><span className={`account-state ${automation?.enabled ? 'is-connected' : ''} ${collectionRunning ? 'is-running' : ''}`}><i />{automation?.enabled ? (collectionRunning ? '采集中' : '定时已开') : '定时未开'}</span></div>
+        <div className="settings-heading"><div><h2>定时采集</h2><p>登录有效时按间隔自动更新最近 {automation?.days ?? 3} 天发布的文章。</p></div><span className={`account-state ${automation?.enabled ? 'is-connected' : ''} ${collectionRunning ? 'is-running' : ''}`}><i />{automation?.enabled ? (collectionRunning ? '采集中' : '定时已开') : '定时未开'}</span></div>
         <div className="sync-schedule-bar">
-          <span className="sync-schedule-meta">下次 {automation?.nextRunAt ? formatDate(automation.nextRunAt) : '—'}</span>
+          <span className="sync-schedule-meta">范围 最近 {automation?.days ?? 3} 天 · 下次 {automation?.nextRunAt ? formatDate(automation.nextRunAt) : '—'}</span>
           <div className="schedule-editor-controls sync-schedule-controls">
             <span>每</span>
             <input aria-label="采集间隔" type="number" min="1" step="1" value={scheduleValue} disabled={savingSchedule} onChange={event => setScheduleValue(event.target.value)} />
