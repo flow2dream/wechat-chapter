@@ -5945,3 +5945,104 @@ code {
     margin-top: 8px;
   }
 }
+
+/* ===== Settings: single-pane tabs, one scroll owner ===== */
+.content-wrap-settings {
+  display: flex !important;
+  flex-direction: column;
+  overflow: hidden !important;
+  padding-bottom: 20px !important;
+}
+.content-wrap-settings > .page-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  display: flex;
+  flex-direction: column;
+}
+.settings-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: min(920px, 100%);
+  margin: 0 auto;
+  padding-bottom: 28px;
+}
+.settings-page > .section-title {
+  margin-bottom: 0 !important;
+  padding-top: 18px !important;
+}
+.settings-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  background: var(--canvas);
+  align-self: flex-start;
+  position: sticky;
+  top: 0;
+  z-index: 8;
+}
+.settings-tabs button {
+  height: 34px;
+  padding: 0 14px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.settings-tabs button.is-active,
+.settings-tabs button[aria-selected="true"] {
+  background: #fff;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  font-weight: 500;
+}
+.settings-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+/* Kill leftover two-column sticky on settings */
+.settings-page .settings-layout,
+.settings-page .settings-layout-refined {
+  display: contents !important;
+}
+.settings-page .settings-side {
+  position: static !important;
+}
+.settings-page .mcp-endpoint-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+}
+.settings-page .mcp-endpoint-row > div {
+  flex: 1;
+  min-width: 0;
+}
+.settings-page .mcp-config-block pre {
+  max-height: 240px;
+}
+
+@media (max-width: 720px) {
+  .settings-page {
+    width: 100%;
+  }
+  .settings-tabs {
+    width: 100%;
+  }
+  .settings-tabs button {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0 10px;
+  }
+  .settings-page .mcp-endpoint-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

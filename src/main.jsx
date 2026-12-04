@@ -1930,6 +1930,7 @@ function isLocalStdioConfig(stdio = {}) {
 }
 
 function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvolution, onAuthChange }) {
+  const [tab, setTab] = useState('core');
   const httpUrl = useMemo(() => {
     const raw = String(mcpInfo?.transports?.http?.url ?? '').trim();
     if (!raw) return 'http://127.0.0.1:3001/mcp';
@@ -1973,38 +1974,41 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
   };
   const tools = mcpInfo?.tools ?? [];
   const authNote = mcpInfo?.authRequired
-    ? '已启用访问密码：配置里 Authorization 为掩码占位，粘贴后请改成 Basic（用户名 admin + 左侧访问密码）。服务不会回显明文。'
+    ? '已启用访问密码：配置里 Authorization 为掩码占位，粘贴后请改成 Basic（用户名 admin +「常用」里的访问密码）。服务不会回显明文。'
     : '粘贴到 Cursor MCP 设置即可。';
-  return <>
-    <SectionTitle title="设置" subtitle="访问、接口、迁移与 MCP" />
-    <div className="settings-layout settings-layout-refined">
-      <div className="settings-main">
-        <div className="settings-group" data-group="core">
-          <p className="settings-group-label">常用</p>
-          <AccessPasswordSection notify={notify} onAuthChange={onAuthChange} />
-          <WechatCredentialSection notify={notify} />
-        </div>
-        <div className="settings-group" data-group="agent">
-          <p className="settings-group-label">Agent</p>
-          <SkillGuideSection notify={notify} onOpenSkills={onOpenSkills} onOpenEvolution={onOpenEvolution} />
-        </div>
-        <div className="settings-group" data-group="ops">
-          <p className="settings-group-label">维护</p>
-          <UpdateSection notify={notify} />
-          <MigrationSection notify={notify} />
-          <section className="settings-section settings-section-compact">
-            <details className="settings-advanced">
-              <summary><span>高级备份 · JSON / SQLite</span><ChevronDown size={15} /></summary>
-              <p className="settings-data-note">换机请优先用上方迁移包；这里只导出数据，不含密钥与登录态。</p>
-              <div className="settings-data-actions">
-                <a className="button secondary-button" href="/api/export" download><Download size={14} />导出 JSON</a>
-                <a className="button secondary-button" href="/api/backup" download><DatabaseBackup size={14} />备份 SQLite</a>
-              </div>
-            </details>
-          </section>
-        </div>
-      </div>
-      <aside className="settings-side">
+  const tabs = [
+    ['core', '常用'],
+    ['mcp', 'MCP'],
+    ['agent', 'Agent'],
+    ['ops', '维护'],
+  ];
+  const selectTab = id => {
+    setTab(id);
+    const scroller = document.querySelector('.content-wrap-settings > .page-scroll');
+    if (scroller) scroller.scrollTop = 0;
+  };
+  return <div className="settings-page">
+    <SectionTitle title="设置" subtitle="访问、接口、MCP 与维护分栏查看" />
+    <div className="settings-tabs" role="tablist" aria-label="设置分区">
+      {tabs.map(([id, label]) => (
+        <button
+          key={id}
+          type="button"
+          role="tab"
+          id={`settings-tab-${id}`}
+          aria-selected={tab === id}
+          aria-controls={`settings-panel-${id}`}
+          className={tab === id ? 'is-active' : ''}
+          onClick={() => selectTab(id)}
+        >{label}</button>
+      ))}
+    </div>
+    <div className="settings-panel" role="tabpanel" id={`settings-panel-${tab}`} aria-labelledby={`settings-tab-${tab}`}>
+      {tab === 'core' && <>
+        <AccessPasswordSection notify={notify} onAuthChange={onAuthChange} />
+        <WechatCredentialSection notify={notify} />
+      </>}
+      {tab === 'mcp' && <>
         <section className="settings-section mcp-section">
           <div className="settings-heading">
             <div>
@@ -2060,9 +2064,26 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
           </div>
           {onOpenLogs ? <button type="button" className="text-action settings-side-logs" onClick={onOpenLogs}>运行日志<ChevronRight size={14} /></button> : null}
         </section>
-      </aside>
+      </>}
+      {tab === 'agent' && (
+        <SkillGuideSection notify={notify} onOpenSkills={onOpenSkills} onOpenEvolution={onOpenEvolution} />
+      )}
+      {tab === 'ops' && <>
+        <UpdateSection notify={notify} />
+        <MigrationSection notify={notify} />
+        <section className="settings-section settings-section-compact">
+          <details className="settings-advanced">
+            <summary><span>高级备份 · JSON / SQLite</span><ChevronDown size={15} /></summary>
+            <p className="settings-data-note">换机请优先用上方迁移包；这里只导出数据，不含密钥与登录态。</p>
+            <div className="settings-data-actions">
+              <a className="button secondary-button" href="/api/export" download><Download size={14} />导出 JSON</a>
+              <a className="button secondary-button" href="/api/backup" download><DatabaseBackup size={14} />备份 SQLite</a>
+            </div>
+          </details>
+        </section>
+      </>}
     </div>
-  </>;
+  </div>;
 }
 
 function SkillGuideSection({ notify, onOpenSkills, onOpenEvolution }) {
