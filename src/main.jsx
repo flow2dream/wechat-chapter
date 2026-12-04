@@ -12,6 +12,20 @@ import WechatAnalytics from './WechatAnalytics.jsx';
 
 const sanitizeHtml = html => DOMPurify.sanitize(html, { ADD_ATTR: ['target'], ADD_TAGS: ['img'], ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|\/api\/media\/|data:image\/)/i });
 
+/** GFM `- [ ]` 会生成 checkbox；全局 input 样式会把它撑成大白框，改为只读勾选标记。 */
+function renderMarkdownHtml(markdown, { gfm = true, breaks = true } = {}) {
+  let html = '';
+  try { html = marked.parse(String(markdown || ''), { gfm, breaks }); }
+  catch { return ''; }
+  // marked + breaks 时常输出 <li><p><input type="checkbox">…</p></li>
+  html = String(html).replace(/<input\b([^>]*)>/gi, (match, attrs) => {
+    if (!/\btype\s*=\s*["']?checkbox["']?/i.test(attrs)) return match;
+    const checked = /\bchecked\b/i.test(attrs);
+    return `<span class="md-task-box${checked ? ' is-checked' : ''}" aria-hidden="true"></span>`;
+  });
+  return sanitizeHtml(html);
+}
+
 const MASKED_BASIC_AUTH = 'Basic ********';
 
 function basicAuthorization(password, username = 'admin') {
@@ -1706,14 +1720,8 @@ function EvolutionMemoryPage({ notify }) {
   const items = published?.items ?? [];
   const analysisMarkdown = memory?.latestAnalysis || '';
   const logMarkdown = memory?.evolutionLog || '';
-  const analysisHtml = useMemo(() => {
-    try { return sanitizeHtml(marked.parse(analysisMarkdown || '', { gfm: true, breaks: true })); }
-    catch { return ''; }
-  }, [analysisMarkdown]);
-  const logHtml = useMemo(() => {
-    try { return sanitizeHtml(marked.parse(logMarkdown || '', { gfm: true, breaks: true })); }
-    catch { return ''; }
-  }, [logMarkdown]);
+  const analysisHtml = useMemo(() => renderMarkdownHtml(analysisMarkdown), [analysisMarkdown]);
+  const logHtml = useMemo(() => renderMarkdownHtml(logMarkdown), [logMarkdown]);
   const copy = async (text, label) => {
     try { await navigator.clipboard.writeText(text); notify?.(`${label}已复制`); }
     catch { notify?.('复制失败，请手动选择文本', 'error'); }
@@ -1909,10 +1917,7 @@ function SkillsPage({ notify }) {
   const displayMarkdown = activeFile?.path === 'SKILL.md' && detail?.body != null
     ? detail.body
     : String(markdown || '').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
-  const html = useMemo(() => {
-    try { return sanitizeHtml(marked.parse(displayMarkdown || '', { gfm: true, breaks: true })); }
-    catch { return ''; }
-  }, [displayMarkdown]);
+  const html = useMemo(() => renderMarkdownHtml(displayMarkdown), [displayMarkdown]);
   useEffect(() => {
     readerBodyRef.current?.scrollTo?.(0, 0);
   }, [activePath, selectedId]);

@@ -2361,6 +2361,62 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
   font-size: 14px;
   line-height: 1.75;
 }
+.skills-markdown ul:has(.md-task-box) {
+  list-style: none;
+  padding-left: 0;
+  margin: 0 0 0.9em;
+}
+.skills-markdown li:has(.md-task-box) {
+  list-style: none;
+  margin: 0 0 0.45em;
+}
+.skills-markdown li:has(.md-task-box) > p {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+}
+.skills-markdown .md-task-box {
+  display: inline-block;
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  margin-top: 0.3em;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: #fff;
+  box-sizing: border-box;
+  vertical-align: top;
+}
+.skills-markdown .md-task-box.is-checked {
+  position: relative;
+  border-color: var(--accent);
+  background: #e8eafc;
+}
+.skills-markdown .md-task-box.is-checked::after {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 0;
+  width: 5px;
+  height: 9px;
+  border: solid var(--accent);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.skills-markdown input[type="checkbox"] {
+  width: 14px !important;
+  height: 14px !important;
+  min-width: 14px !important;
+  min-height: 14px !important;
+  max-width: 14px !important;
+  margin: 0.3em 8px 0 0;
+  padding: 0 !important;
+  flex: 0 0 14px;
+  accent-color: var(--accent);
+  pointer-events: none;
+  vertical-align: top;
+}
 .skills-markdown h1,
 .skills-markdown h2,
 .skills-markdown h3,
