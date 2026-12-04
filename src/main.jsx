@@ -404,8 +404,8 @@ function App({ onAuthChange } = {}) {
         {page === 'sync' && <SyncPage runs={syncRuns} status={wechatStatus} progress={wechatProgress} busy={wechatBusy} error={wechatError} hasArticles={(overview?.totalArticles ?? 0) > 0} onRefresh={() => refresh().then(() => setToast('采集数据已刷新')).catch(error => setToast(error.message, 'error'))} onOpenAdmin={() => choosePage('admin')} onSync={syncWechatPage} onImportCsv={importWechatCsv} onSaveSchedule={saveCollectSchedule} notify={setToast} />}
         {page === 'media' && <MediaPage notify={setToast} />}
         {page === 'review' && <ReviewPage notify={setToast} onOpenSettings={() => choosePage('settings')} />}
-        {page === 'skills' && <SkillsPage notify={setToast} onOpenEvolution={() => choosePage('evolution')} />}
-        {page === 'evolution' && <div className="page-scroll"><EvolutionMemoryPage notify={setToast} /></div>}
+        {page === 'skills' && <SkillsPage notify={setToast} />}
+        {page === 'evolution' && <EvolutionMemoryPage notify={setToast} />}
         {page === 'settings' && <div className="page-scroll"><SettingsPage mcpInfo={mcpInfo} notify={setToast} onOpenLogs={() => choosePage('logs')} onOpenSkills={() => choosePage('skills')} onOpenEvolution={() => choosePage('evolution')} onAuthChange={onAuthChange} /></div>}
         {page === 'logs' && <LogsPage />}
         {page === 'admin' && <WechatAdminPage status={wechatStatus} error={wechatError} busy={wechatBusy} onOpen={openWechatLogin} onReload={reloadWechatLogin} onClose={closeWechat} onSignOut={signOutWechat} />}
@@ -1689,6 +1689,7 @@ function EvolutionMemoryPage({ notify }) {
   const [tab, setTab] = useState('published');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const bodyRef = useRef(null);
 
   const load = () => {
     setLoading(true); setError('');
@@ -1699,6 +1700,7 @@ function EvolutionMemoryPage({ notify }) {
   };
 
   useEffect(() => { load(); }, []);
+  useEffect(() => { bodyRef.current?.scrollTo?.(0, 0); }, [tab]);
 
   const published = memory?.publishedRecent ?? null;
   const items = published?.items ?? [];
@@ -1717,108 +1719,138 @@ function EvolutionMemoryPage({ notify }) {
     catch { notify?.('复制失败，请手动选择文本', 'error'); }
   };
   const emptyAll = !loading && !error && !published && !analysisMarkdown && !logMarkdown;
+  const tabs = [
+    { id: 'published', label: '近作快照', count: items.length || null },
+    { id: 'analysis', label: '本轮复盘' },
+    { id: 'log', label: '进化日志' },
+  ];
+  const copyLabel = tab === 'published' ? '复制 JSON' : '复制 Markdown';
+  const copyPayload = tab === 'published'
+    ? (published ? JSON.stringify(published, null, 2) : '')
+    : (tab === 'analysis' ? analysisMarkdown : logMarkdown);
+  const canCopy = Boolean(copyPayload);
 
-  return <>
+  return <div className="wechat-page evolution-page">
     <SectionTitle
       title="进化记忆"
-      subtitle="线上数据盘中的近作指标、本轮复盘与累积进化日志；写稿 Agent 经 MCP 读写，换机可复用"
-      action={<div className="wechat-toolbar-actions"><button type="button" className="button secondary-button" onClick={() => load().then(() => notify?.('进化记忆已刷新')).catch(err => notify?.(err.message, 'error'))} disabled={loading}>{loading ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}刷新</button></div>}
+      subtitle="线上数据盘中的近作指标、本轮复盘与累积进化日志"
+      action={<div className="wechat-toolbar-actions">
+        <button
+          type="button"
+          className="button secondary-button"
+          onClick={() => load().then(() => notify?.('进化记忆已刷新')).catch(err => notify?.(err.message, 'error'))}
+          disabled={loading}
+        >
+          {loading ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}刷新
+        </button>
+        {!emptyAll && canCopy ? (
+          <button type="button" className="button secondary-button" onClick={() => copy(copyPayload, copyLabel.replace(/^复制\s*/, ''))}>
+            <Copy size={14} />{copyLabel}
+          </button>
+        ) : null}
+      </div>}
     />
     {error ? <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div> : null}
     {loading ? <div className="empty-small"><LoaderCircle size={17} className="spin" />正在读取进化记忆…</div> : null}
-    {emptyAll ? <div className="empty-state"><div className="empty-icon"><TrendingUp size={22} /></div><strong>还没有进化记忆</strong><span>写稿 Agent 完成近作落盘与表现复盘后，内容会出现在这里（<code>/data/article-evolution</code>）。</span></div> : null}
-    {!loading && !emptyAll ? <div className="evolution-panel">
-      <div className="skills-file-tabs" role="tablist" aria-label="进化记忆分区">
-        {[
-          { id: 'published', label: '近作快照' },
-          { id: 'analysis', label: '本轮复盘' },
-          { id: 'log', label: '进化日志' },
-        ].map(item => (
-          <button
-            type="button"
-            role="tab"
-            key={item.id}
-            aria-selected={tab === item.id}
-            className={`skills-file-tab ${tab === item.id ? 'is-active' : ''}`}
-            onClick={() => setTab(item.id)}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
-
-      {tab === 'published' ? <section className="evolution-section" aria-label="近作快照">
-        <div className="evolution-meta">
-          <div>
-            <strong>同步时刻</strong>
-            <span>{published?.syncedAt || '尚未写入'}</span>
-          </div>
-          <div>
-            <strong>来源</strong>
-            <span>{published?.source || '—'}</span>
-          </div>
-          <div>
-            <strong>篇数</strong>
-            <span>{items.length}</span>
-          </div>
-        </div>
-        {published?.baseline && Object.keys(published.baseline).length ? (
-          <div className="evolution-baseline">
-            <strong>对照基准</strong>
-            <pre>{JSON.stringify(published.baseline, null, 2)}</pre>
-          </div>
-        ) : null}
-        {items.length ? <div className="article-table-wrap evolution-table-wrap"><table className="article-table evolution-table">
-          <thead>
-            <tr>
-              <th>标题</th>
-              <th>发布时间</th>
-              <th>阅读量</th>
-              <th>点赞</th>
-              <th>分享</th>
-              <th>收藏</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map(item => (
-              <tr key={item.id || item.title}>
-                <td>
-                  <div className="evolution-title-cell">
-                    <strong>{item.title || item.id || '（无标题）'}</strong>
-                    {item.note ? <span>{item.note}</span> : null}
-                    {item.url ? <a href={item.url} target="_blank" rel="noreferrer">原文</a> : null}
-                  </div>
-                </td>
-                <td>{item.publishedAt ? new Date(item.publishedAt).toLocaleString('zh-CN', { hour12: false }) : '—'}</td>
-                <td>{formatMetric(item.reads ?? item.readers)}</td>
-                <td>{formatMetric(item.likes)}</td>
-                <td>{formatMetric(item.shares)}</td>
-                <td>{formatMetric(item.favorites)}</td>
-              </tr>
+    {!loading ? (
+      <div className="evolution-workspace">
+        <div className="agent-panel-toolbar" aria-label="进化记忆分区">
+          <div className="wechat-range-control agent-panel-tabs" role="tablist">
+            {tabs.map(item => (
+              <button
+                type="button"
+                role="tab"
+                key={item.id}
+                aria-selected={tab === item.id}
+                className={tab === item.id ? 'selected' : ''}
+                onClick={() => setTab(item.id)}
+              >
+                {item.label}
+                {item.count != null ? <span className="agent-tab-count">{item.count}</span> : null}
+              </button>
             ))}
-          </tbody>
-        </table></div> : <div className="empty-small">近作快照尚未写入。</div>}
-        {published ? <div className="evolution-actions"><button type="button" className="button secondary-button" onClick={() => copy(JSON.stringify(published, null, 2), '近作快照')}><Copy size={14} />复制 JSON</button></div> : null}
-      </section> : null}
-
-      {tab === 'analysis' ? <section className="evolution-section" aria-label="本轮复盘">
-        {analysisMarkdown ? <>
-          <div className="evolution-actions"><button type="button" className="button secondary-button" onClick={() => copy(analysisMarkdown, '本轮复盘')}><Copy size={14} />复制 Markdown</button></div>
-          <article className="skills-markdown" dangerouslySetInnerHTML={{ __html: analysisHtml }} />
-        </> : <div className="empty-small">本轮复盘尚未写入。</div>}
-      </section> : null}
-
-      {tab === 'log' ? <section className="evolution-section" aria-label="进化日志">
-        {logMarkdown ? <>
-          <div className="evolution-actions"><button type="button" className="button secondary-button" onClick={() => copy(logMarkdown, '进化日志')}><Copy size={14} />复制 Markdown</button></div>
-          <article className="skills-markdown" dangerouslySetInnerHTML={{ __html: logHtml }} />
-        </> : <div className="empty-small">进化日志还是空的。</div>}
-      </section> : null}
-    </div> : null}
-  </>;
+          </div>
+          {tab === 'published' && !emptyAll ? (
+            <div className="agent-panel-meta">
+              <span>同步 {published?.syncedAt ? new Date(published.syncedAt).toLocaleString('zh-CN', { hour12: false }) : '尚未写入'}</span>
+              <span>来源 {published?.source || '—'}</span>
+              <span>{items.length} 篇</span>
+            </div>
+          ) : null}
+        </div>
+        <div className="evolution-body" ref={bodyRef}>
+          {emptyAll ? (
+            <div className="empty-state evolution-empty">
+              <div className="empty-icon"><TrendingUp size={22} /></div>
+              <strong>还没有进化记忆</strong>
+              <span>写稿 Agent 完成近作落盘与表现复盘后，内容会出现在这里（<code>/data/article-evolution</code>）。</span>
+            </div>
+          ) : null}
+          {!emptyAll && tab === 'published' ? (
+            <section className="evolution-section" aria-label="近作快照">
+              {published?.baseline && Object.keys(published.baseline).length ? (
+                <div className="evolution-baseline">
+                  <strong>对照基准</strong>
+                  <pre>{JSON.stringify(published.baseline, null, 2)}</pre>
+                </div>
+              ) : null}
+              {items.length ? (
+                <div className="article-table-wrap evolution-table-wrap">
+                  <table className="article-table evolution-table">
+                    <thead>
+                      <tr>
+                        <th>标题</th>
+                        <th>发布时间</th>
+                        <th>阅读量</th>
+                        <th>点赞</th>
+                        <th>分享</th>
+                        <th>收藏</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {items.map(item => (
+                        <tr key={item.id || item.title}>
+                          <td>
+                            <div className="evolution-title-cell">
+                              <strong>{item.title || item.id || '（无标题）'}</strong>
+                              {item.note ? <span>{item.note}</span> : null}
+                              {item.url ? <a href={item.url} target="_blank" rel="noreferrer">原文</a> : null}
+                            </div>
+                          </td>
+                          <td>{item.publishedAt ? new Date(item.publishedAt).toLocaleString('zh-CN', { hour12: false }) : '—'}</td>
+                          <td>{formatMetric(item.reads ?? item.readers)}</td>
+                          <td>{formatMetric(item.likes)}</td>
+                          <td>{formatMetric(item.shares)}</td>
+                          <td>{formatMetric(item.favorites)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : <div className="empty-small">近作快照尚未写入。</div>}
+            </section>
+          ) : null}
+          {!emptyAll && tab === 'analysis' ? (
+            <section className="evolution-section" aria-label="本轮复盘">
+              {analysisMarkdown
+                ? <article className="skills-markdown" dangerouslySetInnerHTML={{ __html: analysisHtml }} />
+                : <div className="empty-small">本轮复盘尚未写入。</div>}
+            </section>
+          ) : null}
+          {!emptyAll && tab === 'log' ? (
+            <section className="evolution-section" aria-label="进化日志">
+              {logMarkdown
+                ? <article className="skills-markdown" dangerouslySetInnerHTML={{ __html: logHtml }} />
+                : <div className="empty-small">进化日志还是空的。</div>}
+            </section>
+          ) : null}
+        </div>
+      </div>
+    ) : null}
+  </div>;
 }
 
-function SkillsPage({ notify, onOpenEvolution }) {
+function SkillsPage({ notify }) {
   const [skills, setSkills] = useState([]);
   const [selectedId, setSelectedId] = useState('');
   const [detail, setDetail] = useState(null);
@@ -1900,7 +1932,6 @@ function SkillsPage({ notify, onOpenEvolution }) {
       title="写稿 Skills"
       subtitle="本机 skills/ 包说明与参考文档，供 Agent 按约定写稿投稿"
       action={<div className="wechat-toolbar-actions">
-        {onOpenEvolution ? <button type="button" className="button secondary-button" onClick={onOpenEvolution}><TrendingUp size={14} />进化记忆</button> : null}
         <button
           type="button"
           className="button secondary-button"
@@ -1937,8 +1968,8 @@ function SkillsPage({ notify, onOpenEvolution }) {
             >
               <span className="skills-rail-item-top">
                 <strong>{item.name || item.id}</strong>
-                <em>{item.id}</em>
               </span>
+              <span className="skills-rail-item-id">{item.id}</span>
               <span className="skills-rail-item-desc">{item.description || item.path || '无描述'}</span>
               <span className="skills-rail-item-meta">{fileCount ? `${fileCount} 个文件` : 'SKILL.md'}</span>
             </button>;
@@ -1958,27 +1989,29 @@ function SkillsPage({ notify, onOpenEvolution }) {
                 {activeFile?.bytes != null ? <span>当前 {formatBytes(activeFile.bytes)}</span> : null}
               </div>
             </div>
-            <div className="skills-reader-actions">
-              {guidePrompt ? <button type="button" className="button secondary-button" onClick={() => copy(guidePrompt, '安装提示词')}><Copy size={14} />复制提示词</button> : null}
-              <button type="button" className="button secondary-button" onClick={() => copy(markdown, activeFile?.path || '当前文件')} disabled={!markdown}><Copy size={14} />复制当前文件</button>
-              {detail.downloads?.skillMdUrl ? <a className="button secondary-button" href={detail.downloads.skillMdUrl} target="_blank" rel="noreferrer"><Download size={14} />SKILL.md</a> : null}
-              {detail.downloads?.bundleUrl ? <a className="button primary-button" href={detail.downloads.bundleUrl} target="_blank" rel="noreferrer"><Download size={14} />下载压缩包</a> : null}
-            </div>
           </header>
-          <div className="skills-file-tabs" role="tablist" aria-label="Skill 文件">
-            {files.map(file => (
-              <button
-                type="button"
-                role="tab"
-                key={file.path}
-                aria-selected={activePath === file.path}
-                title={file.path}
-                className={`skills-file-tab ${activePath === file.path ? 'is-active' : ''}`}
-                onClick={() => setActivePath(file.path)}
-              >
-                {skillFileLabel(file.path)}
-              </button>
-            ))}
+          <div className="agent-panel-toolbar skills-file-toolbar" aria-label="Skill 文件与操作">
+            <div className="wechat-range-control agent-panel-tabs" role="tablist">
+              {files.map(file => (
+                <button
+                  type="button"
+                  role="tab"
+                  key={file.path}
+                  aria-selected={activePath === file.path}
+                  title={file.path}
+                  className={activePath === file.path ? 'selected' : ''}
+                  onClick={() => setActivePath(file.path)}
+                >
+                  {skillFileLabel(file.path)}
+                </button>
+              ))}
+            </div>
+            <div className="skills-reader-actions" role="toolbar" aria-label="Skill 操作">
+              {guidePrompt ? <button type="button" className="button secondary-button" onClick={() => copy(guidePrompt, '安装提示词')}><Copy size={14} />提示词</button> : null}
+              <button type="button" className="button secondary-button" onClick={() => copy(markdown, activeFile?.path || '当前文件')} disabled={!markdown}><Copy size={14} />复制</button>
+              {detail.downloads?.skillMdUrl ? <a className="button secondary-button" href={detail.downloads.skillMdUrl} target="_blank" rel="noreferrer"><Download size={14} />SKILL.md</a> : null}
+              {detail.downloads?.bundleUrl ? <a className="button secondary-button" href={detail.downloads.bundleUrl} target="_blank" rel="noreferrer"><Download size={14} />压缩包</a> : null}
+            </div>
           </div>
           <div className="skills-reader-body" ref={readerBodyRef}>
             <article className="skills-markdown" dangerouslySetInnerHTML={{ __html: html }} />
