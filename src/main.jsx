@@ -1272,9 +1272,13 @@ function MediaPage({ notify }) {
       : formatBytes(item.size),
   })), [list, showingCovers, defaultMediaId]);
   const preview = previewIndex >= 0 ? previewItems[previewIndex] : null;
+  const [lightboxHover, setLightboxHover] = useState(false);
 
   useEffect(() => {
-    if (!preview) return undefined;
+    if (!preview) {
+      setLightboxHover(false);
+      return undefined;
+    }
     const onKey = event => {
       if (event.key === 'Escape') setPreviewIndex(-1);
       if (event.key === 'ArrowLeft') setPreviewIndex(current => (current > 0 ? current - 1 : previewItems.length - 1));
@@ -1291,10 +1295,12 @@ function MediaPage({ notify }) {
 
   useEffect(() => {
     setPreviewIndex(-1);
+    setLightboxHover(false);
   }, [tab]);
 
   const openPreview = index => {
     if (index < 0 || index >= previewItems.length || !previewItems[index]?.url) return;
+    setLightboxHover(false);
     setPreviewIndex(index);
   };
 
@@ -1386,14 +1392,28 @@ function MediaPage({ notify }) {
             <span>{preview.meta}{previewItems.length > 1 ? ` · ${previewIndex + 1}/${previewItems.length}` : ''}</span>
           </div>
           <div className="media-lightbox-tools">
-            {previewItems.length > 1 && <>
-              <button type="button" className="icon-button" aria-label="上一张" onClick={() => setPreviewIndex(current => (current > 0 ? current - 1 : previewItems.length - 1))}><ChevronLeft size={18} /></button>
-              <button type="button" className="icon-button" aria-label="下一张" onClick={() => setPreviewIndex(current => (current < previewItems.length - 1 ? current + 1 : 0))}><ChevronRight size={18} /></button>
-            </>}
             <button type="button" className="icon-button" aria-label="关闭预览" onClick={() => setPreviewIndex(-1)}><X size={18} /></button>
           </div>
         </div>
-        <div className="media-lightbox-stage">
+        <div
+          className={`media-lightbox-stage${lightboxHover ? ' is-hover' : ''}`}
+          onMouseEnter={() => setLightboxHover(true)}
+          onMouseLeave={() => setLightboxHover(false)}
+        >
+          {previewItems.length > 1 && <>
+            <button
+              type="button"
+              className="media-lightbox-nav media-lightbox-nav-prev"
+              aria-label="上一张"
+              onClick={() => setPreviewIndex(current => (current > 0 ? current - 1 : previewItems.length - 1))}
+            ><ChevronLeft size={22} /></button>
+            <button
+              type="button"
+              className="media-lightbox-nav media-lightbox-nav-next"
+              aria-label="下一张"
+              onClick={() => setPreviewIndex(current => (current < previewItems.length - 1 ? current + 1 : 0))}
+            ><ChevronRight size={22} /></button>
+          </>}
           <img src={preview.url} alt={preview.name} />
         </div>
       </div>
