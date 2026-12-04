@@ -9,7 +9,6 @@ const date = time => new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai
 
 export default function WechatAnalytics({ items, refreshKey, hideSummary = false, variant = 'default', onInspect }) {
   const [mode, setMode] = useState('');
-  const [metric, setMetric] = useState('');
   const [days, setDays] = useState(30);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -31,13 +30,18 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
     return () => controller.abort();
   }, [refreshKey, retry]);
   const activeMode = mode || (daily.some(day => Object.keys(day.daily).length) ? 'daily' : 'cumulative');
-  const activeMetric = metric || (daily.some(day => day[activeMode].reads) ? 'reads' : 'readers');
   const range = useMemo(() => readingRange(daily, days, startDate, endDate), [daily, days, startDate, endDate]);
-  const points = useMemo(() => range.days.filter(day => day[activeMode][activeMetric])
-    .map(day => ({ ...day, time: Date.parse(day.day + 'T00:00:00+08:00'), ...day[activeMode][activeMetric] })), [range, activeMode, activeMetric]);
+  // 只展示阅读量；旧快照若误标为阅读人数，仍并入阅读量序列，避免趋势空白。
+  const points = useMemo(() => range.days
+    .map(day => {
+      const metric = day[activeMode].reads || day[activeMode].readers;
+      if (!metric) return null;
+      return { ...day, time: Date.parse(day.day + 'T00:00:00+08:00'), ...metric };
+    })
+    .filter(Boolean), [range, activeMode]);
   const rangeValue = readingRangeSummary(points, activeMode);
   const selected = points.find(point => point.day === selectedDay) || points.at(-1);
-  const label = `${activeMode === 'daily' ? '当天' : '累计'}${activeMetric === 'reads' ? '阅读次数' : '阅读人数'}`;
+  const label = `${activeMode === 'daily' ? '当天' : '累计'}阅读量`;
   const segments = useMemo(() => splitTrendSegments(points), [points]);
   const hasCoverageBreak = segments.length > 1;
   // 累计曲线常接近水平；概览默认优先展示「当天」以便看出日变化。
@@ -46,8 +50,8 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
     if (daily.some(day => Object.keys(day.daily || {}).length)) setMode('daily');
   }, [overview, mode, daily]);
   const cards = ['reads', 'likes', 'shares'].map((id, index) => {
-    const fallback = ['readers', 'likers', 'sharers'][index];
-    return metricDefinitions.find(item => item.id === (metricSummary(published, id).coverage ? id : metricSummary(published, fallback).coverage ? fallback : id));
+    const fallback = [null, 'likers', 'sharers'][index];
+    return metricDefinitions.find(item => item.id === (metricSummary(published, id).coverage ? id : fallback && metricSummary(published, fallback).coverage ? fallback : id));
   });
   const icons = [Eye, Heart, Share2];
 
@@ -81,14 +85,6 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
             <button key={value} type="button" aria-pressed={activeMode === value} className={activeMode === value ? 'active' : ''} onClick={() => setMode(value)}>{text}</button>
           ))}
         </div>
-        <span className="trend-control-label">指标</span>
-        <div className="period-tabs" aria-label="指标">
-          {[['reads', '阅读次数'], ['readers', '阅读人数']].map(([value, text]) => (
-            <button key={value} type="button" aria-pressed={activeMetric === value} className={activeMetric === value ? 'active' : ''} onClick={() => setMetric(value)}>{text}</button>
-          ))}
-        </div>
-      </div>
-      <div className="trend-toolbar-row">
         <span className="trend-control-label">范围</span>
         <div className="period-tabs" aria-label="趋势时间范围">
           {[[7, '7 天'], [30, '30 天'], [90, '90 天'], [0, '全部'], ['custom', '自定义']].map(([value, text]) => (
@@ -138,7 +134,7 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
       <p className="trend-coverage-note" role="status">相邻采集日覆盖文章不同，曲线已断开，避免把覆盖变化读成阅读暴跌。</p>
     )}
 
-    <div className="chart-footnote"><Clock3 size={13} /><span>{activeMode === 'daily' ? '优先使用带统计日期的日数据；若无日数据，则按相邻采集日累计差值估算当天增量，缺失日期不补零。' : '快照是各篇当日累计之和，覆盖变化会改变总数，不能还原当天新增。'}人数为各篇相加，未跨文章去重。</span></div>
+    <div className="chart-footnote"><Clock3 size={13} /><span>{activeMode === 'daily' ? '优先使用带统计日期的日数据；若无日数据，则按相邻采集日累计差值估算当天增量，缺失日期不补零。' : '快照是各篇当日阅读量累计之和，覆盖变化会改变总数，不能还原当天新增。'}</span></div>
   </section>;
 
   return <>
@@ -151,7 +147,7 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
           return <div className={`insight-stat stat-${definition.id}`} key={definition.id}><span><Icon size={18} />{definition.label}</span><strong>{number(summary.value)}</strong></div>;
         })}
       </section>
-      <details className="metric-methodology"><summary>统计口径</summary><p>上方概览为全部已采集内容的最新累计值，不限本月；下方趋势可独立选择日期范围。人数为各篇文章人数相加，未跨文章去重；次数为最近累计值之和。缺失指标不计为零。</p><p>{cards.map(definition => `${definition.label}：覆盖 ${metricSummary(published, definition.id).coverage} 篇`).join(' · ')}</p></details>
+      <details className="metric-methodology"><summary>统计口径</summary><p>上方概览为全部已采集内容的最新累计阅读量，不限本月；下方趋势可独立选择日期范围。缺失指标不计为零。</p><p>{cards.map(definition => `${definition.label}：覆盖 ${metricSummary(published, definition.id).coverage} 篇`).join(' · ')}</p></details>
     </>}
     {overview
       ? <div className="overview-trend-shell">{trendBody}</div>

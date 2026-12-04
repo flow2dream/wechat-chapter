@@ -105,7 +105,7 @@ export function listWechatArticles(store, { query = '', pageType = '', accountId
     summary: {
       articles: filtered.length,
       publishedArticles: published.length,
-      reads: metricSummary(published, 'reads', '阅读次数'),
+      reads: metricSummary(published, 'reads', '阅读量'),
       readers: metricSummary(published, 'readers', '阅读人数'),
       likes: metricSummary(published, 'likes', '点赞'),
       shares: metricSummary(published, 'shares', '分享'),
@@ -147,7 +147,7 @@ export function wechatOverview(store, { days = 30 } = {}) {
     latestCapturedAt: latestCapturedAt || null,
     snapshots: store.wechatSnapshotCount(),
     metrics: {
-      reads: metricSummary(published, 'reads', '阅读次数'),
+      reads: metricSummary(published, 'reads', '阅读量'),
       readers: metricSummary(published, 'readers', '阅读人数'),
       likes: metricSummary(published, 'likes', '点赞'),
       shares: metricSummary(published, 'shares', '分享'),
@@ -171,7 +171,7 @@ export function wechatOverview(store, { days = 30 } = {}) {
       cumulativeReaders: trend.totals.cumulativeReaders,
     },
     generatedAt: new Date().toISOString(),
-    note: '阅读人数为各篇文章人数相加，未跨文章去重；数据来自本机已采集快照，微信后台统计存在更新延迟。',
+    note: '阅读量为各篇文章累计阅读之和；数据来自本机已采集快照，微信后台统计存在更新延迟。',
   };
 }
 

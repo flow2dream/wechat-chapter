@@ -1,5 +1,5 @@
 export const metricDefinitions = [
-  { id: 'reads', label: '阅读次数', names: ['阅读次数', '阅读量', '浏览量', '图文阅读次数', '阅读'] },
+  { id: 'reads', label: '阅读量', names: ['阅读次数', '阅读量', '浏览量', '图文阅读次数', '阅读'] },
   { id: 'likes', label: '点赞', names: ['点赞次数', '点赞数', '点赞'] },
   { id: 'shares', label: '分享次数', names: ['分享次数', '分享数', '分享'] },
   { id: 'readers', label: '阅读人数', names: ['阅读人数', '图文阅读人数'] },
