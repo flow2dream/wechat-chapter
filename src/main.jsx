@@ -12,7 +12,7 @@ import WechatAnalytics from './WechatAnalytics.jsx';
 
 const sanitizeHtml = html => DOMPurify.sanitize(html, { ADD_ATTR: ['target'], ADD_TAGS: ['img'], ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|\/api\/media\/|data:image\/)/i });
 
-/** 访问密码启用时，在 MCP 配置里写入掩码占位（不明文）。用户复制后自行换成真实 Basic Auth。 */
+/** 仅用于页面展示：启用访问密码时写入掩码占位。复制剪贴板用未掩码原文，不含 *。 */
 const MASKED_BASIC_AUTH = 'Basic ********';
 
 function configWithMaskedAuth(text, authRequired) {
@@ -1937,26 +1937,29 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
     try { return new URL(raw, window.location.origin).toString(); }
     catch { return `http://127.0.0.1:3001${raw.startsWith('/') ? raw : `/${raw}`}`; }
   }, [mcpInfo?.transports?.http?.url]);
-  const httpConfigText = useMemo(() => {
-    const raw = mcpInfo?.clientConfigs?.http
+  const httpConfigRaw = useMemo(() => (
+    mcpInfo?.clientConfigs?.http
       ? JSON.stringify(mcpInfo.clientConfigs.http, null, 2)
       : JSON.stringify({
         mcpServers: {
           'wechat-data': { type: 'http', url: httpUrl },
         },
-      }, null, 2);
-    return configWithMaskedAuth(raw, Boolean(mcpInfo?.authRequired));
-  }, [mcpInfo?.clientConfigs?.http, mcpInfo?.authRequired, httpUrl]);
-  const stdioConfigText = useMemo(() => {
+      }, null, 2)
+  ), [mcpInfo?.clientConfigs?.http, httpUrl]);
+  const httpConfigDisplay = useMemo(
+    () => configWithMaskedAuth(httpConfigRaw, Boolean(mcpInfo?.authRequired)),
+    [httpConfigRaw, mcpInfo?.authRequired],
+  );
+  const stdioConfigRaw = useMemo(() => {
     if (mcpInfo?.clientConfigs?.stdio) {
       const servers = mcpInfo.clientConfigs.stdio?.mcpServers || {};
       const server = servers['wechat-data'] || Object.values(servers)[0];
       if (!server || !isLocalStdioConfig(server)) return '';
-      return configWithMaskedAuth(JSON.stringify(mcpInfo.clientConfigs.stdio, null, 2), Boolean(mcpInfo?.authRequired));
+      return JSON.stringify(mcpInfo.clientConfigs.stdio, null, 2);
     }
     const stdio = mcpInfo?.transports?.stdio;
     if (!stdio?.command || !Array.isArray(stdio?.args) || !stdio.args.length || !isLocalStdioConfig(stdio)) return '';
-    const raw = JSON.stringify({
+    return JSON.stringify({
       mcpServers: {
         'wechat-data': {
           command: stdio.command,
@@ -1965,15 +1968,18 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
         },
       },
     }, null, 2);
-    return configWithMaskedAuth(raw, Boolean(mcpInfo?.authRequired));
-  }, [mcpInfo?.clientConfigs?.stdio, mcpInfo?.transports?.stdio, mcpInfo?.authRequired]);
+  }, [mcpInfo?.clientConfigs?.stdio, mcpInfo?.transports?.stdio]);
+  const stdioConfigDisplay = useMemo(
+    () => (stdioConfigRaw ? configWithMaskedAuth(stdioConfigRaw, Boolean(mcpInfo?.authRequired)) : ''),
+    [stdioConfigRaw, mcpInfo?.authRequired],
+  );
   const copy = async (text, label) => {
     try { await navigator.clipboard.writeText(text); notify?.(`${label}已复制`); }
     catch { notify?.('复制失败，请手动选择文本', 'error'); }
   };
   const tools = mcpInfo?.tools ?? [];
   const authNote = mcpInfo?.authRequired
-    ? '已启用访问密码：配置里 Authorization 为掩码占位，粘贴后请改成 Basic（用户名 admin + 左侧访问密码）。服务不会回显明文。'
+    ? '已启用访问密码：页面展示为掩码；复制内容不含 *，请在客户端自行加上 Authorization: Basic（用户名 admin + 左侧访问密码）。服务不回显明文。'
     : '粘贴到 Cursor MCP 设置即可。';
   return <>
     <SectionTitle title="设置" subtitle="访问、接口、迁移与 MCP" />
@@ -2023,20 +2029,20 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
           <div className="mcp-config-block">
             <div className="mcp-config-head">
               <span>Cursor / 客户端配置</span>
-              <button type="button" className="button secondary-button" onClick={() => copy(httpConfigText, 'HTTP 配置')}><Copy size={14} />复制配置</button>
+              <button type="button" className="button secondary-button" onClick={() => copy(httpConfigRaw, 'HTTP 配置')}><Copy size={14} />复制配置</button>
             </div>
-            <pre>{httpConfigText}</pre>
+            <pre>{httpConfigDisplay}</pre>
           </div>
           <p className="settings-data-note">{authNote} 服务需先启动；MCP 不能发布或群发。</p>
-          {stdioConfigText ? (
+          {stdioConfigRaw ? (
             <details className="settings-advanced mcp-stdio-disclosure">
               <summary><span>本机 stdio（可选）</span><ChevronDown size={15} /></summary>
               <div className="mcp-config-block">
                 <div className="mcp-config-head">
                   <span>stdio 配置</span>
-                  <button type="button" className="button secondary-button" onClick={() => copy(stdioConfigText, 'stdio 配置')}><Copy size={14} />复制</button>
+                  <button type="button" className="button secondary-button" onClick={() => copy(stdioConfigRaw, 'stdio 配置')}><Copy size={14} />复制</button>
                 </div>
-                <pre>{stdioConfigText}</pre>
+                <pre>{stdioConfigDisplay}</pre>
               </div>
               <p className="settings-data-note">仅在本机源码目录直接跑服务时使用。</p>
             </details>

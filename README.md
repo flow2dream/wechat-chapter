@@ -70,7 +70,7 @@ wechat.example.com {
 }
 ```
 
-设置 `APP_PASSWORD` 后，MCP HTTP 客户端也需要发送 `Authorization: Basic ...`；stdio 则把同一个头放进 `WECHAT_MCP_AUTH`。服务不会回显明文；设置页复制的配置用掩码占位，粘贴后请自行换成真实密码。也可以用 Nginx、Tailscale、VPN 或 SSH 隧道。登录态等同于公众号后台操作权限，泄露后对方可以读取文章数据并创建草稿。
+设置 `APP_PASSWORD` 后，MCP HTTP 客户端也需要发送 `Authorization: Basic ...`；stdio 则把同一个头放进 `WECHAT_MCP_AUTH`。服务不会回显明文；设置页仅展示掩码，复制内容不含 `*`，请在客户端自行加上真实密码。也可以用 Nginx、Tailscale、VPN 或 SSH 隧道。登录态等同于公众号后台操作权限，泄露后对方可以读取文章数据并创建草稿。
 
 服务器 IP 登录公众号后台可能触发微信风控。二维码能显示但扫码后无法进入后台时，先把服务放到住宅网络或常用登录环境的机器上验证，再迁移到服务器。
 
