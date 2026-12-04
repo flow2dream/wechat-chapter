@@ -33,7 +33,7 @@ const initialPage = () => {
   if (id === 'draft') return 'review'; // 旧链接兼容：写作时代 #draft → 待审核
   return pageIds.includes(id) ? id : 'overview';
 };
-const pageTitles = { overview: '数据概览', articles: '文章列表', review: '待审核', sync: '数据采集', media: '图片素材', skills: '写稿 Skills（Agent）', evolution: '进化记忆（Agent）', settings: '设置与 MCP', logs: '运行日志', admin: '扫码登录' };
+const pageTitles = { overview: '数据概览', articles: '文章列表', review: '待审核', sync: '数据采集', media: '图片素材', skills: '写稿 Skills', evolution: '进化记忆', settings: '设置与 MCP', logs: '运行日志', admin: '扫码登录' };
 const navItems = [
   { id: 'overview', label: '数据概览', icon: Gauge },
   { id: 'articles', label: '文章列表', icon: BookOpenText },
@@ -41,6 +41,16 @@ const navItems = [
   { id: 'sync', label: '数据采集', icon: Activity },
   { id: 'media', label: '图片素材', icon: ImageIcon },
 ];
+const agentNavItems = [
+  { id: 'skills', label: '写稿 Skills', icon: ScrollText },
+  { id: 'evolution', label: '进化记忆', icon: TrendingUp },
+];
+function skillFileLabel(path) {
+  const value = String(path || '');
+  if (value === 'SKILL.md') return 'SKILL.md';
+  if (value.startsWith('references/')) return value.slice('references/'.length);
+  return value;
+}
 const isApplePlatform = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
 const searchShortcut = isApplePlatform ? '⌘ K' : 'Ctrl K';
 
@@ -379,6 +389,9 @@ function App({ onAuthChange } = {}) {
       <nav className="sidebar-nav" aria-label="主导航"><div className="nav-group"><div className="nav-heading">数据</div>{navItems.map(item => {
         const Icon = item.icon;
         return <button key={item.id} className={`nav-item ${page === item.id ? 'active' : ''}`} title={item.label} aria-current={page === item.id ? 'page' : undefined} onClick={() => choosePage(item.id)}><Icon size={17} strokeWidth={1.9} /><span>{item.label}</span></button>;
+      })}</div><div className="nav-group"><div className="nav-heading">Agent</div>{agentNavItems.map(item => {
+        const Icon = item.icon;
+        return <button key={item.id} className={`nav-item ${page === item.id ? 'active' : ''}`} title={item.label} aria-current={page === item.id ? 'page' : undefined} onClick={() => choosePage(item.id)}><Icon size={17} strokeWidth={1.9} /><span>{item.label}</span></button>;
       })}</div><div className="nav-group"><div className="nav-heading">接入</div><button className={`nav-item ${page === 'admin' ? 'active' : ''}`} onClick={() => choosePage('admin')}><Globe2 size={17} strokeWidth={1.9} /><span>扫码登录</span></button><button className={`nav-item ${page === 'settings' ? 'active' : ''}`} onClick={() => choosePage('settings')}><Plug size={17} strokeWidth={1.9} /><span>设置与 MCP</span></button><button className={`nav-item ${page === 'logs' ? 'active' : ''}`} onClick={() => choosePage('logs')}><Terminal size={17} strokeWidth={1.9} /><span>运行日志</span></button></div></nav>
       <div className="sidebar-bottom"><div className="sidebar-note"><ShieldCheck size={14} /><span>本机工作区{serviceVersion ? ` · v${serviceVersion}` : ''}</span></div></div>
     </aside>
@@ -391,7 +404,7 @@ function App({ onAuthChange } = {}) {
         {page === 'sync' && <SyncPage runs={syncRuns} status={wechatStatus} progress={wechatProgress} busy={wechatBusy} error={wechatError} hasArticles={(overview?.totalArticles ?? 0) > 0} onRefresh={() => refresh().then(() => setToast('采集数据已刷新')).catch(error => setToast(error.message, 'error'))} onOpenAdmin={() => choosePage('admin')} onSync={syncWechatPage} onImportCsv={importWechatCsv} onSaveSchedule={saveCollectSchedule} notify={setToast} />}
         {page === 'media' && <MediaPage notify={setToast} />}
         {page === 'review' && <ReviewPage notify={setToast} onOpenSettings={() => choosePage('settings')} />}
-        {page === 'skills' && <div className="page-scroll"><SkillsPage notify={setToast} onOpenEvolution={() => choosePage('evolution')} /></div>}
+        {page === 'skills' && <SkillsPage notify={setToast} onOpenEvolution={() => choosePage('evolution')} />}
         {page === 'evolution' && <div className="page-scroll"><EvolutionMemoryPage notify={setToast} /></div>}
         {page === 'settings' && <div className="page-scroll"><SettingsPage mcpInfo={mcpInfo} notify={setToast} onOpenLogs={() => choosePage('logs')} onOpenSkills={() => choosePage('skills')} onOpenEvolution={() => choosePage('evolution')} onAuthChange={onAuthChange} /></div>}
         {page === 'logs' && <LogsPage />}
@@ -1707,7 +1720,7 @@ function EvolutionMemoryPage({ notify }) {
 
   return <>
     <SectionTitle
-      title="进化记忆（Agent）"
+      title="进化记忆"
       subtitle="线上数据盘中的近作指标、本轮复盘与累积进化日志；写稿 Agent 经 MCP 读写，换机可复用"
       action={<div className="wechat-toolbar-actions"><button type="button" className="button secondary-button" onClick={() => load().then(() => notify?.('进化记忆已刷新')).catch(err => notify?.(err.message, 'error'))} disabled={loading}>{loading ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}刷新</button></div>}
     />
@@ -1813,21 +1826,29 @@ function SkillsPage({ notify, onOpenEvolution }) {
   const [loadingList, setLoadingList] = useState(true);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [error, setError] = useState('');
+  const readerBodyRef = useRef(null);
+
+  const loadList = async ({ keepSelection = true } = {}) => {
+    setLoadingList(true); setError('');
+    try {
+      const data = await api('/skills');
+      const items = data.items ?? [];
+      setSkills(items);
+      setSelectedId(current => {
+        if (keepSelection && current && items.some(item => item.id === current)) return current;
+        const preferred = items.find(item => item.id === 'wechat-article') ?? items[0];
+        return preferred?.id ?? '';
+      });
+    } catch (err) {
+      setError(err.message);
+      throw err;
+    } finally {
+      setLoadingList(false);
+    }
+  };
 
   useEffect(() => {
-    let stopped = false;
-    setLoadingList(true); setError('');
-    api('/skills')
-      .then(data => {
-        if (stopped) return;
-        const items = data.items ?? [];
-        setSkills(items);
-        const preferred = items.find(item => item.id === 'wechat-article') ?? items[0];
-        setSelectedId(preferred?.id ?? '');
-      })
-      .catch(err => { if (!stopped) setError(err.message); })
-      .finally(() => { if (!stopped) setLoadingList(false); });
-    return () => { stopped = true; };
+    loadList({ keepSelection: false });
   }, []);
 
   useEffect(() => {
@@ -1842,7 +1863,8 @@ function SkillsPage({ notify, onOpenEvolution }) {
       .then(data => {
         if (stopped) return;
         setDetail(data);
-        setActivePath('SKILL.md');
+        const paths = (data.files ?? []).map(file => file.path);
+        setActivePath(current => (paths.includes(current) ? current : (paths[0] || 'SKILL.md')));
       })
       .catch(err => { if (!stopped) setError(err.message); })
       .finally(() => { if (!stopped) setLoadingDetail(false); });
@@ -1852,52 +1874,97 @@ function SkillsPage({ notify, onOpenEvolution }) {
   const files = detail?.files ?? [];
   const activeFile = files.find(file => file.path === activePath) || files[0] || null;
   const markdown = activeFile?.content || detail?.skillMarkdown || '';
+  const displayMarkdown = activeFile?.path === 'SKILL.md' && detail?.body != null
+    ? detail.body
+    : String(markdown || '').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
   const html = useMemo(() => {
-    try { return sanitizeHtml(marked.parse(markdown || '', { gfm: true, breaks: true })); }
+    try { return sanitizeHtml(marked.parse(displayMarkdown || '', { gfm: true, breaks: true })); }
     catch { return ''; }
-  }, [markdown]);
+  }, [displayMarkdown]);
+  useEffect(() => {
+    readerBodyRef.current?.scrollTo?.(0, 0);
+  }, [activePath, selectedId]);
+  const guidePrompt = detail?.guide?.prompt || '';
+  const selectedSummary = skills.find(item => item.id === selectedId) || null;
   const copy = async (text, label) => {
+    if (!text) {
+      notify?.(`${label}为空`, 'error');
+      return;
+    }
     try { await navigator.clipboard.writeText(text); notify?.(`${label}已复制`); }
     catch { notify?.('复制失败，请手动选择文本', 'error'); }
   };
 
-  return <>
+  return <div className="wechat-page skills-page">
     <SectionTitle
-      title="写稿 Skills（Agent）"
-      subtitle="查看本机 skills/ 包的完整说明与参考文档，供 Agent 按约定写稿"
-      action={onOpenEvolution ? <button type="button" className="button secondary-button" onClick={onOpenEvolution}><TrendingUp size={14} />进化记忆</button> : null}
+      title="写稿 Skills"
+      subtitle="本机 skills/ 包说明与参考文档，供 Agent 按约定写稿投稿"
+      action={<div className="wechat-toolbar-actions">
+        {onOpenEvolution ? <button type="button" className="button secondary-button" onClick={onOpenEvolution}><TrendingUp size={14} />进化记忆</button> : null}
+        <button
+          type="button"
+          className="button secondary-button"
+          disabled={loadingList}
+          onClick={() => loadList().then(() => notify?.('Skills 已刷新')).catch(err => notify?.(err.message, 'error'))}
+        >
+          {loadingList ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}刷新
+        </button>
+      </div>}
     />
     {error ? <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div> : null}
-    {loadingList ? <div className="empty-small"><LoaderCircle size={17} className="spin" />正在读取 Skills…</div> : null}
-    {!loadingList && !skills.length ? <div className="empty-state"><div className="empty-icon"><ScrollText size={22} /></div><strong>还没有 Skill</strong><span>把 Skill 放到仓库 <code>skills/</code> 目录后会出现在这里。</span></div> : null}
-    {skills.length ? <div className="skills-layout">
-      <aside className="skills-list" aria-label="Skill 列表">
-        {skills.map(item => (
-          <button
-            type="button"
-            key={item.id}
-            className={`skills-list-item ${selectedId === item.id ? 'is-selected' : ''}`}
-            onClick={() => setSelectedId(item.id)}
-          >
-            <strong>{item.name || item.id}</strong>
-            <span>{item.description || item.path || item.id}</span>
-          </button>
-        ))}
+    {loadingList && !skills.length ? <div className="empty-small"><LoaderCircle size={17} className="spin" />正在读取 Skills…</div> : null}
+    {!loadingList && !skills.length ? (
+      <div className="empty-state">
+        <div className="empty-icon"><ScrollText size={22} /></div>
+        <strong>还没有 Skill</strong>
+        <span>把 Skill 放到仓库 <code>skills/</code> 目录后会出现在这里。</span>
+      </div>
+    ) : null}
+    {skills.length ? <div className="skills-workspace">
+      <aside className="skills-rail" aria-label="Skill 列表">
+        <div className="skills-rail-head">
+          <strong>已安装</strong>
+          <span>{skills.length}</span>
+        </div>
+        <div className="skills-rail-list">
+          {skills.map(item => {
+            const fileCount = item.files?.length ?? 0;
+            return <button
+              type="button"
+              key={item.id}
+              className={`skills-rail-item ${selectedId === item.id ? 'is-selected' : ''}`}
+              onClick={() => setSelectedId(item.id)}
+            >
+              <span className="skills-rail-item-top">
+                <strong>{item.name || item.id}</strong>
+                <em>{item.id}</em>
+              </span>
+              <span className="skills-rail-item-desc">{item.description || item.path || '无描述'}</span>
+              <span className="skills-rail-item-meta">{fileCount ? `${fileCount} 个文件` : 'SKILL.md'}</span>
+            </button>;
+          })}
+        </div>
       </aside>
-      <section className="skills-detail" aria-label="Skill 内容">
-        {loadingDetail ? <div className="empty-small"><LoaderCircle size={17} className="spin" />正在读取内容…</div> : null}
+      <section className="skills-reader" aria-label="Skill 内容">
+        {loadingDetail ? <div className="empty-small skills-reader-empty"><LoaderCircle size={17} className="spin" />正在读取内容…</div> : null}
         {!loadingDetail && detail ? <>
-          <div className="skills-detail-head">
-            <div>
+          <header className="skills-reader-head">
+            <div className="skills-reader-title">
               <h2>{detail.name || detail.id}</h2>
-              <p>{detail.description || '无描述'}</p>
+              <p>{detail.description || selectedSummary?.description || '无描述'}</p>
+              <div className="skills-reader-meta">
+                <span><code>{detail.path || `skills/${detail.id}`}</code></span>
+                <span>{files.length} 个文件</span>
+                {activeFile?.bytes != null ? <span>当前 {formatBytes(activeFile.bytes)}</span> : null}
+              </div>
             </div>
-            <div className="skills-detail-actions">
-              {detail.downloads?.skillMdUrl ? <a className="button secondary-button" href={detail.downloads.skillMdUrl} target="_blank" rel="noreferrer"><Download size={14} />下载 SKILL.md</a> : null}
-              {detail.downloads?.bundleUrl ? <a className="button secondary-button" href={detail.downloads.bundleUrl} target="_blank" rel="noreferrer"><Download size={14} />下载压缩包</a> : null}
-              <button type="button" className="button secondary-button" onClick={() => copy(markdown, '当前文件')} disabled={!markdown}><Copy size={14} />复制当前文件</button>
+            <div className="skills-reader-actions">
+              {guidePrompt ? <button type="button" className="button secondary-button" onClick={() => copy(guidePrompt, '安装提示词')}><Copy size={14} />复制提示词</button> : null}
+              <button type="button" className="button secondary-button" onClick={() => copy(markdown, activeFile?.path || '当前文件')} disabled={!markdown}><Copy size={14} />复制当前文件</button>
+              {detail.downloads?.skillMdUrl ? <a className="button secondary-button" href={detail.downloads.skillMdUrl} target="_blank" rel="noreferrer"><Download size={14} />SKILL.md</a> : null}
+              {detail.downloads?.bundleUrl ? <a className="button primary-button" href={detail.downloads.bundleUrl} target="_blank" rel="noreferrer"><Download size={14} />下载压缩包</a> : null}
             </div>
-          </div>
+          </header>
           <div className="skills-file-tabs" role="tablist" aria-label="Skill 文件">
             {files.map(file => (
               <button
@@ -1905,18 +1972,22 @@ function SkillsPage({ notify, onOpenEvolution }) {
                 role="tab"
                 key={file.path}
                 aria-selected={activePath === file.path}
+                title={file.path}
                 className={`skills-file-tab ${activePath === file.path ? 'is-active' : ''}`}
                 onClick={() => setActivePath(file.path)}
               >
-                {file.path}
+                {skillFileLabel(file.path)}
               </button>
             ))}
           </div>
-          <article className="skills-markdown" dangerouslySetInnerHTML={{ __html: html }} />
+          <div className="skills-reader-body" ref={readerBodyRef}>
+            <article className="skills-markdown" dangerouslySetInnerHTML={{ __html: html }} />
+          </div>
         </> : null}
+        {!loadingDetail && !detail && selectedId ? <div className="empty-small skills-reader-empty">未能读取该 Skill。</div> : null}
       </section>
     </div> : null}
-  </>;
+  </div>;
 }
 
 function isLocalStdioConfig(stdio = {}) {
