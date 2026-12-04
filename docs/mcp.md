@@ -10,7 +10,7 @@ npm start        # http://127.0.0.1:3001
 
 本地默认 MCP HTTP 地址为 `http://127.0.0.1:3001/mcp`；对外部署时把 `PUBLIC_BASE_URL` 设置为实际地址。stdio 传输通过 `WECHAT_MCP_API` 找到同一个 API。
 
-设置 `APP_PASSWORD` 后，HTTP MCP 客户端需要发送 `Authorization: Basic ...`（用户名 `admin`，密码与登录密码相同）；stdio 入口通过 `WECHAT_MCP_AUTH` 读取同一个头。服务只保存密码的 scrypt 哈希，不会回显明文；设置页复制出的配置用 `Basic ********` 占位，粘贴到客户端后请自行换成真实 Basic Auth。
+设置 `APP_PASSWORD` 后，HTTP MCP 客户端需要发送 `Authorization: Basic ...`（用户名 `admin`，密码与登录密码相同）；stdio 入口通过 `WECHAT_MCP_AUTH` 读取同一个头。服务只保存密码的 scrypt 哈希，不会回显明文；设置页仅展示掩码，复制出的配置不含 `*`，请在客户端自行加上真实 Basic Auth。
 
 ## 传输
 
