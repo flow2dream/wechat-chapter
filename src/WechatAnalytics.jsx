@@ -1,4 +1,5 @@
 import { readingRange, readingRangeSummary } from './wechat-range.js';
+import { niceScale, splitTrendSegments } from './wechat-chart.js';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { BookOpenText, Clock3, Eye, Heart, Share2, TrendingUp, LoaderCircle } from 'lucide-react';
 import { metricDefinitions, metricSummary } from './wechat-metrics.js';
@@ -37,6 +38,8 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
   const rangeValue = readingRangeSummary(points, activeMode);
   const selected = points.find(point => point.day === selectedDay) || points.at(-1);
   const label = `${activeMode === 'daily' ? '当天' : '累计'}${activeMetric === 'reads' ? '阅读次数' : '阅读人数'}`;
+  const segments = useMemo(() => splitTrendSegments(points), [points]);
+  const hasCoverageBreak = segments.length > 1;
   // 累计曲线常接近水平；概览默认优先展示「当天」以便看出日变化。
   useEffect(() => {
     if (!overview || mode) return;
@@ -54,58 +57,88 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
         <h2>每日阅读趋势</h2>
         <p>{activeMode === 'daily' ? '按统计日期看每天阅读表现' : '按采集日看累计阅读变化'}</p>
       </div>
-      <div className="trend-hero-stat" aria-live="polite">
-        <span>{activeMode === 'cumulative' ? '区间末次累计' : '区间合计'}</span>
-        <strong>{number(rangeValue)}</strong>
-      </div>
+      {selected ? (
+        <div className="trend-focus" aria-live="polite">
+          <span className="trend-focus-day">{selected.day}</span>
+          <strong>{number(selected.value)}</strong>
+          <small>{label}</small>
+          <span className="trend-focus-meta">覆盖 {selected.coverage} 篇{activeMode === 'cumulative' ? ' · 累计值' : ''}</span>
+        </div>
+      ) : rangeValue != null ? (
+        <div className="trend-focus" aria-live="polite">
+          <span className="trend-focus-day">{activeMode === 'cumulative' ? '区间末次' : '区间合计'}</span>
+          <strong>{number(rangeValue)}</strong>
+          <small>{label}</small>
+        </div>
+      ) : null}
     </header>
-    <div className="trend-toolbar">
-      <div className="period-tabs" aria-label="统计方式">
-        {[['daily', '当天'], ['cumulative', '累计']].map(([value, text]) => (
-          <button key={value} type="button" aria-pressed={activeMode === value} className={activeMode === value ? 'active' : ''} onClick={() => setMode(value)}>{text}</button>
-        ))}
+
+    <div className="trend-toolbar trend-toolbar-structured" role="group" aria-label="趋势筛选">
+      <div className="trend-toolbar-row">
+        <span className="trend-control-label">口径</span>
+        <div className="period-tabs" aria-label="统计方式">
+          {[['daily', '当天'], ['cumulative', '累计']].map(([value, text]) => (
+            <button key={value} type="button" aria-pressed={activeMode === value} className={activeMode === value ? 'active' : ''} onClick={() => setMode(value)}>{text}</button>
+          ))}
+        </div>
+        <span className="trend-control-label">指标</span>
+        <div className="period-tabs" aria-label="指标">
+          {[['reads', '阅读次数'], ['readers', '阅读人数']].map(([value, text]) => (
+            <button key={value} type="button" aria-pressed={activeMetric === value} className={activeMetric === value ? 'active' : ''} onClick={() => setMetric(value)}>{text}</button>
+          ))}
+        </div>
       </div>
-      <div className="period-tabs" aria-label="趋势时间范围">
-        {[[7, '7 天'], [30, '30 天'], [90, '90 天'], [0, '全部'], ['custom', '自定义']].map(([value, text]) => (
-          <button
-            key={value}
-            type="button"
-            aria-pressed={days === value}
-            className={days === value ? 'active' : ''}
-            onClick={() => {
-              setDays(value);
-              if (value === 'custom') {
-                setStartDate(startDate || daily[0]?.day || '');
-                setEndDate(endDate || daily.at(-1)?.day || '');
-              }
-            }}
-          >{text}</button>
-        ))}
-      </div>
-      <div className="chart-metric-tabs trend-metric-inline" aria-label="指标">
-        {[['reads', '阅读次数'], ['readers', '阅读人数']].map(([value, text]) => (
-          <button key={value} type="button" className={activeMetric === value ? 'active' : ''} aria-pressed={activeMetric === value} onClick={() => setMetric(value)}>{text}</button>
-        ))}
+      <div className="trend-toolbar-row">
+        <span className="trend-control-label">范围</span>
+        <div className="period-tabs" aria-label="趋势时间范围">
+          {[[7, '7 天'], [30, '30 天'], [90, '90 天'], [0, '全部'], ['custom', '自定义']].map(([value, text]) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={days === value}
+              className={days === value ? 'active' : ''}
+              onClick={() => {
+                setDays(value);
+                if (value === 'custom') {
+                  setStartDate(startDate || daily[0]?.day || '');
+                  setEndDate(endDate || daily.at(-1)?.day || '');
+                }
+              }}
+            >{text}</button>
+          ))}
+        </div>
       </div>
     </div>
+
     {days === 'custom' && <div className="reading-date-range">
       <label>开始日期<input type="date" aria-label="阅读统计开始日期" value={startDate} max={endDate || undefined} onChange={event => setStartDate(event.target.value)} /></label>
       <span>至</span>
       <label>结束日期<input type="date" aria-label="阅读统计结束日期" value={endDate} min={startDate || undefined} onChange={event => setEndDate(event.target.value)} /></label>
     </div>}
+
     {range.error
       ? <p className="wechat-error" role="alert">{range.error}</p>
-      : <p className="trend-range-line">{range.start && range.end ? `${range.start} — ${range.end}` : '全部历史'} · {points.length} 天有数据 · {label}</p>}
+      : <p className="trend-range-line">{range.start && range.end ? `${range.start} — ${range.end}` : '全部历史'} · {points.length} 天有数据</p>}
+
     {loading
       ? <div className="chart-empty" role="status"><LoaderCircle className="spin" size={24} /><strong>正在读取每日数据</strong></div>
       : error
         ? <div className="chart-empty" role="alert"><strong>{error}</strong><button type="button" className="button secondary-button" onClick={() => setRetry(value => value + 1)}>重新加载</button></div>
-        : <TrendChart points={points} label={label} selectedDay={selected?.day} onSelect={setSelectedDay} emphasizeDelta={activeMode === 'daily' || overview} hideDateSlider />}
-    {selected && <div className="trend-selected-bar">
-      <div><span>{selected.day}</span><strong>{number(selected.value)}</strong><small>{label}</small></div>
-      <p>覆盖 {selected.coverage} 篇已采集文章{activeMode === 'cumulative' ? ' · 为累计值，不代表当天新增' : ''}</p>
-    </div>}
-    <div className="chart-footnote"><Clock3 size={13} /><span>{activeMode === 'daily' ? '优先使用带统计日期的日数据；若无日数据，则按各篇相邻采集日的累计差值估算当天增量，缺失日期不补零。' : '快照反映累计读数，不能还原当天新增。'}人数为各篇相加，未跨文章去重。</span></div>
+        : <TrendChart
+          points={points}
+          label={label}
+          selectedDay={selected?.day}
+          onSelect={setSelectedDay}
+          emphasizeDelta={activeMode === 'daily'}
+          showPointLabels={points.length <= 12}
+          hideDateSlider={overview}
+        />}
+
+    {hasCoverageBreak && activeMode === 'cumulative' && (
+      <p className="trend-coverage-note" role="status">相邻采集日覆盖文章不同，曲线已断开，避免把覆盖变化读成阅读暴跌。</p>
+    )}
+
+    <div className="chart-footnote"><Clock3 size={13} /><span>{activeMode === 'daily' ? '优先使用带统计日期的日数据；若无日数据，则按相邻采集日累计差值估算当天增量，缺失日期不补零。' : '快照是各篇当日累计之和，覆盖变化会改变总数，不能还原当天新增。'}人数为各篇相加，未跨文章去重。</span></div>
   </section>;
 
   return <>
@@ -140,7 +173,7 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
   </>;
 }
 
-function TrendChart({ points, label, selectedDay, onSelect, emphasizeDelta = false, hideDateSlider = false }) {
+function TrendChart({ points, label, selectedDay, onSelect, emphasizeDelta = false, hideDateSlider = false, showPointLabels = false }) {
   const gradientId = useId().replace(/:/g, '');
   const selected = points.findIndex(point => point.day === selectedDay);
   const hostRef = useRef(null);
@@ -165,38 +198,87 @@ function TrendChart({ points, label, selectedDay, onSelect, emphasizeDelta = fal
     return <div className="chart-empty"><TrendingUp size={30} /><strong>还没有可绘制的{label}数据</strong><span>请导入带统计日期的日数据，或切换累计阅读与时间范围。</span></div>;
   }
   const width = chartWidth;
-  const height = emphasizeDelta ? 280 : 240;
-  const left = 56;
-  const right = 20;
-  const top = 24;
-  const bottom = 40;
+  const height = emphasizeDelta ? 280 : 248;
+  const left = 52;
+  const right = 18;
+  const top = showPointLabels ? 28 : 20;
+  const bottom = 36;
   const values = points.map(point => Number(point.value) || 0);
   const rawMin = Math.min(...values);
   const rawMax = Math.max(...values);
   const span = Math.max(1, rawMax - rawMin);
   // 日变化相对绝对值很小时，从接近最小值起缩放，避免曲线贴成一条横线。
-  const pad = emphasizeDelta ? Math.max(span * 0.18, rawMax * 0.02, 1) : rawMax * 0.15;
-  const yMin = emphasizeDelta ? Math.max(0, rawMin - pad) : 0;
-  const yMax = Math.max(yMin + 1, rawMax + pad);
+  const pad = emphasizeDelta ? Math.max(span * 0.18, rawMax * 0.02, 1) : Math.max(rawMax * 0.08, 1);
+  const domainMin = emphasizeDelta ? Math.max(0, rawMin - pad) : 0;
+  const domainMax = Math.max(domainMin + 1, rawMax + pad);
+  const scale = niceScale(domainMin, domainMax, 4);
+  const yMin = scale.yMin;
+  const yMax = scale.yMax;
   const start = points[0].time;
   const end = points.at(-1).time;
   const x = point => points.length === 1 ? (width + left - right) / 2 : left + (point.time - start) / (end - start) * (width - left - right);
   const y = point => height - bottom - ((Number(point.value) || 0) - yMin) / (yMax - yMin) * (height - top - bottom);
-  const path = points.map((point, index) => `${index ? 'L' : 'M'}${x(point)},${y(point)}`).join(' ');
+  const segments = splitTrendSegments(points);
   const current = points[selected < 0 ? points.length - 1 : selected] || points.at(-1);
-  const ticks = [0, 1, 2, 3].map(index => yMin + (yMax - yMin) * index / 3);
+  const pathFor = segment => segment.map((point, index) => `${index ? 'L' : 'M'}${x(point)},${y(point)}`).join(' ');
+  const axisDates = points.length <= 6
+    ? points
+    : [points[0], points[Math.floor((points.length - 1) / 2)], points.at(-1)].filter((point, index, list) => list.findIndex(item => item.day === point.day) === index);
+
   return <div className={`trend-chart ${emphasizeDelta ? 'is-emphasis' : ''}`} ref={hostRef}>
-    <div className="chart-readout" aria-live="polite"><strong>{number(current.value)}<small>{label}</small></strong><span>{date(current.time)}</span></div>
     <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${label}趋势，共 ${points.length} 天`}>
-      <defs><linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#1f2de6" stopOpacity=".22" /><stop offset="100%" stopColor="#1f2de6" stopOpacity="0" /></linearGradient></defs>
-      {ticks.map((value, index) => {
+      <defs>
+        <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#1f2de6" stopOpacity=".18" />
+          <stop offset="100%" stopColor="#1f2de6" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      {scale.ticks.map((value, index) => {
         const yy = height - bottom - (value - yMin) / (yMax - yMin) * (height - top - bottom);
-        return <g key={index}><line x1={left} x2={width - right} y1={yy} y2={yy} className="chart-gridline" /><text x={left - 10} y={yy + 4} textAnchor="end">{Math.round(value).toLocaleString('zh-CN')}</text></g>;
+        return <g key={index}>
+          <line x1={left} x2={width - right} y1={yy} y2={yy} className="chart-gridline" />
+          <text x={left - 8} y={yy + 3.5} textAnchor="end" className="chart-axis-label">{Math.round(value).toLocaleString('zh-CN')}</text>
+        </g>;
       })}
-      {points.length > 1 && <><path d={`${path} L${x(points.at(-1))},${height - bottom} L${x(points[0])},${height - bottom} Z`} fill={`url(#${gradientId})`} /><path d={path} className="chart-line" /></>}
+      {segments.map((segment, index) => {
+        if (segment.length < 2) return null;
+        const path = pathFor(segment);
+        return <g key={`seg-${index}`}>
+          <path d={`${path} L${x(segment.at(-1))},${height - bottom} L${x(segment[0])},${height - bottom} Z`} fill={`url(#${gradientId})`} />
+          <path d={path} className="chart-line" />
+        </g>;
+      })}
+      {segments.length > 1 && segments.slice(0, -1).map((segment, index) => {
+        const from = segment.at(-1);
+        const to = segments[index + 1][0];
+        const midX = (x(from) + x(to)) / 2;
+        return <g key={`break-${from.day}`} className="chart-break-mark">
+          <line x1={midX} x2={midX} y1={top + 4} y2={height - bottom} className="chart-break" />
+          <text x={midX} y={top + 2} textAnchor="middle" className="chart-break-label">覆盖变化</text>
+        </g>;
+      })}
       <line x1={x(current)} x2={x(current)} y1={top} y2={height - bottom} className="chart-cursor" />
-      {points.map(point => <circle key={point.time} cx={x(point)} cy={y(point)} r={point === current ? 6 : 4} className="chart-point"><title>{date(point.time)}：{number(point.value)}</title></circle>)}
-      {[points[0], ...(points.length > 1 ? [points.at(-1)] : [])].map((point, index) => <text key={point.time} x={x(point)} y={height - 12} textAnchor={points.length === 1 ? 'middle' : index ? 'end' : 'start'}>{date(point.time)}</text>)}
+      {points.map(point => (
+        <g key={point.time}>
+          <circle cx={x(point)} cy={y(point)} r={point === current ? 5.5 : 3.75} className={`chart-point ${point === current ? 'is-selected' : ''}`}>
+            <title>{point.day}：{number(point.value)} · 覆盖 {point.coverage} 篇</title>
+          </circle>
+          {showPointLabels && (
+            <text x={x(point)} y={y(point) - 10} textAnchor="middle" className={`chart-point-label ${point === current ? 'is-selected' : ''}`}>
+              {number(point.value)}
+            </text>
+          )}
+        </g>
+      ))}
+      {axisDates.map((point, index) => (
+        <text
+          key={`axis-${point.day}`}
+          x={x(point)}
+          y={height - 10}
+          textAnchor={points.length === 1 ? 'middle' : index === 0 ? 'start' : index === axisDates.length - 1 ? 'end' : 'middle'}
+          className="chart-axis-label"
+        >{date(point.time)}</text>
+      ))}
       <rect x={left} y={top} width={width - left - right} height={height - top - bottom} fill="transparent" onClick={event => {
         const rect = event.currentTarget.ownerSVGElement.getBoundingClientRect();
         const position = (event.clientX - rect.left) / rect.width * width;
@@ -208,6 +290,6 @@ function TrendChart({ points, label, selectedDay, onSelect, emphasizeDelta = fal
       }} />
     </svg>
     {!hideDateSlider && <div className="chart-access"><label>选择日期<input type="range" aria-label="选择日期" min="0" max={points.length - 1} value={selected < 0 ? points.length - 1 : selected} onChange={event => onSelect(points[Number(event.target.value)].day)} /></label><span>{points.length === 1 ? '仅 1 天数据' : `${points.length} 天数据`}</span></div>}
-    {hideDateSlider && <p className="chart-hint">{points.length === 1 ? '仅 1 天数据 · 点击曲线可查看单日' : `${points.length} 天数据 · 点击曲线可查看单日`}</p>}
+    {hideDateSlider && <p className="chart-hint">{points.length === 1 ? '仅 1 天数据 · 点击节点查看单日' : `${points.length} 天数据 · 点击节点查看单日`}</p>}
   </div>;
 }

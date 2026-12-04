@@ -5514,3 +5514,176 @@ code {
   letter-spacing: var(--display-tracking);
   color: var(--ink) !important;
 }
+
+/* ===== Overview trend panel redesign ===== */
+.trend-panel-overview {
+  padding: 22px 22px 18px !important;
+  background:
+    linear-gradient(180deg, #f8f9fb 0%, #fff 42px),
+    #fff !important;
+}
+.trend-heading-compact {
+  align-items: flex-start;
+  gap: 20px;
+  margin-bottom: 16px !important;
+}
+.trend-heading-compact h2 {
+  margin: 0 0 4px !important;
+  font-family: var(--font-display);
+  font-size: 18px !important;
+  font-weight: 500 !important;
+  letter-spacing: var(--display-tracking);
+  color: var(--ink) !important;
+}
+.trend-heading-compact p {
+  color: var(--muted) !important;
+  font-size: 12px !important;
+}
+
+.trend-focus {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+  min-width: 132px;
+  text-align: right;
+}
+.trend-focus-day {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.trend-focus strong {
+  font-family: var(--font-display);
+  font-size: clamp(28px, 3vw, 36px);
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: var(--display-tracking);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.trend-focus small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.trend-focus-meta {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.trend-toolbar-structured {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 10px;
+  padding: 0 0 12px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+}
+.trend-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.trend-control-label {
+  flex: 0 0 auto;
+  min-width: 28px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+.trend-toolbar-structured .period-tabs {
+  background: #fff !important;
+  border-color: var(--line-strong) !important;
+  border-radius: var(--radius) !important;
+}
+.trend-toolbar-structured .period-tabs button.active,
+.trend-toolbar-structured .period-tabs button[aria-pressed="true"] {
+  background: var(--ink) !important;
+  color: #fff !important;
+  border-color: var(--ink) !important;
+  box-shadow: none !important;
+}
+
+.trend-range-line {
+  margin: 0 0 8px !important;
+  color: var(--muted) !important;
+  font-size: 11px !important;
+  font-variant-numeric: tabular-nums;
+}
+
+.trend-chart {
+  margin-top: 4px;
+}
+.trend-chart svg {
+  margin: 0 !important;
+}
+.trend-chart .chart-axis-label {
+  fill: var(--muted) !important;
+  font-size: 10px !important;
+  font-variant-numeric: tabular-nums;
+}
+.trend-chart .chart-point-label {
+  fill: var(--muted) !important;
+  font-size: 10px !important;
+  font-variant-numeric: tabular-nums;
+  font-family: var(--font-display);
+}
+.trend-chart .chart-point-label.is-selected {
+  fill: var(--ink) !important;
+  font-weight: 500;
+}
+.chart-break {
+  stroke: var(--line-strong) !important;
+  stroke-width: 1 !important;
+  stroke-dasharray: 2 5;
+  stroke-opacity: .9;
+  fill: none;
+}
+.chart-break-label {
+  fill: var(--muted) !important;
+  font-size: 10px !important;
+  letter-spacing: 0.02em;
+}
+.trend-chart .chart-point.is-selected {
+  stroke-width: 2.5 !important;
+}
+
+.trend-coverage-note {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-left: 2px solid var(--accent);
+  background: #f4f5f8;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.trend-panel-overview .chart-footnote {
+  margin-top: 12px !important;
+  color: var(--muted) !important;
+}
+.trend-panel-overview .chart-hint {
+  margin-top: 6px !important;
+  color: var(--muted) !important;
+}
+
+/* Drop legacy duplicate readout / selected bar chrome when present */
+.trend-panel-overview .chart-readout,
+.trend-panel-overview .trend-selected-bar,
+.trend-panel-overview .trend-hero-stat {
+  display: none !important;
+}
+
+@media (max-width: 720px) {
+  .trend-heading-compact {
+    flex-direction: column;
+  }
+  .trend-focus {
+    justify-items: start;
+    text-align: left;
+  }
+  .trend-control-label {
+    min-width: 100%;
+  }
+}
