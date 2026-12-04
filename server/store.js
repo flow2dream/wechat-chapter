@@ -590,16 +590,19 @@ export const store = {
           .run(randomUUID(), id, runId, JSON.stringify(snapshotData), snapshotCapturedAt, createdAt);
         if (savedContentIds.has(id)) { run.skippedCount += 1; run.itemCount -= 1; }
         else if (existing) {
-          run.updatedCount += 1;
+          // 「更新」只计指标真正变化的文章，与展开明细口径一致；仅刷新 last_seen 不算更新。
           const metrics = collectMetricChanges(existing.data?.metrics, data.metrics);
-          if (metrics.length && run.changes.length < MAX_RUN_CHANGES) {
-            run.changes.push({
-              action: 'updated',
-              contentId: id,
-              title: data.title || item.title || '',
-              url: data.url || item.url || '',
-              metrics,
-            });
+          if (metrics.length) {
+            run.updatedCount += 1;
+            if (run.changes.length < MAX_RUN_CHANGES) {
+              run.changes.push({
+                action: 'updated',
+                contentId: id,
+                title: data.title || item.title || '',
+                url: data.url || item.url || '',
+                metrics,
+              });
+            }
           }
         } else {
           run.insertedCount += 1;

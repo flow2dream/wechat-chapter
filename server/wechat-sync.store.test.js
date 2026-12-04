@@ -72,6 +72,9 @@ test('WeChat sync upserts current content and preserves each metrics snapshot', 
     assert.equal(store.wechatContentSnapshots(contents[0].id).length, 2);
     assert.equal(store.wechatSyncRuns({ limit: 5 }).length, 2);
     assert.equal(store.wechatSyncRuns({ limit: 5 })[0].changes[0].metrics[0].to, 18);
+    const third = store.saveWechatSync(validateWechatSyncPayload({ ...base, capturedAt: '2026-11-01T10:00:00.000Z', items: [{ ...base.items[0], metrics: [{ name: 'read_count', value: 18, unit: 'views', period: 'lifetime' }] }] }), randomUUID());
+    assert.equal(third.updatedCount, 0, 'same metrics should not count as updates');
+    assert.equal(third.changes.length, 0);
   `;
   try {
     execFileSync(process.execPath, ['--input-type=module', '--eval', script], {
@@ -158,7 +161,7 @@ test('WeChat legacy row identities upgrade in place without deleting stored hist
     legacy.close();
     const result = sync({ ...base, capturedAt: '2026-11-01T09:00:00.000Z', items: [{ ...base.items[0], externalId: 'different-dom-id', url: 'https://mp.weixin.qq.com/s?mid=42&idx=1&__biz=account-a&scene=999' }] });
     assert.equal(result.insertedCount, 0);
-    assert.equal(result.updatedCount, 1);
+    assert.equal(result.updatedCount, 0, 'identity/url refresh without metric change is not counted as 更新');
     assert.equal(store.wechatContents({ accountId }).length, 1);
     assert.equal(store.wechatContents({ accountId })[0].id, original.id);
     assert.equal(store.wechatContentSnapshots(original.id).length, 2);
