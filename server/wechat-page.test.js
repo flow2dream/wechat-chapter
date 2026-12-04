@@ -48,7 +48,7 @@ test('published cards parse 今天/昨天 with Shanghai wall-clock time', () => 
 });
 
 test('WeChat metric names are inferred only from explicit semantic labels', () => {
-  assert.equal(inferWechatMetricName('weui-icon-read-count'), '阅读人数');
+  assert.equal(inferWechatMetricName('weui-icon-read-count'), '阅读量');
   assert.equal(inferWechatMetricName('aria-label="点赞"'), '点赞人数');
   assert.equal(inferWechatMetricName('4'), '');
 });
