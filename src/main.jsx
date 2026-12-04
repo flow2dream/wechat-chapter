@@ -1070,7 +1070,7 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
     {last?.error && <p className="settings-data-note">最近失败：{formatCollectError(last.error)}</p>}
     <div className="sync-page-body">
       {recentRuns.length ? <div className="sync-run-table">
-        <div className="sync-run-head"><span>时间</span><span>页面</span><span>状态</span><span className="sync-run-metric">发现</span><span className="sync-run-metric">新增</span><span className="sync-run-metric">更新</span><span className="sync-run-expand-col" aria-hidden="true" /></div>
+        <div className="sync-run-head"><span>时间</span><span>页面</span><span>状态</span><span className="sync-run-metric">发现</span><span className="sync-run-metric">新增</span><span className="sync-run-metric" title="指标有变化的文章数">更新</span><span className="sync-run-expand-col" aria-hidden="true" /></div>
         {recentRuns.map(run => {
           const changes = Array.isArray(run.changes) ? run.changes : [];
           const open = expandedRunId === run.id;
@@ -1088,12 +1088,12 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
               {changes.length ? <ul className="sync-change-list">{changes.map((change, index) => <li key={`${run.id}-${change.contentId || index}`}>
                 <div className="sync-change-title"><strong>{change.title || '未命名文章'}</strong><span>{change.action === 'inserted' ? '新增' : '更新'}</span></div>
                 <div className="sync-change-metrics">{(change.metrics || []).map(metric => <span key={`${change.contentId}-${metric.field}`}>{formatMetricChange(metric)}</span>)}</div>
-              </li>)}</ul> : <p className="settings-data-note">{run.updatedCount || run.insertedCount ? '本次没有可展示的指标变化（可能仅刷新了采集时间，或为升级前记录）。' : '本次没有新增或更新文章。'}</p>}
+              </li>)}</ul> : <p className="settings-data-note">{(run.updatedCount || run.insertedCount) && !Object.prototype.hasOwnProperty.call(run, 'changes') ? '升级前的记录未保存明细，重新采集后可见。' : '本次没有文章指标变化（发现的文章已刷新采集时间）。'}</p>}
             </div> : null}
           </div>;
         })}
       </div> : <div className="empty-state"><div className="empty-icon"><Activity size={19} /></div><strong>还没有采集记录</strong><span>完成扫码登录后在此开始采集，或导入 CSV/XLSX。</span></div>}
-      <details className="settings-section sync-notes-disclosure"><summary><span>采集口径说明</span><ChevronDown size={15} /></summary><ul className="data-notes"><li>同一账号、同一文章按规范化链接识别；已有文章原位更新，历史快照保留。</li><li>本次没读取到的字段与指标保留原值，较旧的导入不会覆盖较新的数据。</li><li>不保存 Cookie、原始 HTML 或后台 token；只保存标题、链接、时间与统计指标。</li><li>微信后台统计有更新延迟，采集结果不等于实时数据。</li><li>点击采集记录可展开查看每篇文章的指标变化明细。</li></ul></details>
+      <details className="settings-section sync-notes-disclosure"><summary><span>采集口径说明</span><ChevronDown size={15} /></summary><ul className="data-notes"><li>同一账号、同一文章按规范化链接识别；已有文章原位更新，历史快照保留。</li><li>「更新」只统计阅读量等指标真正变化的文章，与展开明细一致；仅刷新采集时间不计入。</li><li>本次没读取到的字段与指标保留原值，较旧的导入不会覆盖较新的数据。</li><li>不保存 Cookie、原始 HTML 或后台 token；只保存标题、链接、时间与统计指标。</li><li>微信后台统计有更新延迟，采集结果不等于实时数据。</li><li>点击采集记录可展开查看每篇文章的指标变化明细。</li></ul></details>
     </div>
   </div>;
 }
