@@ -1039,13 +1039,13 @@ function WechatCredentialSection({ notify }) {
     finally { setSaving(false); }
   };
   return <section className="settings-section">
-    <div className="settings-heading"><div><h2>公众号接口</h2><p>AppID 与 AppSecret，用于写入草稿、同步封面和正文图片。</p></div><span className={`account-state ${status?.configured ? 'is-connected' : ''}`}><i />{status?.configured ? '已配置' : '未配置'}</span></div>
+    <div className="settings-heading"><div><h2>公众号接口</h2><p>写入草稿、同步封面与正文图片时需要。</p></div><span className={`account-state ${status?.configured ? 'is-connected' : 'is-idle'}`}><i />{status?.configured ? '已配置' : '未配置'}</span></div>
     {error ? <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div> : <>
       <div className="form-grid">
         <label className="form-field"><span>AppID</span><input value={appId} autoComplete="off" disabled={saving} onChange={event => setAppId(event.target.value)} placeholder="公众号 AppID" /></label>
         <label className="form-field"><span>AppSecret</span><input type="password" value={appSecret} autoComplete="new-password" disabled={saving} onChange={event => setAppSecret(event.target.value)} placeholder={status?.hasSecret ? '已保存，留空保持不变' : '公众号 AppSecret'} /></label>
       </div>
-      <div className="settings-save"><span>AppSecret 加密后只存在本机，不写入迁移包，也不会回显。</span><button className="button primary-button" onClick={save} disabled={saving || !appId.trim()}>{saving ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}保存接口配置</button></div>
+      <div className="settings-save"><span>AppSecret 只保存在本机，不进迁移包。</span><button className="button primary-button" onClick={save} disabled={saving || !appId.trim()}>{saving ? <LoaderCircle size={15} className="spin" /> : <Check size={15} />}保存接口配置</button></div>
     </>}
   </section>;
 }
@@ -1496,10 +1496,11 @@ function UpdateSection({ notify }) {
   );
   const showProgress = Boolean(progress && (applying || checking || status?.job?.phase));
   const badge = status?.updateAvailable ? '有新版本' : status?.remote ? '已是最新' : '未检查';
+  const canUpdate = Boolean(status?.updateAvailable && status?.capability?.canApply);
   return <section className="settings-section update-section">
     <div className="settings-heading">
-      <div><h2>软件更新</h2><p>检查远程版本（含国内镜像回退）；git / Docker Compose 部署都可一键更新。数据目录不会被覆盖。</p></div>
-      <span className={`account-state ${status?.updateAvailable ? '' : status?.remote ? 'is-connected' : ''}`}><i />{badge}</span>
+      <div><h2>软件更新</h2><p>检查远程版本后一键更新；数据目录不会被覆盖。</p></div>
+      <span className={`account-state ${status?.updateAvailable ? 'is-attention' : status?.remote ? 'is-connected' : 'is-idle'}`}><i />{badge}</span>
     </div>
     {loading ? <div className="empty-small"><LoaderCircle size={16} className="spin" />正在读取更新状态…</div> : <>
       <div className="update-version-row">
@@ -1509,7 +1510,7 @@ function UpdateSection({ notify }) {
       </div>
       <label className="update-auto-toggle">
         <input type="checkbox" checked={Boolean(status?.autoApply)} disabled={Boolean(busy) || !status?.capability?.canApply} onChange={toggleAuto} />
-        <span>有新版本时自动更新（定时检查，约每 {status?.checkHours ?? 6} 小时）</span>
+        <span>有新版本时自动更新（约每 {status?.checkHours ?? 6} 小时检查）</span>
       </label>
       {!status?.capability?.canApply && <p className="settings-data-note">{status?.capability?.reason || '当前环境不支持就地更新。'}</p>}
       {showProgress && <div className={`update-progress ${progress.indeterminate ? 'is-indeterminate' : ''}`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.indeterminate ? undefined : progress.percent} aria-label={progress.label}>
@@ -1520,7 +1521,7 @@ function UpdateSection({ notify }) {
       {status?.job?.error && !error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{status.job.error}</span></div>}
       <div className="settings-data-actions update-actions">
         <button type="button" className="button secondary-button" onClick={runCheck} disabled={Boolean(busy) || applying}><RefreshCw size={14} className={busy === 'check' ? 'spin' : ''} />检查更新</button>
-        <button type="button" className="button primary-button" onClick={runApply} disabled={!status?.updateAvailable || !status?.capability?.canApply || Boolean(busy) || applying}>
+        <button type="button" className={`button ${canUpdate ? 'primary-button' : 'secondary-button'}`} onClick={runApply} disabled={!canUpdate || Boolean(busy) || applying}>
           {applying ? <LoaderCircle size={14} className="spin" /> : <ArrowUpCircle size={14} />}
           {applying ? '更新中…' : '立即更新'}
         </button>
@@ -1560,20 +1561,30 @@ function MigrationSection({ notify }) {
     }
   };
   return <section className="settings-section migration-section">
-    <div className="settings-heading"><div><h2>数据迁移</h2><p>换服务器或换机器时，把文章、指标、待审核、草稿和图片一起搬过去。</p></div><DatabaseBackup size={17} /></div>
+    <div className="settings-heading"><div><h2>数据迁移</h2><p>换机时带走文章、指标、待审核与图片；导入会覆盖当前库。</p></div><DatabaseBackup size={17} /></div>
     <div className="migration-actions">
       <a className="button secondary-button" href="/api/migration/export" download><Download size={14} />导出迁移包</a>
-      <label className={`button secondary-button migration-file-button ${importing ? 'is-busy' : ''}`}>{importing ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}{file ? '重新选择迁移包' : '选择迁移包'}<input type="file" accept=".zip,application/zip" hidden disabled={importing} onChange={event => { setFile(event.target.files?.[0] ?? null); setResult(null); setError(''); event.target.value = ''; }} /></label>
+      <label className={`button secondary-button migration-file-button ${importing ? 'is-busy' : ''}`}>{importing ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}{file ? '重新选择' : '选择迁移包'}<input type="file" accept=".zip,application/zip" hidden disabled={importing} onChange={event => { setFile(event.target.files?.[0] ?? null); setResult(null); setError(''); event.target.value = ''; }} /></label>
     </div>
-    <div className="migration-file-row"><span className="migration-file-name">{file ? `${file.name} · ${(file.size / 1024 / 1024).toFixed(1)} MB` : '还没有选择迁移包'}</span><button className="button primary-button" onClick={() => setConfirming(true)} disabled={!file || importing}>{importing ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}导入迁移包并覆盖</button></div>
-    <div className="migration-scope">
-      <div><strong>会迁移</strong><ul><li>文章、阅读指标与历史快照</li><li>采集记录、待审核文章与草稿记录</li><li>封面和正文图片、账号设置与运行日志</li></ul></div>
-      <div><strong>不会迁移</strong><ul><li><code>.env</code> 里的公众号密钥</li><li>公众号登录态和 Chromium 配置</li><li>新服务器上的运行环境与依赖</li></ul></div>
+    <div className="migration-file-row">
+      <span className="migration-file-name">{file ? `${file.name} · ${(file.size / 1024 / 1024).toFixed(1)} MB` : '尚未选择文件'}</span>
+      <button
+        className={`button ${file ? 'danger-button' : 'secondary-button'}`}
+        onClick={() => setConfirming(true)}
+        disabled={!file || importing}
+      >{importing ? <LoaderCircle size={14} className="spin" /> : <Upload size={14} />}导入并覆盖</button>
     </div>
-    <p className="settings-data-note">导入会覆盖当前数据库和文章素材；导入前会自动备份到 <code>data/.migration-backups</code>。迁移完成后刷新页面，并重新配置 <code>.env</code>、完成采集扫码登录。</p>
+    <details className="settings-advanced migration-scope-disclosure">
+      <summary><span>迁移范围说明</span><ChevronDown size={15} /></summary>
+      <div className="migration-scope">
+        <div><strong>会迁移</strong><ul><li>文章、阅读指标与历史快照</li><li>采集记录、待审核与草稿</li><li>封面、正文图片、账号设置与日志</li></ul></div>
+        <div><strong>不会迁移</strong><ul><li><code>.env</code> 密钥</li><li>采集扫码登录态</li><li>运行环境与依赖</li></ul></div>
+      </div>
+      <p className="settings-data-note">导入前自动备份到 <code>data/.migration-backups</code>；完成后刷新页面并重新扫码。</p>
+    </details>
     {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
     {result && <div className="draft-success"><Check size={16} /><div><strong>迁移完成</strong><span>已导入 {result.manifest?.counts?.wechatContents ?? 0} 篇内容、{result.manifest?.counts?.mediaFiles ?? 0} 个素材；备份在 {result.backupPath}</span></div><button className="button secondary-button" onClick={() => window.location.reload()}>刷新页面</button></div>}
-    {confirming && <ConfirmDialog title="用迁移包覆盖当前数据？" description="当前 SQLite 和文章素材会被迁移包替换。导入迁移包前会自动备份，但新数据会立即生效。" confirmLabel="导入迁移包并覆盖" busy={importing} onCancel={() => setConfirming(false)} onConfirm={runImport} />}
+    {confirming && <ConfirmDialog title="用迁移包覆盖当前数据？" description="当前 SQLite 和文章素材会被迁移包替换。导入前会自动备份，但新数据会立即生效。" confirmLabel="导入并覆盖" busy={importing} onCancel={() => setConfirming(false)} onConfirm={runImport} />}
   </section>;
 }
 
@@ -1628,8 +1639,8 @@ function AccessPasswordSection({ notify, onAuthChange }) {
   };
   return <section className="settings-section">
     <div className="settings-heading">
-      <div><h2>访问密码</h2><p>用登录页代替浏览器弹窗。密码以慢哈希保存，页面不会回显明文。新密码至少 8 位。</p></div>
-      <span className={`account-state ${status?.hasPassword ? 'is-connected' : ''}`}><i />{status?.hasPassword ? '已启用' : '未启用'}</span>
+      <div><h2>访问密码</h2><p>登录页校验；至少 8 位，本机哈希保存，不进迁移包。</p></div>
+      <span className={`account-state ${status?.hasPassword ? 'is-connected' : 'is-idle'}`}><i />{status?.hasPassword ? '已启用' : '未启用'}</span>
     </div>
     {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
     <div className="form-grid">
@@ -1638,7 +1649,7 @@ function AccessPasswordSection({ notify, onAuthChange }) {
       <label className="form-field"><span>确认新密码</span><input type="password" value={confirm} autoComplete="new-password" disabled={Boolean(busy)} onChange={event => setConfirm(event.target.value)} placeholder="再输入一次" /></label>
     </div>
     <div className="settings-save">
-      <span>{status?.source === 'env' ? '当前密码来自环境变量 APP_PASSWORD。在这里保存后会改成哈希，并以本机设置为准。' : '密码以哈希存在本机数据目录，不会保存明文，也不会进迁移包。'}</span>
+      <span>{status?.source === 'env' ? '当前来自 APP_PASSWORD；保存后改由本机哈希接管。' : '不会回显明文。'}</span>
       <div className="settings-save-actions">
         {status?.hasPassword && <button type="button" className="button secondary-button" onClick={logout} disabled={Boolean(busy)}>{busy === 'logout' ? <LoaderCircle size={15} className="spin" /> : <LogOut size={15} />}退出访问</button>}
         <button
@@ -1915,6 +1926,14 @@ function SkillsPage({ notify, onOpenEvolution }) {
   </>;
 }
 
+function isLocalStdioConfig(stdio = {}) {
+  const paths = [stdio.command, ...(Array.isArray(stdio.args) ? stdio.args : [])].map(value => String(value || ''));
+  if (!paths.some(Boolean)) return false;
+  // 容器 / 云端路径不能给用户本机客户端用。
+  if (paths.some(path => /^\/(app|exec-daemon|agent|var\/lib|home\/ubuntu)\b/.test(path))) return false;
+  return true;
+}
+
 function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvolution, onAuthChange }) {
   const [mcpPassword, setMcpPassword] = useState('');
   const httpUrl = useMemo(() => {
@@ -1935,82 +1954,120 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
     return configWithPassword(raw, mcpInfo?.authRequired ? mcpPassword : '');
   }, [mcpInfo?.clientConfigs?.http, mcpInfo?.authRequired, httpUrl, mcpPassword]);
   const stdioConfigText = useMemo(() => {
-    let raw = '';
-    if (mcpInfo?.clientConfigs?.stdio) raw = JSON.stringify(mcpInfo.clientConfigs.stdio, null, 2);
-    else {
-      const stdio = mcpInfo?.transports?.stdio;
-      if (!stdio?.command || !Array.isArray(stdio?.args) || !stdio.args.length) return '';
-      // 容器内路径不能给本机客户端用。
-      if (String(stdio.args[0] || '').startsWith('/app/')) return '';
-      raw = JSON.stringify({
-        mcpServers: {
-          'wechat-data': {
-            command: stdio.command,
-            args: stdio.args,
-            env: stdio.env ?? {},
-          },
-        },
-      }, null, 2);
+    if (mcpInfo?.clientConfigs?.stdio) {
+      const servers = mcpInfo.clientConfigs.stdio?.mcpServers || {};
+      const server = servers['wechat-data'] || Object.values(servers)[0];
+      if (!server || !isLocalStdioConfig(server)) return '';
+      return configWithPassword(JSON.stringify(mcpInfo.clientConfigs.stdio, null, 2), mcpInfo?.authRequired ? mcpPassword : '');
     }
+    const stdio = mcpInfo?.transports?.stdio;
+    if (!stdio?.command || !Array.isArray(stdio?.args) || !stdio.args.length || !isLocalStdioConfig(stdio)) return '';
+    const raw = JSON.stringify({
+      mcpServers: {
+        'wechat-data': {
+          command: stdio.command,
+          args: stdio.args,
+          env: stdio.env ?? {},
+        },
+      },
+    }, null, 2);
     return configWithPassword(raw, mcpInfo?.authRequired ? mcpPassword : '');
   }, [mcpInfo?.clientConfigs?.stdio, mcpInfo?.transports?.stdio, mcpInfo?.authRequired, mcpPassword]);
-  const httpNote = mcpInfo?.notes?.http || '把下方配置粘贴到 Cursor 的 MCP 设置。';
-  const stdioNote = mcpInfo?.notes?.stdio || (stdioConfigText
-    ? '仅在本机源码目录直接运行本服务时使用 stdio。'
-    : '当前部署请用上方 HTTP 配置；stdio 仅适合本机直接运行服务时使用。');
   const copy = async (text, label) => {
     try { await navigator.clipboard.writeText(text); notify?.(`${label}已复制`); }
     catch { notify?.('复制失败，请手动选择文本', 'error'); }
   };
   const tools = mcpInfo?.tools ?? [];
   return <>
-    <SectionTitle title="设置与 MCP" subtitle="访问密码、接口、迁移与 MCP" />
-    <div className="settings-layout">
+    <SectionTitle title="设置" subtitle="访问、接口、迁移与 MCP" />
+    <div className="settings-layout settings-layout-refined">
       <div className="settings-main">
-        <AccessPasswordSection notify={notify} onAuthChange={onAuthChange} />
-        <WechatCredentialSection notify={notify} />
-        <SkillGuideSection notify={notify} onOpenSkills={onOpenSkills} onOpenEvolution={onOpenEvolution} />
-        <UpdateSection notify={notify} />
-        <MigrationSection notify={notify} />
-        <section className="settings-section">
-          <div className="settings-heading"><div><h2>高级备份</h2><p>需要单独拿走 JSON 或 SQLite 时再用；换机器优先用上方迁移包。</p></div><DatabaseBackup size={17} /></div>
-          <details className="settings-advanced"><summary><span>导出 JSON / 备份 SQLite</span><ChevronDown size={15} /></summary><div className="settings-data-actions"><a className="button secondary-button" href="/api/export" download><Download size={14} />导出 JSON</a><a className="button secondary-button" href="/api/backup" download><DatabaseBackup size={14} />备份 SQLite</a></div><p className="settings-data-note">导出包含文章、快照、采集记录与设置；不包含密钥与登录态。</p></details>
-        </section>
+        <div className="settings-group" data-group="core">
+          <p className="settings-group-label">常用</p>
+          <AccessPasswordSection notify={notify} onAuthChange={onAuthChange} />
+          <WechatCredentialSection notify={notify} />
+        </div>
+        <div className="settings-group" data-group="agent">
+          <p className="settings-group-label">Agent</p>
+          <SkillGuideSection notify={notify} onOpenSkills={onOpenSkills} onOpenEvolution={onOpenEvolution} />
+        </div>
+        <div className="settings-group" data-group="ops">
+          <p className="settings-group-label">维护</p>
+          <UpdateSection notify={notify} />
+          <MigrationSection notify={notify} />
+          <section className="settings-section settings-section-compact">
+            <details className="settings-advanced">
+              <summary><span>高级备份 · JSON / SQLite</span><ChevronDown size={15} /></summary>
+              <p className="settings-data-note">换机请优先用上方迁移包；这里只导出数据，不含密钥与登录态。</p>
+              <div className="settings-data-actions">
+                <a className="button secondary-button" href="/api/export" download><Download size={14} />导出 JSON</a>
+                <a className="button secondary-button" href="/api/backup" download><DatabaseBackup size={14} />备份 SQLite</a>
+              </div>
+            </details>
+          </section>
+        </div>
       </div>
       <aside className="settings-side">
         <section className="settings-section mcp-section">
-          <div className="settings-heading"><div><h2>MCP 接入</h2><p>Agent 可查询已采集数据，并把文章提交到「待审核」；你确认后才写入微信草稿箱。</p></div><Plug size={17} /></div>
-          <div className="mcp-endpoint-row"><div><span className="mcp-endpoint-label">推荐 · Streamable HTTP</span><code>{httpUrl}</code></div><button className="button secondary-button" onClick={() => copy(httpUrl, 'HTTP 地址')}><Copy size={14} />复制地址</button></div>
-          {mcpInfo?.authRequired ? <label className="form-field mcp-auth-field"><span>访问密码（只用来生成下面的配置）</span><input type="password" value={mcpPassword} autoComplete="current-password" spellCheck={false} onChange={event => setMcpPassword(event.target.value)} placeholder="不会发送到服务器" /></label> : null}
+          <div className="settings-heading">
+            <div>
+              <h2>MCP 接入</h2>
+              <p>查询已采集数据，投稿到「待审核」；确认后才写微信草稿。</p>
+            </div>
+            <Plug size={17} />
+          </div>
+          <div className="mcp-endpoint-row">
+            <div>
+              <span className="mcp-endpoint-label">HTTP 地址</span>
+              <code>{httpUrl}</code>
+            </div>
+            <button className="button secondary-button" onClick={() => copy(httpUrl, 'HTTP 地址')}><Copy size={14} />复制</button>
+          </div>
+          {mcpInfo?.authRequired ? (
+            <label className="form-field mcp-auth-field">
+              <span>生成配置用的访问密码</span>
+              <input type="password" value={mcpPassword} autoComplete="current-password" spellCheck={false} onChange={event => setMcpPassword(event.target.value)} placeholder="只写入下方 JSON，不上传" />
+            </label>
+          ) : null}
           <div className="mcp-config-block">
             <div className="mcp-config-head">
-              <span>HTTP 客户端配置</span>
+              <span>Cursor / 客户端配置</span>
               <button type="button" className="button secondary-button" onClick={() => copy(httpConfigText, 'HTTP 配置')}><Copy size={14} />复制配置</button>
             </div>
             <pre>{httpConfigText}</pre>
           </div>
-          <p className="settings-data-note">{httpNote}</p>
-          {stdioConfigText ? <>
-            <div className="mcp-config-block">
-              <div className="mcp-config-head">
-                <span>stdio 客户端配置（本机）</span>
-                <button type="button" className="button secondary-button" onClick={() => copy(stdioConfigText, 'stdio 配置')}><Copy size={14} />复制配置</button>
+          <p className="settings-data-note">粘贴到 Cursor MCP 设置即可。服务需先启动；MCP 不能发布或群发。</p>
+          {stdioConfigText ? (
+            <details className="settings-advanced mcp-stdio-disclosure">
+              <summary><span>本机 stdio（可选）</span><ChevronDown size={15} /></summary>
+              <div className="mcp-config-block">
+                <div className="mcp-config-head">
+                  <span>stdio 配置</span>
+                  <button type="button" className="button secondary-button" onClick={() => copy(stdioConfigText, 'stdio 配置')}><Copy size={14} />复制</button>
+                </div>
+                <pre>{stdioConfigText}</pre>
               </div>
-              <pre>{stdioConfigText}</pre>
-            </div>
-            <p className="settings-data-note">{stdioNote}</p>
-          </> : <p className="settings-data-note">{stdioNote}</p>}
-          <details className="mcp-tool-disclosure"><summary><span>可用工具 · {tools.length} 个</span><ChevronDown size={15} /></summary><div className="mcp-tool-list">{tools.map(tool => <div className="mcp-tool-row" key={tool.name}><code>{tool.name}</code><span>{tool.description}</span></div>)}</div></details>
-          <p className="settings-data-note">服务需先启动。MCP 不能发布或群发。</p>
+              <p className="settings-data-note">仅在本机源码目录直接跑服务时使用。</p>
+            </details>
+          ) : (
+            <p className="settings-data-note">当前环境请用上方 HTTP；stdio 仅适合本机源码直跑。</p>
+          )}
+          <details className="mcp-tool-disclosure">
+            <summary><span>可用工具 · {tools.length}</span><ChevronDown size={15} /></summary>
+            <div className="mcp-tool-list">{tools.map(tool => <div className="mcp-tool-row" key={tool.name}><code>{tool.name}</code><span>{tool.description}</span></div>)}</div>
+          </details>
         </section>
-        <section className="settings-section settings-policy">
-          <div className="policy-header"><div className="policy-icon"><ShieldCheck size={18} /></div><div><strong>数据边界</strong><span>本机保存 · 可写微信草稿 · 审核后才写入</span></div></div>
-          <div className="policy-grid">
-            <div className="policy-item"><strong>采集</strong><span>采集扫码后读取，或导入 CSV/XLSX</span></div>
-            <div className="policy-item"><strong>写入</strong><span>文章与指标进 SQLite；登录 Cookie 只在本机数据目录</span></div>
-            <div className="policy-item"><strong>Agent</strong><span>可查询、可投稿待审核；不能发布或群发</span></div>
+        <section className="settings-section settings-policy settings-section-compact">
+          <div className="policy-header">
+            <div className="policy-icon"><ShieldCheck size={18} /></div>
+            <div><strong>数据边界</strong><span>本机保存 · 审核后才写草稿</span></div>
           </div>
-          {onOpenLogs && <button type="button" className="button secondary-button settings-side-logs" onClick={onOpenLogs}><Terminal size={14} />查看运行日志</button>}
+          <div className="policy-grid">
+            <div className="policy-item"><strong>采集</strong><span>扫码读取或导入表格</span></div>
+            <div className="policy-item"><strong>写入</strong><span>SQLite 在本机；Cookie 不出数据目录</span></div>
+            <div className="policy-item"><strong>Agent</strong><span>可查询、可投稿；不可群发</span></div>
+          </div>
+          {onOpenLogs ? <button type="button" className="text-action settings-side-logs" onClick={onOpenLogs}>运行日志<ChevronRight size={14} /></button> : null}
         </section>
       </aside>
     </div>
@@ -2054,32 +2111,38 @@ function SkillGuideSection({ notify, onOpenSkills, onOpenEvolution }) {
     catch { notify?.('复制失败，请手动选择文本', 'error'); }
   };
 
-  const guide = detail?.guide;
-  const prompt = guide?.prompt || '';
+  const prompt = detail?.guide?.prompt || '';
 
-  return <section className="settings-section skill-guide-section">
+  return <section className="settings-section skill-guide-section settings-section-compact">
     <div className="settings-heading">
       <div>
-        <h2>Agent · 写稿 Skills</h2>
-        <p>供 Agent 使用。复制提示词即可；完整正文与进化记忆不在主导航，从这里打开。</p>
+        <h2>写稿 Skills</h2>
+        <p>完整说明与进化记忆从这里打开；需要时再复制提示词。</p>
       </div>
       <BookOpenText size={17} />
     </div>
     {loading ? <div className="empty-small"><LoaderCircle size={17} className="spin" />正在读取 Skill…</div> : null}
     {error ? <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div> : null}
     {!loading && !skills.length ? <p className="settings-data-note">未找到 skills/ 目录。</p> : null}
-    {skills.length > 1 ? <label className="skill-guide-select"><span>选用 Skill</span><select value={selectedId} onChange={event => setSelectedId(event.target.value)}>{skills.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}</select></label> : null}
-    {guide ? <div className="mcp-config-block skill-guide-prompt">
-      <div className="mcp-config-head">
-        <span>提示词</span>
-        <button type="button" className="button secondary-button" onClick={() => copy(prompt, '提示词')} disabled={!prompt}><Copy size={14} />复制</button>
-      </div>
-      <pre>{prompt}</pre>
-    </div> : null}
-    {(onOpenSkills || onOpenEvolution) ? <div className="skill-guide-actions">
-      {onOpenSkills ? <button type="button" className="button secondary-button" onClick={onOpenSkills}><ScrollText size={14} />打开写稿 Skills</button> : null}
-      {onOpenEvolution ? <button type="button" className="button secondary-button" onClick={onOpenEvolution}><TrendingUp size={14} />打开进化记忆</button> : null}
-    </div> : null}
+    {skills.length > 1 ? (
+      <label className="skill-guide-select">
+        <span>选用 Skill</span>
+        <select value={selectedId} onChange={event => setSelectedId(event.target.value)}>
+          {skills.map(item => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}
+        </select>
+      </label>
+    ) : null}
+    <div className="skill-guide-actions">
+      {onOpenSkills ? <button type="button" className="button secondary-button" onClick={onOpenSkills}><ScrollText size={14} />打开 Skills</button> : null}
+      {onOpenEvolution ? <button type="button" className="button secondary-button" onClick={onOpenEvolution}><TrendingUp size={14} />进化记忆</button> : null}
+      {prompt ? <button type="button" className="button secondary-button" onClick={() => copy(prompt, '提示词')}><Copy size={14} />复制提示词</button> : null}
+    </div>
+    {prompt ? (
+      <details className="settings-advanced skill-guide-prompt-disclosure">
+        <summary><span>查看提示词</span><ChevronDown size={15} /></summary>
+        <pre className="skill-guide-full">{prompt}</pre>
+      </details>
+    ) : null}
   </section>;
 }
 

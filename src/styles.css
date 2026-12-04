@@ -5807,3 +5807,142 @@ code {
     min-width: 100%;
   }
 }
+
+/* ===== Settings page redesign ===== */
+.settings-layout-refined {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1.15fr) minmax(320px, 0.82fr) !important;
+  gap: 18px !important;
+  align-items: start;
+}
+.settings-layout-refined .settings-main,
+.settings-layout-refined .settings-side {
+  gap: 12px !important;
+}
+.settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.settings-group-label {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.settings-section-compact {
+  padding: 16px !important;
+}
+.settings-layout-refined .settings-side {
+  position: sticky;
+  top: 12px;
+}
+.settings-layout-refined .mcp-section {
+  order: 0;
+}
+.settings-layout-refined .mcp-config-block pre {
+  max-height: 180px;
+}
+.settings-layout-refined .mcp-stdio-disclosure,
+.settings-layout-refined .mcp-tool-disclosure,
+.settings-layout-refined .settings-advanced {
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  background: var(--canvas);
+}
+.settings-layout-refined .settings-advanced > summary,
+.settings-layout-refined .mcp-tool-disclosure > summary,
+.settings-layout-refined .mcp-stdio-disclosure > summary,
+.settings-layout-refined .migration-scope-disclosure > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+}
+.settings-layout-refined .settings-advanced > summary::-webkit-details-marker,
+.settings-layout-refined .mcp-tool-disclosure > summary::-webkit-details-marker,
+.settings-layout-refined .mcp-stdio-disclosure > summary::-webkit-details-marker,
+.settings-layout-refined .migration-scope-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+.settings-layout-refined .settings-advanced[open] > summary,
+.settings-layout-refined .mcp-tool-disclosure[open] > summary,
+.settings-layout-refined .mcp-stdio-disclosure[open] > summary,
+.settings-layout-refined .migration-scope-disclosure[open] > summary {
+  border-bottom: 1px solid var(--line);
+}
+.settings-layout-refined .settings-advanced > *:not(summary),
+.settings-layout-refined .mcp-tool-disclosure > *:not(summary),
+.settings-layout-refined .mcp-stdio-disclosure > *:not(summary),
+.settings-layout-refined .migration-scope-disclosure > *:not(summary) {
+  padding: 12px;
+}
+.migration-scope-disclosure {
+  margin-top: 12px;
+}
+.account-state.is-idle {
+  color: var(--muted) !important;
+  background: var(--canvas) !important;
+}
+.account-state.is-idle i {
+  background: #9aa1ad !important;
+}
+.account-state.is-attention {
+  color: #9a3412 !important;
+  background: #fff7ed !important;
+}
+.account-state.is-attention i {
+  background: #ea580c !important;
+}
+.migration-file-row .danger-button {
+  background: #fff !important;
+  color: #991b1b !important;
+  border: 1px solid #fecaca !important;
+}
+.migration-file-row .danger-button:hover:not(:disabled) {
+  background: #fef2f2 !important;
+}
+.skill-guide-prompt-disclosure {
+  margin-top: 10px;
+}
+.skill-guide-section .skill-guide-actions {
+  margin-top: 0;
+}
+.settings-policy .settings-side-logs {
+  margin-top: 10px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+}
+.settings-policy .settings-side-logs:hover {
+  color: var(--accent);
+  background: transparent;
+}
+
+@media (max-width: 1100px) {
+  .settings-layout-refined {
+    grid-template-columns: 1fr !important;
+  }
+  .settings-layout-refined .settings-side {
+    position: static;
+    order: -1;
+  }
+  .settings-layout-refined .settings-main {
+    order: 1;
+  }
+}
+@media (max-width: 720px) {
+  .settings-group-label {
+    margin-top: 8px;
+  }
+}
