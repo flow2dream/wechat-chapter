@@ -192,7 +192,7 @@ app.put('/api/auth/password', (request, response) => {
       ok: true,
       ...auth.snapshot(request),
       mcpNote: status.authRequired
-        ? '访问密码已更新。请到 MCP 页填入新密码后再复制 Authorization 或完整配置。'
+        ? '访问密码已更新。复制 MCP 配置时在弹窗中输入新密码即可。'
         : '已关闭访问密码。',
     });
   } catch (error) {
@@ -1083,7 +1083,7 @@ app.get('/api/mcp', (_request, response) => {
     },
     notes: {
       http: authRequired
-        ? '访问密码已启用。在 MCP 页填入访问密码后，可分别复制 url / Authorization，或复制含 headers 的完整配置。'
+        ? '访问密码已启用。复制完整配置时会弹出密码框，仅在本地生成 Authorization。'
         : '把下方 HTTP 配置粘贴到 Cursor MCP 设置即可。',
       stdio: stdioUsable
         ? '仅在本机源码目录直接运行本服务时使用 stdio。'

@@ -1927,21 +1927,9 @@ function isLocalStdioConfig(stdio = {}) {
   return true;
 }
 
-function McpCopyField({ label, value, displayValue, onCopy, hint, requireValue = true }) {
-  const shown = displayValue ?? value;
-  return <div className="mcp-field-row">
-    <div className="mcp-field-copy">
-      <span className="mcp-field-label">{label}</span>
-      <code title={typeof shown === 'string' ? shown : undefined}>{shown || '—'}</code>
-      {hint ? <small className="mcp-field-hint">{hint}</small> : null}
-    </div>
-    <button type="button" className="button secondary-button" disabled={requireValue && !value} onClick={onCopy}><Copy size={14} />复制</button>
-  </div>;
-}
-
 function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvolution, onAuthChange }) {
   const [tab, setTab] = useState('core');
-  const [mcpSecret, setMcpSecret] = useState('');
+  const [copyPasswordOpen, setCopyPasswordOpen] = useState(false);
   const httpUrl = useMemo(() => {
     const raw = String(mcpInfo?.transports?.http?.url ?? '').trim();
     if (!raw) return 'http://127.0.0.1:3001/mcp';
@@ -1950,36 +1938,20 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
     catch { return `http://127.0.0.1:3001${raw.startsWith('/') ? raw : `/${raw}`}`; }
   }, [mcpInfo?.transports?.http?.url]);
   const authRequired = Boolean(mcpInfo?.authRequired);
-  const authorization = useMemo(
-    () => (authRequired && mcpSecret ? basicAuthorization(mcpSecret) : ''),
-    [authRequired, mcpSecret],
-  );
-  // 页面始终展示完整 JSON 结构（鉴权用掩码）；复制时用真实 Basic（需先填密码）。
+  // 页面始终展示完整 JSON 结构（鉴权用掩码）；复制时弹窗输入密码再写入真实 Basic。
   const fullHttpConfigDisplay = useMemo(
     () => buildHttpMcpConfig(httpUrl, authRequired ? MASKED_BASIC_AUTH : undefined),
     [httpUrl, authRequired],
   );
-  const fullHttpConfigCopy = useMemo(
-    () => buildHttpMcpConfig(httpUrl, authorization || undefined),
-    [httpUrl, authorization],
-  );
-  const stdioFields = useMemo(() => {
-    let server = null;
+  const hasLocalStdio = useMemo(() => {
     if (mcpInfo?.clientConfigs?.stdio) {
       const servers = mcpInfo.clientConfigs.stdio?.mcpServers || {};
-      server = servers['wechat-data'] || Object.values(servers)[0];
-      if (!server || !isLocalStdioConfig(server)) return null;
-    } else {
-      const stdio = mcpInfo?.transports?.stdio;
-      if (!stdio?.command || !Array.isArray(stdio?.args) || !stdio.args.length || !isLocalStdioConfig(stdio)) return null;
-      server = { command: stdio.command, args: stdio.args, env: stdio.env ?? {} };
+      const server = servers['wechat-data'] || Object.values(servers)[0];
+      return Boolean(server && isLocalStdioConfig(server));
     }
-    return {
-      command: String(server.command || ''),
-      args: Array.isArray(server.args) ? server.args.join(' ') : '',
-      envAuth: authorization || '',
-    };
-  }, [mcpInfo?.clientConfigs?.stdio, mcpInfo?.transports?.stdio, authorization]);
+    const stdio = mcpInfo?.transports?.stdio;
+    return Boolean(stdio?.command && Array.isArray(stdio?.args) && stdio.args.length && isLocalStdioConfig(stdio));
+  }, [mcpInfo?.clientConfigs?.stdio, mcpInfo?.transports?.stdio]);
   const copy = async (text, label) => {
     if (!text) {
       notify?.(`${label}为空，无法复制`, 'error');
@@ -1988,20 +1960,21 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
     try { await navigator.clipboard.writeText(text); notify?.(`${label}已复制`); }
     catch { notify?.('复制失败，请手动选择文本', 'error'); }
   };
-  const copyAuthorization = () => {
-    if (!authRequired) return;
-    if (!authorization) {
-      notify?.('请先填入「常用」里的访问密码，再复制密钥', 'error');
-      return;
-    }
-    copy(authorization, 'Authorization');
-  };
   const copyFullConfig = () => {
-    if (authRequired && !authorization) {
-      notify?.('请先填入访问密码，完整配置才会带上真实 Authorization', 'error');
+    if (authRequired) {
+      setCopyPasswordOpen(true);
       return;
     }
-    copy(fullHttpConfigCopy, 'MCP 配置');
+    copy(buildHttpMcpConfig(httpUrl), 'MCP 配置');
+  };
+  const confirmCopyWithPassword = password => {
+    const secret = String(password || '').trim();
+    if (!secret) {
+      notify?.('请输入访问密码', 'error');
+      return;
+    }
+    copy(buildHttpMcpConfig(httpUrl, basicAuthorization(secret)), 'MCP 配置');
+    setCopyPasswordOpen(false);
   };
   const tools = mcpInfo?.tools ?? [];
   const tabs = [
@@ -2054,75 +2027,30 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
             </div>
             <pre aria-label="MCP 完整配置结构预览">{fullHttpConfigDisplay}</pre>
           </div>
-          {authRequired ? (
-            <label className="form-field mcp-secret-field">
-              <span>访问密码（只用于本地生成 Authorization，不上传；页面始终显示掩码）</span>
-              <input
-                type="password"
-                value={mcpSecret}
-                autoComplete="current-password"
-                spellCheck={false}
-                placeholder="与「常用」访问密码相同"
-                onChange={event => setMcpSecret(event.target.value)}
-              />
-            </label>
-          ) : null}
           <p className="settings-data-note">
             {authRequired
-              ? (mcpSecret
-                ? '上方为完整 JSON 结构预览（密钥已掩码）。复制完整配置时会写入真实 Authorization。'
-                : '上方为完整 JSON 结构预览。填入访问密码后，「复制完整配置」才会带上真实 headers。')
+              ? '上方为完整 JSON 结构预览（密钥已掩码）。点击复制时会弹出密码框，用于本地生成真实 Authorization，不上传。'
               : '上方为完整 JSON 结构，可直接复制到 Cursor MCP 设置。'}
           </p>
-          <details className="settings-advanced mcp-fields-disclosure">
-            <summary><span>逐项复制（url / 密钥等）</span><ChevronDown size={15} /></summary>
-            <div className="mcp-field-list" aria-label="MCP 配置字段">
-              <McpCopyField label="type" value="http" onCopy={() => copy('http', 'type')} />
-              <McpCopyField label="url" value={httpUrl} onCopy={() => copy(httpUrl, 'url')} />
-              {authRequired ? (
-                <McpCopyField
-                  label="Authorization"
-                  value={authorization}
-                  displayValue={MASKED_BASIC_AUTH}
-                  hint={mcpSecret ? '已填密码，复制为真实 Basic（页面仍显示掩码）' : '先在上方填入访问密码'}
-                  requireValue={false}
-                  onCopy={copyAuthorization}
-                />
-              ) : null}
-            </div>
-          </details>
-          {stdioFields ? (
-            <details className="settings-advanced mcp-stdio-disclosure">
-              <summary><span>本机 stdio（可选）</span><ChevronDown size={15} /></summary>
-              <div className="mcp-field-list">
-                <McpCopyField label="command" value={stdioFields.command} onCopy={() => copy(stdioFields.command, 'command')} />
-                <McpCopyField label="args" value={stdioFields.args} onCopy={() => copy(stdioFields.args, 'args')} />
-                {authRequired ? (
-                  <McpCopyField
-                    label="WECHAT_MCP_AUTH"
-                    value={stdioFields.envAuth}
-                    displayValue={MASKED_BASIC_AUTH}
-                    requireValue={false}
-                    onCopy={() => {
-                      if (!stdioFields.envAuth) {
-                        notify?.('请先填入访问密码，再复制密钥', 'error');
-                        return;
-                      }
-                      copy(stdioFields.envAuth, 'WECHAT_MCP_AUTH');
-                    }}
-                  />
-                ) : null}
-              </div>
-              <p className="settings-data-note">仅在本机源码目录直接跑服务时使用。</p>
-            </details>
-          ) : (
-            <p className="settings-data-note">当前环境请用上方 HTTP 完整配置；stdio 仅适合本机源码直跑。</p>
-          )}
+          <p className="settings-data-note">
+            {hasLocalStdio
+              ? '本机源码直跑时可另用 stdio；当前环境请优先用上方 HTTP 完整配置。'
+              : '当前环境请用上方 HTTP 完整配置；stdio 仅适合本机源码直跑。'}
+          </p>
           <details className="mcp-tool-disclosure">
             <summary><span>可用工具 · {tools.length}</span><ChevronDown size={15} /></summary>
             <div className="mcp-tool-list">{tools.map(tool => <div className="mcp-tool-row" key={tool.name}><code>{tool.name}</code><span>{tool.description}</span></div>)}</div>
           </details>
         </section>
+        {copyPasswordOpen ? (
+          <PasswordPromptDialog
+            title="输入访问密码以复制配置"
+            description="与「常用」里的访问密码相同。只在本地生成 Authorization，不会上传到服务器。"
+            confirmLabel="复制配置"
+            onCancel={() => setCopyPasswordOpen(false)}
+            onConfirm={confirmCopyWithPassword}
+          />
+        ) : null}
       </>}
       {tab === 'agent' && (
         <SkillGuideSection notify={notify} onOpenSkills={onOpenSkills} onOpenEvolution={onOpenEvolution} />
@@ -2369,6 +2297,49 @@ function LogsPage() {
 
 function ConfirmDialog({ title, description, confirmLabel = '确认删除', busy = false, onCancel, onConfirm }) {
   return <div className="confirm-scrim" onMouseDown={event => { if (event.target === event.currentTarget && !busy) onCancel?.(); }}><div className="confirm-dialog" role="alertdialog" aria-modal="true" aria-label={title}><div className="confirm-icon"><CircleHelp size={18} /></div><div className="confirm-copy"><strong>{title}</strong><p>{description}</p></div><div className="confirm-actions"><button className="button secondary-button" disabled={busy} onClick={onCancel}>取消</button><button className="button danger-button" disabled={busy} onClick={onConfirm}>{busy ? <LoaderCircle size={14} className="spin" /> : <X size={14} />}{confirmLabel}</button></div></div></div>;
+}
+
+function PasswordPromptDialog({ title, description, confirmLabel = '确认', onCancel, onConfirm }) {
+  const [password, setPassword] = useState('');
+  const inputRef = useRef(null);
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+  const submit = event => {
+    event.preventDefault();
+    if (!String(password || '').trim()) return;
+    onConfirm?.(password);
+  };
+  return <div
+    className="confirm-scrim mcp-password-scrim"
+    onMouseDown={event => { if (event.target === event.currentTarget) onCancel?.(); }}
+  >
+    <form className="confirm-dialog mcp-password-dialog" role="dialog" aria-modal="true" aria-label={title} onSubmit={submit}>
+      <div className="confirm-icon"><Plug size={18} /></div>
+      <div className="confirm-copy">
+        <strong>{title}</strong>
+        {description ? <p>{description}</p> : null}
+        <label className="form-field mcp-password-dialog-field">
+          <span>访问密码</span>
+          <input
+            ref={inputRef}
+            type="password"
+            value={password}
+            autoComplete="current-password"
+            spellCheck={false}
+            placeholder="与「常用」访问密码相同"
+            onChange={event => setPassword(event.target.value)}
+          />
+        </label>
+      </div>
+      <div className="confirm-actions">
+        <button type="button" className="button secondary-button" onClick={onCancel}>取消</button>
+        <button type="submit" className="button primary-button" disabled={!String(password || '').trim()}>
+          <Copy size={14} />{confirmLabel}
+        </button>
+      </div>
+    </form>
+  </div>;
 }
 
 function formatInterval(minutes) {
