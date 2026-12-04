@@ -17,10 +17,11 @@ function renderMarkdownHtml(markdown, { gfm = true, breaks = true } = {}) {
   let html = '';
   try { html = marked.parse(String(markdown || ''), { gfm, breaks }); }
   catch { return ''; }
-  html = String(html).replace(/<li>\s*<input\b([^>]*)>\s*/gi, (match, attrs) => {
+  // marked + breaks 时常输出 <li><p><input type="checkbox">…</p></li>
+  html = String(html).replace(/<input\b([^>]*)>/gi, (match, attrs) => {
     if (!/\btype\s*=\s*["']?checkbox["']?/i.test(attrs)) return match;
     const checked = /\bchecked\b/i.test(attrs);
-    return `<li class="md-task${checked ? ' is-checked' : ''}"><span class="md-task-box" aria-hidden="true"></span>`;
+    return `<span class="md-task-box${checked ? ' is-checked' : ''}" aria-hidden="true"></span>`;
   });
   return sanitizeHtml(html);
 }
