@@ -2021,10 +2021,10 @@ function SkillsPage({ notify }) {
     catch { notify?.('复制失败，请手动选择文本', 'error'); }
   };
 
+  const skillDescription = detail?.description || selectedSummary?.description || '';
   return <div className="wechat-page skills-page">
     <SectionTitle
       title="写稿 Skills"
-      subtitle="本机 skills/ 包说明与参考文档，供 Agent 按约定写稿投稿"
       action={<div className="wechat-toolbar-actions">
         <button
           type="button"
@@ -2074,15 +2074,18 @@ function SkillsPage({ notify }) {
         {loadingDetail ? <div className="empty-small skills-reader-empty"><LoaderCircle size={17} className="spin" />正在读取内容…</div> : null}
         {!loadingDetail && detail ? <>
           <header className="skills-reader-head">
-            <div className="skills-reader-title">
+            <div className="skills-reader-heading">
               <h2>{detail.name || detail.id}</h2>
-              <p>{detail.description || selectedSummary?.description || '无描述'}</p>
               <div className="skills-reader-meta">
                 <span><code>{detail.path || `skills/${detail.id}`}</code></span>
                 <span>{files.length} 个文件</span>
                 {activeFile?.bytes != null ? <span>当前 {formatBytes(activeFile.bytes)}</span> : null}
               </div>
             </div>
+            {skillDescription ? <details className="skills-reader-desc">
+              <summary>用途说明</summary>
+              <p>{skillDescription}</p>
+            </details> : null}
           </header>
           <div className="agent-panel-toolbar skills-file-toolbar" aria-label="Skill 文件与操作">
             <div className="wechat-range-control agent-panel-tabs" role="tablist">
