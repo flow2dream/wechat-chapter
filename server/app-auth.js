@@ -1,18 +1,21 @@
-// 站点访问密码与浏览器会话：页面用 Cookie 登录，MCP 仍可用 Basic Auth。
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+// 站点访问密码与浏览器会话。
+// 密码只以 scrypt 哈希落盘。浏览器走 Cookie；外部 MCP 仍用 Basic Auth。
+// 进程内 MCP 回环调用使用一次性 Internal 令牌，避免把密码留在内存里再送出去。
+import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { writeSecretFile } from './data-key.js';
 
 export const SESSION_COOKIE = 'wdc_session';
 const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const MIN_PASSWORD_LENGTH = 8;
 const accessFile = dataDir => join(dataDir, 'app-access.json');
 
 export function passwordsEqual(left, right) {
   const a = Buffer.from(String(left ?? ''), 'utf8');
   const b = Buffer.from(String(right ?? ''), 'utf8');
   if (a.length !== b.length) {
-    // 长度不同时仍做一次比较，降低时序差异。
-    const pad = createHash('sha256').update(a).digest();
+    const pad = Buffer.alloc(32);
     timingSafeEqual(pad, pad);
     return false;
   }
@@ -20,31 +23,83 @@ export function passwordsEqual(left, right) {
   return timingSafeEqual(a, b);
 }
 
-export function loadAccessPassword(dataDir, envPassword = '') {
-  const file = accessFile(dataDir);
-  if (existsSync(file)) {
-    try {
-      const parsed = JSON.parse(readFileSync(file, 'utf8'));
-      const password = String(parsed?.password ?? '');
-      // 空字符串表示用户主动关闭了访问密码。
-      if (Object.prototype.hasOwnProperty.call(parsed ?? {}, 'password')) return password;
-    } catch { /* 损坏时回退环境变量 */ }
+export function hashPassword(password) {
+  const salt = randomBytes(16);
+  const n = 16384;
+  const r = 8;
+  const p = 1;
+  const hash = scryptSync(String(password), salt, 32, { N: n, r, p, maxmem: 64 * 1024 * 1024 });
+  return `scrypt$${n}$${r}$${p}$${salt.toString('base64url')}$${hash.toString('base64url')}`;
+}
+
+export function verifyPassword(password, encoded) {
+  try {
+    const parts = String(encoded ?? '').split('$');
+    if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
+    const n = Number(parts[1]);
+    const r = Number(parts[2]);
+    const p = Number(parts[3]);
+    if (!Number.isInteger(n) || n < 16384 || n > 131072 || (n & (n - 1)) !== 0) return false;
+    if (r !== 8 || p !== 1) return false;
+    const salt = Buffer.from(parts[4], 'base64url');
+    const expected = Buffer.from(parts[5], 'base64url');
+    if (salt.length < 8 || expected.length !== 32) return false;
+    const actual = scryptSync(String(password ?? ''), salt, expected.length, { N: n, r, p, maxmem: 64 * 1024 * 1024 });
+    return timingSafeEqual(actual, expected);
+  } catch {
+    return false;
   }
-  return String(envPassword ?? '');
+}
+
+function readAccessFile(dataDir) {
+  const file = accessFile(dataDir);
+  if (!existsSync(file)) return null;
+  try { return JSON.parse(readFileSync(file, 'utf8')); }
+  catch { return null; }
+}
+
+export function loadAccessRecord(dataDir, envPassword = '') {
+  const parsed = readAccessFile(dataDir);
+  if (parsed && (Object.prototype.hasOwnProperty.call(parsed, 'passwordHash') || parsed.v === 2)) {
+    const hash = String(parsed.passwordHash ?? '');
+    if (Object.prototype.hasOwnProperty.call(parsed, 'password')) {
+      writeSecretFile(accessFile(dataDir), `${JSON.stringify({ v: 2, passwordHash: hash }, null, 2)}\n`);
+    }
+    return { enabled: Boolean(hash), hash, secret: '', source: 'settings' };
+  }
+  if (parsed && Object.prototype.hasOwnProperty.call(parsed, 'password')) {
+    const plain = String(parsed.password ?? '');
+    const hash = plain ? hashPassword(plain) : '';
+    writeSecretFile(accessFile(dataDir), `${JSON.stringify({ v: 2, passwordHash: hash }, null, 2)}\n`);
+    return { enabled: Boolean(hash), hash, secret: '', source: 'settings' };
+  }
+  const secret = String(envPassword ?? '');
+  if (!secret) return { enabled: false, hash: '', secret: '', source: '' };
+  return { enabled: true, hash: '', secret, source: 'env' };
 }
 
 export function saveAccessPassword(dataDir, password) {
-  mkdirSync(dataDir, { recursive: true });
-  const file = accessFile(dataDir);
-  writeFileSync(file, JSON.stringify({ password: String(password ?? '') }, null, 2), { mode: 0o600 });
-  try { chmodSync(file, 0o600); } catch { /* 部分文件系统无权限位 */ }
-  return String(password ?? '');
+  const normalized = String(password ?? '');
+  const hash = normalized ? hashPassword(normalized) : '';
+  writeSecretFile(accessFile(dataDir), `${JSON.stringify({ v: 2, passwordHash: hash }, null, 2)}\n`);
+  return { enabled: Boolean(hash), hash };
 }
 
 export function basicAuthHeader(password, username = 'admin') {
   const value = String(password ?? '');
   if (!value) return '';
   return `Basic ${Buffer.from(`${username}:${value}`).toString('base64')}`;
+}
+
+function parseBasicAuth(header) {
+  const match = /^Basic\s+([A-Za-z0-9+/=_-]+)$/i.exec(String(header ?? '').trim());
+  if (!match) return null;
+  let decoded = '';
+  try { decoded = Buffer.from(match[1], 'base64').toString('utf8'); }
+  catch { return null; }
+  const index = decoded.indexOf(':');
+  if (index < 0) return null;
+  return { username: decoded.slice(0, index), password: decoded.slice(index + 1) };
 }
 
 export function parseCookies(header = '') {
@@ -95,14 +150,64 @@ export function requestWantsSecureCookie(request, publicBase = '') {
   return proto === 'https' || Boolean(request?.secure);
 }
 
+function throttleError(blocked) {
+  const sec = Math.max(1, Math.ceil(Number(blocked?.retryAfterMs ?? 1000) / 1000));
+  const minutes = Math.max(1, Math.ceil(sec / 60));
+  return Object.assign(new Error(`尝试次数过多，请 ${minutes} 分钟后再试`), {
+    code: 'AUTH_THROTTLED',
+    retryAfterSec: sec,
+  });
+}
+
 export function createAuthService({
   dataDir,
   envPassword = '',
   username = 'admin',
   now = () => Date.now(),
+  loginLimit = 8,
+  loginWindowMs = 15 * 60 * 1000,
 } = {}) {
-  let password = loadAccessPassword(dataDir, envPassword);
+  let state = loadAccessRecord(dataDir, envPassword);
   const sessions = new Map();
+  const failures = new Map();
+  const internalToken = randomBytes(32).toString('hex');
+  const internalAuthorization = Buffer.from(`Internal ${internalToken}`);
+
+  const matches = candidate => {
+    if (!state.enabled) return true;
+    if (state.hash) return verifyPassword(candidate, state.hash);
+    if (!state.secret) return false;
+    return passwordsEqual(candidate, state.secret);
+  };
+
+  const blocked = key => {
+    if (!key) return null;
+    const slot = failures.get(key);
+    if (!slot) return null;
+    if (slot.resetAt <= now()) {
+      failures.delete(key);
+      return null;
+    }
+    if (slot.count < loginLimit) return null;
+    return { retryAfterMs: Math.max(0, slot.resetAt - now()) };
+  };
+
+  const noteFailure = key => {
+    if (!key) return null;
+    const ts = now();
+    const current = failures.get(key);
+    if (!current || current.resetAt <= ts) {
+      const slot = { count: 1, resetAt: ts + loginWindowMs };
+      failures.set(key, slot);
+      return slot.count >= loginLimit ? { retryAfterMs: loginWindowMs } : null;
+    }
+    current.count += 1;
+    return current.count >= loginLimit ? { retryAfterMs: Math.max(0, current.resetAt - ts) } : null;
+  };
+
+  const noteSuccess = key => {
+    if (key) failures.delete(key);
+  };
 
   const prune = () => {
     const ts = now();
@@ -111,32 +216,26 @@ export function createAuthService({
     }
   };
 
-  const snapshot = (request = null) => {
-    prune();
-    const required = Boolean(password);
-    let authenticated = !required;
-    if (required && request) {
-      authenticated = isAuthorized(request);
-    }
-    return {
-      authRequired: required,
-      authenticated,
-      username,
-      hasPassword: required,
-      source: existsSync(accessFile(dataDir)) ? 'settings' : (envPassword ? 'env' : ''),
-    };
+  const authorizationHeader = request => String(request?.get?.('authorization') ?? request?.headers?.authorization ?? '');
+
+  const isInternalAuthorized = request => {
+    const provided = Buffer.from(authorizationHeader(request));
+    if (provided.length !== internalAuthorization.length) return false;
+    return timingSafeEqual(provided, internalAuthorization);
   };
 
   const isBasicAuthorized = request => {
-    if (!password) return true;
-    const provided = String(request?.get?.('authorization') ?? request?.headers?.authorization ?? '');
-    const expected = basicAuthHeader(password, username);
-    if (!expected || provided.length !== expected.length) return false;
-    return timingSafeEqual(Buffer.from(provided), Buffer.from(expected));
+    if (!state.enabled) return true;
+    const parsed = parseBasicAuth(authorizationHeader(request));
+    // 没有 Basic 头时直接拒绝，避免页面轮询每次都做一次 scrypt。
+    if (!parsed) return false;
+    const userOk = passwordsEqual(parsed.username, username);
+    const passOk = matches(parsed.password);
+    return userOk && passOk;
   };
 
   const isSessionAuthorized = request => {
-    if (!password) return true;
+    if (!state.enabled) return true;
     const token = readSessionToken(request);
     if (!token) return false;
     prune();
@@ -147,16 +246,38 @@ export function createAuthService({
     return true;
   };
 
-  const isAuthorized = request => isSessionAuthorized(request) || isBasicAuthorized(request);
+  const isAuthorized = request => (
+    isInternalAuthorized(request)
+    || !state.enabled
+    || isSessionAuthorized(request)
+    || isBasicAuthorized(request)
+  );
 
-  const login = (candidate, { secure = false } = {}) => {
-    if (!password) {
-      return { ok: true, ...snapshot(), cookie: null };
+  const snapshot = (request = null) => {
+    prune();
+    return {
+      authRequired: state.enabled,
+      authenticated: !state.enabled || (request ? isAuthorized(request) : false),
+      username,
+      hasPassword: state.enabled,
+      source: state.source,
+    };
+  };
+
+  const login = (candidate, { secure = false, clientKey = '', throttle = true } = {}) => {
+    if (!state.enabled) return { ok: true, ...snapshot(), cookie: null };
+    if (throttle) {
+      const locked = blocked(clientKey);
+      if (locked) throw throttleError(locked);
     }
-    if (!passwordsEqual(candidate, password)) {
-      const error = Object.assign(new Error('访问密码不正确'), { code: 'AUTH_INVALID' });
-      throw error;
+    if (!matches(candidate)) {
+      if (throttle) {
+        const next = noteFailure(clientKey);
+        if (next) throw throttleError(next);
+      }
+      throw Object.assign(new Error('访问密码不正确'), { code: 'AUTH_INVALID' });
     }
+    if (throttle) noteSuccess(clientKey);
     const token = randomBytes(24).toString('hex');
     sessions.set(token, { createdAt: now(), expiresAt: now() + SESSION_TTL_MS });
     return {
@@ -176,14 +297,15 @@ export function createAuthService({
   };
 
   const setPassword = (nextPassword, { currentPassword = '', revokeOtherSessions = true, keepToken = '' } = {}) => {
-    if (password && !passwordsEqual(currentPassword, password)) {
+    if (state.enabled && !matches(currentPassword)) {
       throw Object.assign(new Error('当前密码不正确'), { code: 'AUTH_INVALID' });
     }
     const normalized = String(nextPassword ?? '');
-    if (normalized && normalized.length < 4) {
-      throw Object.assign(new Error('新密码至少 4 位'), { code: 'AUTH_WEAK' });
+    if (normalized && normalized.length < MIN_PASSWORD_LENGTH) {
+      throw Object.assign(new Error(`新密码至少 ${MIN_PASSWORD_LENGTH} 位`), { code: 'AUTH_WEAK' });
     }
-    password = saveAccessPassword(dataDir, normalized);
+    const saved = saveAccessPassword(dataDir, normalized);
+    state = { enabled: saved.enabled, hash: saved.hash, secret: '', source: 'settings' };
     if (revokeOtherSessions) {
       for (const token of [...sessions.keys()]) {
         if (keepToken && token === keepToken) continue;
@@ -193,18 +315,18 @@ export function createAuthService({
     return snapshot();
   };
 
-  const authHeader = () => basicAuthHeader(password, username);
-
   return {
     snapshot,
     isAuthorized,
     isBasicAuthorized,
     isSessionAuthorized,
+    isInternalAuthorized,
     login,
     logout,
     setPassword,
-    authHeader,
-    getPassword: () => password,
+    noteFailure,
+    isThrottled: blocked,
+    internalHeader: () => ({ Authorization: `Internal ${internalToken}` }),
   };
 }
 

@@ -32,9 +32,18 @@ import {
   readSessionToken,
   requestWantsSecureCookie,
 } from './app-auth.js';
+import { dataKeyStatus } from './data-key.js';
 import { createArticleEvolutionStore } from './article-evolution.js';
 
 const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 'loopback');
+app.use((_request, response, next) => {
+  response.set('X-Content-Type-Options', 'nosniff');
+  response.set('X-Frame-Options', 'DENY');
+  response.set('Referrer-Policy', 'no-referrer');
+  next();
+});
 const logger = createLogger({ store });
 const here = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(here, '..');
@@ -55,16 +64,16 @@ const auth = createAuthService({
   dataDir,
   envPassword: String(process.env.APP_PASSWORD ?? ''),
 });
-const mcpAuthHeaders = () => {
-  const header = auth.authHeader();
-  return header ? { Authorization: header } : {};
-};
 const mcpHandler = createMcpHttpHandler({
   baseUrl: apiBase,
   version: serviceVersion,
-  headers: mcpAuthHeaders,
+  headers: () => auth.internalHeader(),
 });
 const savedWechatCredentials = loadWechatCredentials(dataDir);
+const credentialKeyStatus = dataKeyStatus(dataDir);
+if (savedWechatCredentials && credentialKeyStatus.source === 'file') {
+  console.log(`公众号 AppSecret 已加密，密钥文件与数据在同一目录（${credentialKeyStatus.file}）。要让数据目录备份无法单独解密，请设置 APP_DATA_KEY 后重新保存凭据。`);
+}
 let wechatCredentialSource = savedWechatCredentials ? 'settings' : (process.env.WECHAT_APP_ID && process.env.WECHAT_APP_SECRET ? 'env' : '');
 const wechatPublisher = new WechatPublisher({
   store,
@@ -119,10 +128,22 @@ const updateService = createUpdateService({
 app.use(express.json({ limit: process.env.JSON_BODY_LIMIT || '16mb' }));
 
 app.get('/api/auth/session', (request, response) => response.json(auth.snapshot(request)));
+const clientKeyOf = request => String(request.ip || request.socket?.remoteAddress || 'local');
+const sendThrottled = (response, blocked) => {
+  const sec = Math.max(1, Math.ceil(
+    Number.isFinite(blocked?.retryAfterMs) ? blocked.retryAfterMs / 1000 : Number(blocked?.retryAfterSec ?? 1),
+  ));
+  const minutes = Math.max(1, Math.ceil(sec / 60));
+  response.set('Retry-After', String(sec));
+  return response.status(429).json({
+    error: blocked?.message || `尝试次数过多，请 ${minutes} 分钟后再试`,
+  });
+};
+
 app.post('/api/auth/login', (request, response) => {
   try {
     const secure = requestWantsSecureCookie(request, publicBase);
-    const result = auth.login(String(request.body?.password ?? ''), { secure });
+    const result = auth.login(String(request.body?.password ?? ''), { secure, clientKey: clientKeyOf(request) });
     if (result.cookie) response.setHeader('Set-Cookie', result.cookie);
     return response.json({
       ok: true,
@@ -132,6 +153,7 @@ app.post('/api/auth/login', (request, response) => {
       hasPassword: result.hasPassword,
     });
   } catch (error) {
+    if (error.code === 'AUTH_THROTTLED') return sendThrottled(response, error);
     const status = error.code === 'AUTH_INVALID' ? 401 : 400;
     return response.status(status).json({ error: error.message || '登录失败' });
   }
@@ -163,14 +185,14 @@ app.put('/api/auth/password', (request, response) => {
     // 新设密码且当前还没有会话时，直接签发 Cookie，避免改完密码被踢回登录页。
     if (status.authRequired && !auth.isSessionAuthorized(request)) {
       const secure = requestWantsSecureCookie(request, publicBase);
-      const loggedIn = auth.login(String(request.body?.password ?? ''), { secure });
+      const loggedIn = auth.login(String(request.body?.password ?? ''), { secure, throttle: false });
       if (loggedIn.cookie) response.setHeader('Set-Cookie', loggedIn.cookie);
     }
     return response.json({
       ok: true,
       ...auth.snapshot(request),
       mcpNote: status.authRequired
-        ? '访问密码已更新；请重新复制 MCP 配置里的 Authorization。'
+        ? '访问密码已更新。请在「MCP 接入」填入新密码后再复制配置，服务不会回显密码。'
         : '已关闭访问密码。',
     });
   } catch (error) {
@@ -189,6 +211,13 @@ app.use((request, response, next) => {
   if (isPublicAuthPath(request) || isPublicSkillRequest(request)) return next();
   if (!auth.snapshot().authRequired) return next();
   if (auth.isAuthorized(request)) return next();
+  const clientKey = clientKeyOf(request);
+  const already = auth.isThrottled(clientKey);
+  if (already) return sendThrottled(response, already);
+  if (String(request.get('authorization') ?? '')) {
+    const locked = auth.noteFailure(clientKey);
+    if (locked) return sendThrottled(response, locked);
+  }
   return response.status(401).json({ error: '需要登录', authRequired: true });
 });
 // 请求日志：记录方法、路径、状态码与耗时；不记录头信息与正文。
@@ -1027,22 +1056,19 @@ app.get('/api/skills/:id', (request, response) => {
 app.get('/api/mcp', (_request, response) => {
   const inDocker = existsSync('/.dockerenv') || String(process.env.WECHAT_UPDATE_IN_DOCKER ?? '') === '1';
   const httpUrl = `${publicBase}/mcp`;
-  const authHeader = auth.authHeader();
-  const httpServer = {
-    type: 'http',
-    url: httpUrl,
-    ...(authHeader ? { headers: { Authorization: authHeader } } : {}),
-  };
+  const authRequired = auth.snapshot().authRequired;
+  const httpServer = { type: 'http', url: httpUrl };
   // Docker 容器内的 node /app 路径不能拿去给本机 Cursor 直接跑；远端部署以 HTTP 为准。
   const stdioUsable = !inDocker;
   const stdio = stdioUsable
     ? {
       command: process.execPath,
       args: [join(here, 'mcp-stdio.js')],
-      env: { WECHAT_MCP_API: apiBase, ...(authHeader ? { WECHAT_MCP_AUTH: authHeader } : {}) },
+      env: { WECHAT_MCP_API: apiBase },
     }
     : null;
   return response.json({
+    authRequired,
     name: 'wechat-data',
     version: serviceVersion,
     instructions: '读取已采集的微信公众号文章数据，并可把文章提交到网页待审核队列；用户通过后才写入公众号草稿箱，不发布、不群发。可用 wechat_update_submission / wechat_delete_submission 修改或删除 pending 投稿。写稿前可用 wechat_list_rejected_feedback / wechat_get_submission 复盘拒稿。',
@@ -1056,8 +1082,8 @@ app.get('/api/mcp', (_request, response) => {
       ...(stdio ? { stdio: { mcpServers: { 'wechat-data': stdio } } } : {}),
     },
     notes: {
-      http: authHeader
-        ? '把下方 HTTP 配置粘贴到 Cursor MCP 设置；已包含访问密码对应的 Authorization。'
+      http: authRequired
+        ? '访问密码已启用。配置里不包含密码；在页面填入访问密码后再复制，或自行加上 Authorization: Basic（用户名 admin）。'
         : '把下方 HTTP 配置粘贴到 Cursor MCP 设置即可。',
       stdio: stdioUsable
         ? '仅在本机源码目录直接运行本服务时使用 stdio。'

@@ -59,7 +59,7 @@ docker run -d --name wechat-data \
 
 ## 访问控制
 
-**服务本身没有完整账号体系，不能直接暴露在公网。** 默认监听 `127.0.0.1`；远程使用时至少加一层 HTTPS 和访问认证。可以设置 `APP_PASSWORD`（或在设置页自定义）启用访问密码：浏览器进入登录页，不再弹系统账号框；MCP 仍使用 Basic Auth（用户名 `admin`）。也可以交给反向代理。Caddy 示例：
+**服务本身没有完整账号体系，不能直接暴露在公网。** 默认监听 `127.0.0.1`；远程使用时至少加一层 HTTPS 和访问认证。可以设置 `APP_PASSWORD`（或在设置页自定义）启用访问密码：浏览器进入登录页，不再弹系统账号框；MCP 仍使用 Basic Auth（用户名 `admin`）。访问密码在数据目录里只存 scrypt 哈希。连续 8 次密码错误会锁定约 15 分钟。也可以交给反向代理。Caddy 示例：
 
 ```caddyfile
 wechat.example.com {
@@ -70,7 +70,7 @@ wechat.example.com {
 }
 ```
 
-设置 `APP_PASSWORD` 后，MCP HTTP 客户端也需要发送 `Authorization: Basic ...`；stdio 配置会自动带上 `WECHAT_MCP_AUTH`。也可以用 Nginx、Tailscale、VPN 或 SSH 隧道。登录态等同于公众号后台操作权限，泄露后对方可以读取文章数据并创建草稿。
+设置 `APP_PASSWORD` 后，MCP HTTP 客户端也需要发送 `Authorization: Basic ...`；stdio 则把同一个头放进 `WECHAT_MCP_AUTH`。服务不会在 MCP 配置接口里回显密码，页面上填入密码后只在浏览器里生成配置。也可以用 Nginx、Tailscale、VPN 或 SSH 隧道。登录态等同于公众号后台操作权限，泄露后对方可以读取文章数据并创建草稿。
 
 服务器 IP 登录公众号后台可能触发微信风控。二维码能显示但扫码后无法进入后台时，先把服务放到住宅网络或常用登录环境的机器上验证，再迁移到服务器。
 
@@ -108,8 +108,8 @@ wechat.example.com {
 「设置与 MCP」→「数据迁移」用于换服务器或换机器：
 
 - 导出包包含 `publisher.sqlite`、`article-media` 和 `manifest.json`，覆盖文章、指标、快照、采集记录、待审核、草稿记录、账号设置与运行日志。
-- 公众号 AppID/AppSecret 保存在 `DATA_DIR/wechat-credentials.json`，权限 `0600`，不进入迁移包。
-- 不包含公众号密钥、`DATA_DIR/wechat-browser-profile` 登录态和 Chromium 配置；新机器需要在「设置与 MCP」重新填写 AppID/AppSecret 并扫码登录。
+- 公众号 AppID/AppSecret 用 AES-256-GCM 保存在 `DATA_DIR/wechat-credentials.json`，权限 `0600`，不进入迁移包。解密密钥优先用环境变量 `APP_DATA_KEY`；未设置时写在 `DATA_DIR/.app-data-key`。
+- 不包含公众号密钥、解密钥匙、访问密码、`DATA_DIR/wechat-browser-profile` 登录态和 Chromium 配置；新机器需要在「设置与 MCP」重新填写 AppID/AppSecret 并扫码登录。换机器时如果要沿用原密文，还要带走同一把 `APP_DATA_KEY`。
 - 导入会覆盖当前 SQLite 和文章素材，导入前自动备份到 `DATA_DIR/.migration-backups/<时间>`。
 - 导入在运行中的服务内完成，不需要重启；导入期间会暂停定时采集并关闭采集浏览器，完成后重新计时。
 - 迁移包使用系统 `zip` / `unzip` 打包和解包；Docker 镜像已安装这两个工具，裸机部署需要自行安装。
@@ -216,7 +216,8 @@ MCP 读取本机数据 API，服务需要先运行。对外部署时把 `PUBLIC_
 | --- | --- | --- |
 | `HOST` | `127.0.0.1` | 监听地址；公网部署改 `0.0.0.0` 并加认证 |
 | `PORT` | `3001` | 服务端口 |
-| `APP_PASSWORD` | 空 | 初始访问密码；浏览器用登录页，MCP 用 Basic Auth（`admin`）。也可在设置页修改 |
+| `APP_PASSWORD` | 空 | 初始访问密码；浏览器用登录页，MCP 用 Basic Auth（`admin`）。也可在设置页修改。保存到数据目录后只留 scrypt 哈希 |
+| `APP_DATA_KEY` | 空 | 凭据加密密钥，32 字节 base64 或 64 位十六进制。留空则自动生成 `DATA_DIR/.app-data-key`。设在环境变量后，只备份数据目录无法解密 AppSecret |
 | `PUBLIC_BASE_URL` | 本机地址 | 对外地址，用于 MCP 配置展示 |
 | `DATA_DIR` | `./data` | SQLite 与 Chromium 登录态目录 |
 | `WECHAT_BROWSER_HEADLESS` | `true` | 本地调试可设 `false` |

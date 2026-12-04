@@ -163,7 +163,12 @@ async function withServer(work) {
 
 test('HTTP API serves article data, overview, trend and detail', async () => {
   await withServer(async base => {
-    const health = await (await fetch(`${base}/api/health`)).json();
+    const healthResponse = await fetch(`${base}/api/health`);
+    const health = await healthResponse.json();
+    assert.equal(healthResponse.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(healthResponse.headers.get('x-frame-options'), 'DENY');
+    assert.equal(healthResponse.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(healthResponse.headers.get('x-powered-by'), null);
     assert.equal(health.service, 'wechat-data-api');
     assert.match(health.mcp.http, /\/mcp$/);
 
