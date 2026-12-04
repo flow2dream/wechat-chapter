@@ -55,11 +55,23 @@ test('WeChat sync upserts current content and preserves each metrics snapshot', 
     assert.equal(first.skippedCount, 0);
     assert.equal(second.insertedCount, 0);
     assert.equal(second.updatedCount, 1);
+    assert.equal(first.changes.length, 1);
+    assert.equal(first.changes[0].action, 'inserted');
+    assert.equal(first.changes[0].metrics[0].label, '阅读量');
+    assert.equal(first.changes[0].metrics[0].from, null);
+    assert.equal(first.changes[0].metrics[0].to, 10);
+    assert.equal(second.changes.length, 1);
+    assert.equal(second.changes[0].action, 'updated');
+    assert.equal(second.changes[0].title, '标题');
+    assert.equal(second.changes[0].metrics[0].label, '阅读量');
+    assert.equal(second.changes[0].metrics[0].from, 10);
+    assert.equal(second.changes[0].metrics[0].to, 18);
     assert.equal(contents.length, 1);
     assert.equal(contents[0].metrics[0].value, 18);
     assert.equal(contents[0].sourcePageTitle, '已发表内容');
     assert.equal(store.wechatContentSnapshots(contents[0].id).length, 2);
     assert.equal(store.wechatSyncRuns({ limit: 5 }).length, 2);
+    assert.equal(store.wechatSyncRuns({ limit: 5 })[0].changes[0].metrics[0].to, 18);
   `;
   try {
     execFileSync(process.execPath, ['--input-type=module', '--eval', script], {

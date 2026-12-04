@@ -23,7 +23,7 @@ import { deleteMedia, listMedia, mediaMarkdown, readMedia, saveMedia, updateMedi
 import { createLocalCover, listWechatCovers, removeWechatCover, saveWechatCovers } from './wechat-covers.js';
 import { resolveImageBuffer } from './image-source.js';
 import { parseWechatSpreadsheet } from './wechat/csv.mjs';
-import { hasExistingWechatContent, resolveCollectionDays, resolveCollectionLimit } from './wechat/collection.mjs';
+import { hasExistingWechatContent, normalizeCollectionDays, resolveCollectionDays, resolveCollectionLimit } from './wechat/collection.mjs';
 import { createUpdateService } from './app-update.js';
 import { buildSkillBundleZip, getSkill, getSkillForAgent, isPublicSkillRequest, listSkills, readSkillFile } from './skills.js';
 import {
@@ -91,10 +91,17 @@ const collectIntervalMinutes = Number.isFinite(storedCollectInterval) && storedC
 const collectPageType = ['published', 'drafts', 'analytics'].includes(String(process.env.WECHAT_COLLECT_PAGE_TYPE ?? ''))
   ? String(process.env.WECHAT_COLLECT_PAGE_TYPE)
   : 'published';
+const storedCollectDays = store.getSetting('wechat.collectDays', undefined);
 const collectDaysEnv = String(process.env.WECHAT_COLLECT_DAYS ?? '3').trim().toLowerCase();
-const collectDays = (collectDaysEnv === '' || collectDaysEnv === 'all')
+const collectDaysFromEnv = (collectDaysEnv === '' || collectDaysEnv === 'all')
   ? null
   : (Number.isInteger(Number(collectDaysEnv)) && Number(collectDaysEnv) > 0 ? Number(collectDaysEnv) : 3);
+const collectDays = (() => {
+  if (storedCollectDays === undefined || storedCollectDays === null) return collectDaysFromEnv;
+  if (storedCollectDays === 'all' || storedCollectDays === '') return null;
+  const days = Number(storedCollectDays);
+  return Number.isInteger(days) && days > 0 ? days : collectDaysFromEnv;
+})();
 const collectLimitEnv = String(process.env.WECHAT_COLLECT_LIMIT ?? '').trim().toLowerCase();
 const collectLimit = (collectLimitEnv === '' || collectLimitEnv === 'all')
   ? null
@@ -758,7 +765,7 @@ app.delete('/api/wechat/drafts/:mediaId', async (request, response) => {
 });
 
 function saveWechatCollection(payload) {
-  const aggregate = { itemCount: 0, insertedCount: 0, updatedCount: 0, skippedCount: 0, runIds: [] };
+  const aggregate = { itemCount: 0, insertedCount: 0, updatedCount: 0, skippedCount: 0, runIds: [], changes: [] };
   const batchSize = 500;
   for (let offset = 0; offset < payload.items.length; offset += batchSize) {
     const normalized = validateWechatSyncPayload({
@@ -780,6 +787,12 @@ function saveWechatCollection(payload) {
       createdAt: run.createdAt,
     });
     for (const field of ['itemCount', 'insertedCount', 'updatedCount', 'skippedCount']) aggregate[field] += run[field] ?? 0;
+    if (Array.isArray(run.changes)) {
+      for (const change of run.changes) {
+        if (aggregate.changes.length >= 100) break;
+        aggregate.changes.push(change);
+      }
+    }
     aggregate.runIds.push(run.id);
   }
   logger.info('wechat', '公众号数据已保存', `${aggregate.itemCount} 条 · 新增 ${aggregate.insertedCount} · 更新 ${aggregate.updatedCount}`);
@@ -808,19 +821,32 @@ app.put('/api/wechat/collect/schedule', (request, response) => {
     return response.status(400).json({ error: '采集间隔需在 5 分钟到 7 天之间' });
   }
   const intervalMinutes = Math.round(raw);
+  let nextDays;
+  try {
+    if (Object.prototype.hasOwnProperty.call(request.body || {}, 'days')) {
+      nextDays = normalizeCollectionDays(request.body.days);
+    }
+  } catch (error) {
+    return response.status(400).json({ error: error.message || '采集天数无效' });
+  }
   try {
     store.saveSetting('wechat.collectIntervalMinutes', intervalMinutes);
+    if (nextDays !== undefined) {
+      store.saveSetting('wechat.collectDays', nextDays === null ? 'all' : nextDays);
+      collectScheduler.setScope({ days: nextDays });
+    }
     collectScheduler.setIntervalMinutes(intervalMinutes);
     const status = collectScheduler.start();
+    const daysLabel = status.days == null ? '全部历史' : `最近 ${status.days} 天`;
     store.addAudit({
       id: randomUUID(),
       action: 'wechat.collect_schedule_updated',
       actor: 'workspace-owner',
       targetId: 'wechat-collect-schedule',
-      detail: `每 ${intervalMinutes} 分钟`,
+      detail: `每 ${intervalMinutes} 分钟 · ${daysLabel}`,
       createdAt: new Date().toISOString(),
     });
-    logger.info('wechat', '定时采集间隔已更新', `每 ${intervalMinutes} 分钟`);
+    logger.info('wechat', '定时采集已更新', `每 ${intervalMinutes} 分钟 · ${daysLabel}`);
     return response.json(status);
   } catch (error) {
     return response.status(500).json({ error: error.message || '保存定时采集间隔失败' });

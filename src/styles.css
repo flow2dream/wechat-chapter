@@ -2012,10 +2012,8 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .wechat-content-section .content-pagination { margin: 14px 0 0; padding-top: 4px; }
 .sync-status-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 15px; color: #909b93; font-size: 12px; }
 .sync-run-table { border: 1px solid var(--line); border-radius: 8px; background: white; overflow: hidden; }
-.sync-run-head, .sync-run-row { display: grid; grid-template-columns: 150px minmax(120px, 1fr) 88px repeat(3, 72px); align-items: center; gap: 12px; padding: 0 15px; }
+.sync-run-head, .sync-run-row { display: grid; grid-template-columns: 150px minmax(120px, 1fr) 88px repeat(3, 72px) 28px; align-items: center; gap: 12px; padding: 0 15px; }
 .sync-run-head { height: 36px; color: #87928b; background: #f8faf8; border-bottom: 1px solid var(--line); font-size: 11px; font-weight: 600; }
-.sync-run-row { min-height: 45px; color: #5b6a60; border-bottom: 1px solid #eef2ef; font-size: 12px; }
-.sync-run-row:last-child { border-bottom: 0; }
 .sync-run-metric { text-align: right; font-variant-numeric: tabular-nums; }
 .sync-status { width: fit-content; padding: 3px 7px; border-radius: 4px; background: #eef5f0; color: #4c8059; font-size: 11px; }
 .sync-status.partial { color: #9a7646; background: #fbf4e9; }
@@ -4291,7 +4289,7 @@ code {
 .sync-run-head,
 .sync-run-row {
   display: grid;
-  grid-template-columns: 150px minmax(120px, 1fr) 88px repeat(3, 72px);
+  grid-template-columns: 150px minmax(120px, 1fr) 88px repeat(3, 72px) 28px;
   gap: 12px;
   padding: 0 14px;
   align-items: center;
@@ -4304,13 +4302,72 @@ code {
   font-weight: 500;
   border-bottom: 1px solid var(--line);
 }
-.sync-run-row {
-  min-height: 48px;
+.sync-run-block {
   border-bottom: 1px solid var(--line);
-  color: var(--ink);
-  font-size: 12px;
 }
-.sync-run-row:last-child { border-bottom: 0; }
+.sync-run-block:last-child { border-bottom: 0; }
+.sync-run-row {
+  width: 100%;
+  min-height: 48px;
+  border: 0;
+  border-bottom: 0;
+  color: var(--ink);
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.sync-run-row:hover { background: #f7faf7; }
+.sync-run-block.is-open > .sync-run-row { background: #f4f8f5; }
+.sync-run-expand-col {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+.sync-run-details {
+  padding: 0 14px 12px;
+  background: #fafcfb;
+}
+.sync-change-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 10px;
+}
+.sync-change-list li {
+  padding: 8px 10px;
+  border: 1px solid #e7eee9;
+  border-radius: 6px;
+  background: #fff;
+}
+.sync-change-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+.sync-change-title strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.sync-change-title span {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+.sync-change-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  color: #4d6155;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
 .sync-run-metric {
   display: block;
   width: 100%;
@@ -6860,13 +6917,14 @@ code {
   }
   .sync-run-row {
     display: grid !important;
-    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto auto;
     gap: 4px 10px;
   }
   .sync-run-head { display: none !important; }
   .sync-run-row > span:nth-child(1) { grid-column: 1; font-weight: 500; }
   .sync-run-row > span:nth-child(2) { grid-column: 2; color: var(--muted); }
   .sync-run-row > span:nth-child(3) { grid-column: 3; justify-self: end; }
+  .sync-run-row > .sync-run-expand-col { grid-column: 4; justify-self: end; }
   .sync-run-row > .sync-run-metric {
     grid-column: 1 / -1;
     display: inline-flex !important;
@@ -6878,6 +6936,7 @@ code {
   .sync-run-row > .sync-run-metric:nth-child(4)::before { content: "发现 "; }
   .sync-run-row > .sync-run-metric:nth-child(5)::before { content: "新增 "; }
   .sync-run-row > .sync-run-metric:nth-child(6)::before { content: "更新 "; }
+  .sync-run-details { padding: 0 12px 10px; }
   .articles-page .article-toolbar {
     flex-direction: column;
     align-items: stretch;

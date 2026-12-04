@@ -2,17 +2,39 @@
 // 只看已经采集到本机的快照，不推断微信后台没有返回的数字。
 
 export const metricFields = {
-  reads: ['阅读次数', '阅读量', '浏览量', '图文阅读次数', '阅读'],
-  readers: ['阅读人数', '图文阅读人数'],
-  likes: ['点赞次数', '点赞数', '点赞'],
+  reads: ['阅读次数', '阅读量', '浏览量', '图文阅读次数', '阅读', 'read_count', 'reads'],
+  readers: ['阅读人数', '图文阅读人数', 'readers', 'read_user'],
+  likes: ['点赞次数', '点赞数', '点赞', 'like_count', 'likes'],
   likers: ['点赞人数'],
-  shares: ['分享次数', '分享数', '分享'],
+  shares: ['分享次数', '分享数', '分享', 'share_count', 'shares'],
   sharers: ['分享人数', '转发人数'],
-  favorites: ['收藏次数', '收藏数', '收藏'],
+  favorites: ['收藏次数', '收藏数', '收藏', 'favorite_count', 'favorites'],
   favoriters: ['收藏人数'],
 };
 
-const cumulativePeriods = new Set(['', 'total', '累计', '全部']);
+const CHANGE_METRIC_FIELDS = [
+  ['reads', '阅读量'],
+  ['readers', '阅读人数'],
+  ['likes', '点赞'],
+  ['shares', '分享'],
+  ['favorites', '收藏'],
+];
+
+/** 对比两次采集的展示指标，生成可读的增减明细。 */
+export function collectMetricChanges(previousMetrics = [], nextMetrics = []) {
+  const changes = [];
+  for (const [field, label] of CHANGE_METRIC_FIELDS) {
+    const from = latestDisplayMetricValue(previousMetrics, field);
+    const to = latestDisplayMetricValue(nextMetrics, field);
+    if (to === null) continue;
+    if (from === to) continue;
+    changes.push({ field, label, from, to });
+  }
+  return changes;
+}
+
+const cumulativePeriods = new Set(['', 'total', '累计', '全部', 'lifetime', 'all']);
+const metricUnits = new Set(['count', '次', '个', '人', 'views']);
 const metricFallbacks = { likes: 'likers', shares: 'sharers', favorites: 'favoriters' };
 
 export function latestMetricValue(metrics, field) {
@@ -20,7 +42,7 @@ export function latestMetricValue(metrics, field) {
   if (!names.length) return null;
   const matches = (Array.isArray(metrics) ? metrics : []).filter(metric => names.includes(metric.name)
     && (!metric.period || cumulativePeriods.has(String(metric.period)))
-    && (!metric.unit || ['count', '次', '个', '人'].includes(metric.unit))
+    && (!metric.unit || metricUnits.has(String(metric.unit)))
     && typeof metric.value === 'number' && Number.isFinite(metric.value) && metric.value >= 0);
   if (!matches.length) return null;
   return [...matches].sort((left, right) => String(right.measuredAt ?? '').localeCompare(String(left.measuredAt ?? '')))[0].value;
