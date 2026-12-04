@@ -911,11 +911,14 @@ app.post('/api/wechat/collect', async (request, response) => {
   try {
     const pageType = String(request.body?.pageType ?? '');
     const hasExistingContent = hasExistingWechatContent(store, pageType);
-    const days = resolveCollectionDays(request.body?.days ?? null, { hasExistingContent });
+    const hasDaysKey = Object.prototype.hasOwnProperty.call(request.body ?? {}, 'days');
+    // 未显式传 days 时，与定时采集共用 wechat.collectDays
+    const scheduleDays = collectScheduler.status()?.days;
+    const storedDays = store.getSetting('wechat.collectDays', scheduleDays ?? 3);
+    const requestedDays = hasDaysKey ? request.body.days : storedDays;
+    const days = resolveCollectionDays(requestedDays, { hasExistingContent });
     const hasLimitKey = Object.prototype.hasOwnProperty.call(request.body ?? {}, 'limit');
-    const requestedLimit = hasLimitKey
-      ? (request.body.limit ?? null)
-      : (request.body?.days == null ? 10 : null);
+    const requestedLimit = hasLimitKey ? (request.body.limit ?? null) : null;
     const limit = resolveCollectionLimit(requestedLimit, { hasExistingContent });
     const state = await wechatBrowser.startCollection({
       pageType,
