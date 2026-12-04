@@ -12,21 +12,19 @@ import WechatAnalytics from './WechatAnalytics.jsx';
 
 const sanitizeHtml = html => DOMPurify.sanitize(html, { ADD_ATTR: ['target'], ADD_TAGS: ['img'], ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|\/api\/media\/|data:image\/)/i });
 
-/** 仅用于页面展示：启用访问密码时写入掩码占位。复制剪贴板用未掩码原文，不含 *。 */
 const MASKED_BASIC_AUTH = 'Basic ********';
 
-function configWithMaskedAuth(text, authRequired) {
-  if (!authRequired) return text;
-  try {
-    const parsed = JSON.parse(text);
-    const server = parsed?.mcpServers?.['wechat-data'];
-    if (!server || typeof server !== 'object') return text;
-    if (server.command) server.env = { ...(server.env ?? {}), WECHAT_MCP_AUTH: MASKED_BASIC_AUTH };
-    else server.headers = { ...(server.headers ?? {}), Authorization: MASKED_BASIC_AUTH };
-    return JSON.stringify(parsed, null, 2);
-  } catch {
-    return text;
-  }
+function basicAuthorization(password, username = 'admin') {
+  const bytes = new TextEncoder().encode(`${username}:${password}`);
+  let binary = '';
+  bytes.forEach(byte => { binary += String.fromCharCode(byte); });
+  return `Basic ${btoa(binary)}`;
+}
+
+function buildHttpMcpConfig(url, authorization) {
+  const server = { type: 'http', url };
+  if (authorization) server.headers = { Authorization: authorization };
+  return JSON.stringify({ mcpServers: { 'wechat-data': server } }, null, 2);
 }
 
 const pageIds = ['overview', 'articles', 'review', 'sync', 'media', 'skills', 'evolution', 'settings', 'logs', 'admin'];
@@ -1929,8 +1927,21 @@ function isLocalStdioConfig(stdio = {}) {
   return true;
 }
 
+function McpCopyField({ label, value, displayValue, onCopy, hint, requireValue = true }) {
+  const shown = displayValue ?? value;
+  return <div className="mcp-field-row">
+    <div className="mcp-field-copy">
+      <span className="mcp-field-label">{label}</span>
+      <code title={typeof shown === 'string' ? shown : undefined}>{shown || '—'}</code>
+      {hint ? <small className="mcp-field-hint">{hint}</small> : null}
+    </div>
+    <button type="button" className="button secondary-button" disabled={requireValue && !value} onClick={onCopy}><Copy size={14} />复制</button>
+  </div>;
+}
+
 function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvolution, onAuthChange }) {
   const [tab, setTab] = useState('core');
+  const [mcpSecret, setMcpSecret] = useState('');
   const httpUrl = useMemo(() => {
     const raw = String(mcpInfo?.transports?.http?.url ?? '').trim();
     if (!raw) return 'http://127.0.0.1:3001/mcp';
@@ -1938,50 +1949,56 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
     try { return new URL(raw, window.location.origin).toString(); }
     catch { return `http://127.0.0.1:3001${raw.startsWith('/') ? raw : `/${raw}`}`; }
   }, [mcpInfo?.transports?.http?.url]);
-  const httpConfigRaw = useMemo(() => (
-    mcpInfo?.clientConfigs?.http
-      ? JSON.stringify(mcpInfo.clientConfigs.http, null, 2)
-      : JSON.stringify({
-        mcpServers: {
-          'wechat-data': { type: 'http', url: httpUrl },
-        },
-      }, null, 2)
-  ), [mcpInfo?.clientConfigs?.http, httpUrl]);
-  const httpConfigDisplay = useMemo(
-    () => configWithMaskedAuth(httpConfigRaw, Boolean(mcpInfo?.authRequired)),
-    [httpConfigRaw, mcpInfo?.authRequired],
+  const authRequired = Boolean(mcpInfo?.authRequired);
+  const authorization = useMemo(
+    () => (authRequired && mcpSecret ? basicAuthorization(mcpSecret) : ''),
+    [authRequired, mcpSecret],
   );
-  const stdioConfigRaw = useMemo(() => {
+  const fullHttpConfig = useMemo(
+    () => buildHttpMcpConfig(httpUrl, authorization || undefined),
+    [httpUrl, authorization],
+  );
+  const stdioFields = useMemo(() => {
+    let server = null;
     if (mcpInfo?.clientConfigs?.stdio) {
       const servers = mcpInfo.clientConfigs.stdio?.mcpServers || {};
-      const server = servers['wechat-data'] || Object.values(servers)[0];
-      if (!server || !isLocalStdioConfig(server)) return '';
-      return JSON.stringify(mcpInfo.clientConfigs.stdio, null, 2);
+      server = servers['wechat-data'] || Object.values(servers)[0];
+      if (!server || !isLocalStdioConfig(server)) return null;
+    } else {
+      const stdio = mcpInfo?.transports?.stdio;
+      if (!stdio?.command || !Array.isArray(stdio?.args) || !stdio.args.length || !isLocalStdioConfig(stdio)) return null;
+      server = { command: stdio.command, args: stdio.args, env: stdio.env ?? {} };
     }
-    const stdio = mcpInfo?.transports?.stdio;
-    if (!stdio?.command || !Array.isArray(stdio?.args) || !stdio.args.length || !isLocalStdioConfig(stdio)) return '';
-    return JSON.stringify({
-      mcpServers: {
-        'wechat-data': {
-          command: stdio.command,
-          args: stdio.args,
-          env: stdio.env ?? {},
-        },
-      },
-    }, null, 2);
-  }, [mcpInfo?.clientConfigs?.stdio, mcpInfo?.transports?.stdio]);
-  const stdioConfigDisplay = useMemo(
-    () => (stdioConfigRaw ? configWithMaskedAuth(stdioConfigRaw, Boolean(mcpInfo?.authRequired)) : ''),
-    [stdioConfigRaw, mcpInfo?.authRequired],
-  );
+    return {
+      command: String(server.command || ''),
+      args: Array.isArray(server.args) ? server.args.join(' ') : '',
+      envAuth: authorization || '',
+    };
+  }, [mcpInfo?.clientConfigs?.stdio, mcpInfo?.transports?.stdio, authorization]);
   const copy = async (text, label) => {
+    if (!text) {
+      notify?.(`${label}为空，无法复制`, 'error');
+      return;
+    }
     try { await navigator.clipboard.writeText(text); notify?.(`${label}已复制`); }
     catch { notify?.('复制失败，请手动选择文本', 'error'); }
   };
+  const copyAuthorization = () => {
+    if (!authRequired) return;
+    if (!authorization) {
+      notify?.('请先填入「常用」里的访问密码，再复制密钥', 'error');
+      return;
+    }
+    copy(authorization, 'Authorization');
+  };
+  const copyFullConfig = () => {
+    if (authRequired && !authorization) {
+      notify?.('请先填入访问密码，完整配置才会带上 headers', 'error');
+      return;
+    }
+    copy(fullHttpConfig, 'MCP 配置');
+  };
   const tools = mcpInfo?.tools ?? [];
-  const authNote = mcpInfo?.authRequired
-    ? '已启用访问密码：页面展示为掩码；复制内容不含 *，请在客户端自行加上 Authorization: Basic（用户名 admin +「常用」里的访问密码）。服务不回显明文。'
-    : '粘贴到 Cursor MCP 设置即可。';
   const tabs = [
     ['core', '常用'],
     ['mcp', 'MCP'],
@@ -2019,56 +2036,77 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
           <div className="settings-heading">
             <div>
               <h2>MCP 接入</h2>
-              <p>查询已采集数据，投稿到「待审核」；确认后才写微信草稿。</p>
+              <p>查询已采集数据，投稿到「待审核」；确认后才写微信草稿。服务需先启动；不能发布或群发。</p>
             </div>
             <Plug size={17} />
           </div>
-          <div className="mcp-endpoint-row">
-            <div>
-              <span className="mcp-endpoint-label">HTTP 地址</span>
-              <code>{httpUrl}</code>
-            </div>
-            <button className="button secondary-button" onClick={() => copy(httpUrl, 'HTTP 地址')}><Copy size={14} />复制</button>
+          <div className="mcp-field-list" aria-label="MCP 配置字段">
+            <McpCopyField label="type" value="http" onCopy={() => copy('http', 'type')} />
+            <McpCopyField label="url" value={httpUrl} onCopy={() => copy(httpUrl, 'url')} />
+            {authRequired ? (
+              <McpCopyField
+                label="Authorization"
+                value={authorization}
+                displayValue={MASKED_BASIC_AUTH}
+                hint={mcpSecret ? '已填密码，复制为真实 Basic（页面仍显示掩码）' : '填入下方访问密码后可复制真实密钥'}
+                requireValue={false}
+                onCopy={copyAuthorization}
+              />
+            ) : null}
           </div>
-          <div className="mcp-config-block">
-            <div className="mcp-config-head">
-              <span>Cursor / 客户端配置</span>
-              <button type="button" className="button secondary-button" onClick={() => copy(httpConfigRaw, 'HTTP 配置')}><Copy size={14} />复制配置</button>
-            </div>
-            <pre>{httpConfigDisplay}</pre>
+          {authRequired ? (
+            <label className="form-field mcp-secret-field">
+              <span>访问密码（只用于本地生成 Authorization，不上传）</span>
+              <input
+                type="password"
+                value={mcpSecret}
+                autoComplete="current-password"
+                spellCheck={false}
+                placeholder="与「常用」访问密码相同"
+                onChange={event => setMcpSecret(event.target.value)}
+              />
+            </label>
+          ) : null}
+          <div className="mcp-full-copy">
+            <button type="button" className="button primary-button" onClick={copyFullConfig}>
+              <Copy size={14} />复制完整 MCP 配置
+            </button>
+            <span className="settings-data-note">
+              {authRequired
+                ? '完整配置含 url 与 headers；未填密码时不会写入 Authorization。'
+                : '复制后可直接粘贴到 Cursor MCP 设置。'}
+            </span>
           </div>
-          <p className="settings-data-note">{authNote} 服务需先启动；MCP 不能发布或群发。</p>
-          {stdioConfigRaw ? (
+          {stdioFields ? (
             <details className="settings-advanced mcp-stdio-disclosure">
               <summary><span>本机 stdio（可选）</span><ChevronDown size={15} /></summary>
-              <div className="mcp-config-block">
-                <div className="mcp-config-head">
-                  <span>stdio 配置</span>
-                  <button type="button" className="button secondary-button" onClick={() => copy(stdioConfigRaw, 'stdio 配置')}><Copy size={14} />复制</button>
-                </div>
-                <pre>{stdioConfigDisplay}</pre>
+              <div className="mcp-field-list">
+                <McpCopyField label="command" value={stdioFields.command} onCopy={() => copy(stdioFields.command, 'command')} />
+                <McpCopyField label="args" value={stdioFields.args} onCopy={() => copy(stdioFields.args, 'args')} />
+                {authRequired ? (
+                  <McpCopyField
+                    label="WECHAT_MCP_AUTH"
+                    value={stdioFields.envAuth}
+                    displayValue={MASKED_BASIC_AUTH}
+                    onCopy={() => {
+                      if (!stdioFields.envAuth) {
+                        notify?.('请先填入访问密码，再复制密钥', 'error');
+                        return;
+                      }
+                      copy(stdioFields.envAuth, 'WECHAT_MCP_AUTH');
+                    }}
+                  />
+                ) : null}
               </div>
               <p className="settings-data-note">仅在本机源码目录直接跑服务时使用。</p>
             </details>
           ) : (
-            <p className="settings-data-note">当前环境请用上方 HTTP；stdio 仅适合本机源码直跑。</p>
+            <p className="settings-data-note">当前环境请用上方 HTTP 字段；stdio 仅适合本机源码直跑。</p>
           )}
           <details className="mcp-tool-disclosure">
             <summary><span>可用工具 · {tools.length}</span><ChevronDown size={15} /></summary>
             <div className="mcp-tool-list">{tools.map(tool => <div className="mcp-tool-row" key={tool.name}><code>{tool.name}</code><span>{tool.description}</span></div>)}</div>
           </details>
-        </section>
-        <section className="settings-section settings-policy settings-section-compact">
-          <div className="policy-header">
-            <div className="policy-icon"><ShieldCheck size={18} /></div>
-            <div><strong>数据边界</strong><span>本机保存 · 审核后才写草稿</span></div>
-          </div>
-          <div className="policy-grid">
-            <div className="policy-item"><strong>采集</strong><span>扫码读取或导入表格</span></div>
-            <div className="policy-item"><strong>写入</strong><span>SQLite 在本机；Cookie 不出数据目录</span></div>
-            <div className="policy-item"><strong>Agent</strong><span>可查询、可投稿；不可群发</span></div>
-          </div>
-          {onOpenLogs ? <button type="button" className="text-action settings-side-logs" onClick={onOpenLogs}>运行日志<ChevronRight size={14} /></button> : null}
         </section>
       </>}
       {tab === 'agent' && (

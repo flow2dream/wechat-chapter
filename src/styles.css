@@ -2028,6 +2028,59 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .mcp-config-block { margin-top: 12px; border: 1px solid #e4ebe6; border-radius: 7px; overflow: hidden; }
 .mcp-config-head { min-height: 42px; padding: 8px 11px; display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #fafcfa; border-bottom: 1px solid #eef2ef; color: #7c8880; font-size: 11px; }
 .mcp-config-block pre { max-height: 260px; margin: 0; padding: 13px; overflow: auto; color: #3f5447; background: #fbfcfb; font-family: 'SFMono-Regular', Menlo, monospace; font-size: 11px; line-height: 1.65; }
+.mcp-field-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 4px;
+}
+.mcp-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fafcfa;
+}
+.mcp-field-copy {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.mcp-field-label {
+  color: #8a968e;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .02em;
+}
+.mcp-field-row code {
+  display: block;
+  overflow: hidden;
+  color: #2f4f3b;
+  font-family: var(--font-mono, 'SFMono-Regular', Menlo, monospace);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mcp-field-hint {
+  color: #9aa59d;
+  font-size: 11px;
+}
+.mcp-secret-field {
+  margin-top: 12px;
+}
+.mcp-full-copy {
+  margin-top: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+.mcp-full-copy .settings-data-note {
+  margin: 0;
+  flex: 1 1 220px;
+}
 .mcp-tool-list { margin-top: 14px; border-top: 1px solid var(--line); }
 .mcp-tool-list > strong { display: block; padding: 11px 0 5px; color: #65736a; font-size: 12px; }
 .mcp-tool-row { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 12px; padding: 8px 0; border-bottom: 1px solid #f0f3f0; }
@@ -6016,17 +6069,11 @@ code {
 .settings-page .settings-side {
   position: static !important;
 }
-.settings-page .mcp-endpoint-row {
-  flex-direction: row;
-  align-items: center;
-  gap: 12px;
+.settings-page .mcp-field-row {
+  background: #fff;
 }
-.settings-page .mcp-endpoint-row > div {
-  flex: 1;
-  min-width: 0;
-}
-.settings-page .mcp-config-block pre {
-  max-height: 240px;
+.settings-page .mcp-field-row .button {
+  flex: 0 0 auto;
 }
 
 @media (max-width: 720px) {
@@ -6041,8 +6088,8 @@ code {
     min-width: 0;
     padding: 0 10px;
   }
-  .settings-page .mcp-endpoint-row {
-    flex-direction: column;
+  .mcp-field-row {
     align-items: stretch;
+    flex-direction: column;
   }
 }
