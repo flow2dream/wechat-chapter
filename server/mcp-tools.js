@@ -492,6 +492,38 @@ export const mcpTools = [
     },
   },
   {
+    name: 'wechat_list_skills',
+    description: '列出线上写稿 Skill 包（id、名称、描述、revision、文件列表）。不要求本机安装 skills/；写稿前用 wechat_get_skill 拉取正文。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    handler: async (_args, { request }) => okText(await request('GET', '/api/skills')),
+  },
+  {
+    name: 'wechat_get_skill',
+    description: '经 MCP 读取线上最新写稿 Skill。每次写公众号文章前必须先调用（默认 skillId=wechat-article，返回 SKILL.md + revision）。需要 examples/sources/voice/evolution 细则时再传 path=references/xxx.md。拉取失败则停止写稿，不要用过期的本机副本继续。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        skillId: { type: 'string', default: 'wechat-article', description: 'Skill id，默认 wechat-article' },
+        path: {
+          type: 'string',
+          description: '省略或 SKILL.md：返回主文档；references/evolution.md | examples.md | sources.md | voice.md：只返回该参考文件',
+        },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { request }) => {
+      const skillId = String(args.skillId ?? 'wechat-article').trim() || 'wechat-article';
+      const path = String(args.path ?? '').trim();
+      const query = path ? `?path=${encodeURIComponent(path)}` : '';
+      try {
+        return okText(await request('GET', `/api/skills/${encodeURIComponent(skillId)}${query}`));
+      } catch (error) {
+        error.action = '检查 MCP 连接与访问密码；恢复前停止写稿，勿改用本机旧 Skill 副本';
+        throw error;
+      }
+    },
+  },
+  {
     name: 'wechat_get_evolution_memory',
     description: '读取线上数据盘中的写稿近作记忆：publishedRecent（近作指标快照）、latestAnalysis（本轮表现复盘）、evolutionLog（累积进化日志）。换 Agent / 换机后仍可读取；写稿前先调用以承接历史教训。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },

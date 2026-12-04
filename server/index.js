@@ -25,7 +25,7 @@ import { resolveImageBuffer } from './image-source.js';
 import { parseWechatSpreadsheet } from './wechat/csv.mjs';
 import { hasExistingWechatContent, resolveCollectionDays, resolveCollectionLimit } from './wechat/collection.mjs';
 import { createUpdateService } from './app-update.js';
-import { buildSkillBundleZip, getSkill, isPublicSkillRequest, listSkills, readSkillFile } from './skills.js';
+import { buildSkillBundleZip, getSkill, getSkillForAgent, isPublicSkillRequest, listSkills, readSkillFile } from './skills.js';
 import {
   createAuthService,
   isPublicAuthPath,
@@ -993,7 +993,7 @@ app.get('/api/backup', (_request, response) => {
   return response.send(backup.buffer).once('finish', () => { backup.cleanup?.(); }).once('close', () => { backup.cleanup?.(); });
 });
 
-// 写稿 Skill：设置页引导 Agent 按仓库 skills/ 包执行；提供可跨电脑下载的公开地址。
+// 写稿 Skill：线上源码在仓库 skills/；Agent 经 MCP wechat_get_skill 按需读取，不必本机安装。
 app.get('/api/skills', (_request, response) => {
   try {
     return response.json({ items: listSkills(rootDir, { publicBase }) });
@@ -1044,6 +1044,12 @@ app.get('/api/skills/:id/download/references/:name', (request, response) => {
 
 app.get('/api/skills/:id', (request, response) => {
   try {
+    const path = String(request.query.path ?? '').trim();
+    if (path) {
+      const payload = getSkillForAgent(rootDir, request.params.id, { path, publicBase });
+      if (!payload) return response.status(404).json({ error: '未找到该 Skill 文件' });
+      return response.json(payload);
+    }
     const skill = getSkill(rootDir, request.params.id, { publicBase });
     if (!skill) return response.status(404).json({ error: '未找到该 Skill' });
     return response.json(skill);
@@ -1071,7 +1077,7 @@ app.get('/api/mcp', (_request, response) => {
     authRequired,
     name: 'wechat-data',
     version: serviceVersion,
-    instructions: '读取已采集的微信公众号文章数据，并可把文章提交到网页待审核队列；用户通过后才写入公众号草稿箱，不发布、不群发。可用 wechat_update_submission / wechat_delete_submission 修改或删除 pending 投稿。写稿前可用 wechat_list_rejected_feedback / wechat_get_submission 复盘拒稿。',
+    instructions: '读取已采集的微信公众号文章数据，并可把文章提交到网页待审核队列；用户通过后才写入公众号草稿箱，不发布、不群发。写稿前必须先 wechat_get_skill 拉取最新约定（失败则停写），再 wechat_list_rejected_feedback / wechat_get_evolution_memory 等。可用 wechat_update_submission / wechat_delete_submission 修改或删除 pending 投稿。',
     recommended: 'http',
     transports: {
       http: { url: httpUrl, type: 'streamable-http' },

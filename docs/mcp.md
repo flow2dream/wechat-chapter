@@ -198,17 +198,36 @@ npm start        # http://127.0.0.1:3001
 ## 典型调用顺序
 
 ```text
-1. wechat_overview                         → 账号整体是否已有数据、最近采集时间
-2. wechat_list_rejected_feedback           → 复盘最近拒稿原文与理由（写稿前）
-3. wechat_get_evolution_memory             → 读取线上近作记忆与进化日志
-4. wechat_list_articles sort=published     → 拉近作指标
-5. wechat_save_published_memory            → 近作快照写入数据盘
-6. wechat_save_evolution_analysis          → 低阅读/低点赞复盘写入数据盘
-7. wechat_publisher_status                 → 提交前确认接口与封面
-8. wechat_submit_draft                     → 提交到网页待审核，不写公众号
-9. wechat_update_submission / delete       → 用户要求改稿或撤稿时就地处理
-10. 用户在网页「待审核」预览并点通过      → 才写入公众号草稿箱
+1. wechat_get_skill                        → 拉取线上最新写稿约定（失败则停写；不必本机装 skills）
+2. wechat_overview                         → 账号整体是否已有数据、最近采集时间
+3. wechat_list_rejected_feedback           → 复盘最近拒稿原文与理由（写稿前）
+4. wechat_get_evolution_memory             → 读取线上近作记忆与进化日志
+5. wechat_list_articles sort=published     → 拉近作指标
+6. wechat_save_published_memory            → 近作快照写入数据盘
+7. wechat_save_evolution_analysis          → 低阅读/低点赞复盘写入数据盘
+8. wechat_publisher_status                 → 提交前确认接口与封面
+9. wechat_submit_draft                     → 提交到网页待审核，不写公众号
+10. wechat_update_submission / delete      → 用户要求改稿或撤稿时就地处理
+11. 用户在网页「待审核」预览并点通过      → 才写入公众号草稿箱
 ```
+
+### `wechat_list_skills` / `wechat_get_skill`
+
+写稿前经 MCP 读取线上 Skill，**不必本机安装** `skills/` 包。
+
+| 工具 | 说明 |
+| --- | --- |
+| `wechat_list_skills` | 列出可用 Skill（含 `revision`、文件列表） |
+| `wechat_get_skill` | 默认返回 `wechat-article` 的 `SKILL.md`；可传 `path=references/xxx.md` 按需拉细则 |
+
+`wechat_get_skill` 参数：
+
+| 字段 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `skillId` | string | `wechat-article` | Skill id |
+| `path` | string | `SKILL.md` | 省略则主文档；`references/evolution.md` 等按需 |
+
+硬约定：拉取失败则停止写稿；`rationale` 应记录本次 `revision`。
 
 ## 错误
 
@@ -225,6 +244,7 @@ Agent 应读取 `action` 决定下一步，不要重复提交同一个无效 ID�
 
 ## 边界
 
+- 写稿约定以线上 `skills/` 为源，经 `wechat_get_skill` 按需读取；不要求本机落盘完整 Skill。references 按需拉取，避免一次塞满上下文。
 - 查询以只读为主；写操作包括：`wechat_submit_draft` / `wechat_update_submission` / `wechat_delete_submission`（待审核队列）、以及近作记忆 `wechat_save_published_memory` / `wechat_save_evolution_analysis`（仅写数据盘，不碰公众号草稿）。用户通过审核后才写草稿箱；没有发布或群发接口。
 - 采集由服务端 Chromium「公众号后台」完成，MCP 不触发采集。
 - 草稿上传依赖公众号 `AppID`、`AppSecret`，在「设置与 MCP」→「公众号接口」保存；环境变量 `WECHAT_APP_ID`、`WECHAT_APP_SECRET` 只作兜底。封面可用 `WECHAT_THUMB_MEDIA_ID` 或先通过 `POST /api/wechat/cover` 上传；上传的第一张封面会自动保存为默认封面。
