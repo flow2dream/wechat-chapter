@@ -2081,6 +2081,25 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
   margin: 0;
   flex: 1 1 220px;
 }
+.mcp-structure-preview {
+  margin-top: 8px;
+}
+.mcp-structure-preview .mcp-config-head .button.primary-button {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.mcp-structure-preview pre {
+  max-height: 320px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mcp-fields-disclosure {
+  margin-top: 12px;
+}
+.mcp-fields-disclosure .mcp-field-list {
+  margin-top: 10px;
+}
 .mcp-tool-list { margin-top: 14px; border-top: 1px solid var(--line); }
 .mcp-tool-list > strong { display: block; padding: 11px 0 5px; color: #65736a; font-size: 12px; }
 .mcp-tool-row { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 12px; padding: 8px 0; border-bottom: 1px solid #f0f3f0; }

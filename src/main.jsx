@@ -1954,7 +1954,12 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
     () => (authRequired && mcpSecret ? basicAuthorization(mcpSecret) : ''),
     [authRequired, mcpSecret],
   );
-  const fullHttpConfig = useMemo(
+  // 页面始终展示完整 JSON 结构（鉴权用掩码）；复制时用真实 Basic（需先填密码）。
+  const fullHttpConfigDisplay = useMemo(
+    () => buildHttpMcpConfig(httpUrl, authRequired ? MASKED_BASIC_AUTH : undefined),
+    [httpUrl, authRequired],
+  );
+  const fullHttpConfigCopy = useMemo(
     () => buildHttpMcpConfig(httpUrl, authorization || undefined),
     [httpUrl, authorization],
   );
@@ -1993,10 +1998,10 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
   };
   const copyFullConfig = () => {
     if (authRequired && !authorization) {
-      notify?.('请先填入访问密码，完整配置才会带上 headers', 'error');
+      notify?.('请先填入访问密码，完整配置才会带上真实 Authorization', 'error');
       return;
     }
-    copy(fullHttpConfig, 'MCP 配置');
+    copy(fullHttpConfigCopy, 'MCP 配置');
   };
   const tools = mcpInfo?.tools ?? [];
   const tabs = [
@@ -2040,23 +2045,18 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
             </div>
             <Plug size={17} />
           </div>
-          <div className="mcp-field-list" aria-label="MCP 配置字段">
-            <McpCopyField label="type" value="http" onCopy={() => copy('http', 'type')} />
-            <McpCopyField label="url" value={httpUrl} onCopy={() => copy(httpUrl, 'url')} />
-            {authRequired ? (
-              <McpCopyField
-                label="Authorization"
-                value={authorization}
-                displayValue={MASKED_BASIC_AUTH}
-                hint={mcpSecret ? '已填密码，复制为真实 Basic（页面仍显示掩码）' : '填入下方访问密码后可复制真实密钥'}
-                requireValue={false}
-                onCopy={copyAuthorization}
-              />
-            ) : null}
+          <div className="mcp-config-block mcp-structure-preview">
+            <div className="mcp-config-head">
+              <span>Cursor / 客户端完整配置</span>
+              <button type="button" className="button primary-button" onClick={copyFullConfig}>
+                <Copy size={14} />复制完整配置
+              </button>
+            </div>
+            <pre aria-label="MCP 完整配置结构预览">{fullHttpConfigDisplay}</pre>
           </div>
           {authRequired ? (
             <label className="form-field mcp-secret-field">
-              <span>访问密码（只用于本地生成 Authorization，不上传）</span>
+              <span>访问密码（只用于本地生成 Authorization，不上传；页面始终显示掩码）</span>
               <input
                 type="password"
                 value={mcpSecret}
@@ -2067,16 +2067,30 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
               />
             </label>
           ) : null}
-          <div className="mcp-full-copy">
-            <button type="button" className="button primary-button" onClick={copyFullConfig}>
-              <Copy size={14} />复制完整 MCP 配置
-            </button>
-            <span className="settings-data-note">
-              {authRequired
-                ? '完整配置含 url 与 headers；未填密码时不会写入 Authorization。'
-                : '复制后可直接粘贴到 Cursor MCP 设置。'}
-            </span>
-          </div>
+          <p className="settings-data-note">
+            {authRequired
+              ? (mcpSecret
+                ? '上方为完整 JSON 结构预览（密钥已掩码）。复制完整配置时会写入真实 Authorization。'
+                : '上方为完整 JSON 结构预览。填入访问密码后，「复制完整配置」才会带上真实 headers。')
+              : '上方为完整 JSON 结构，可直接复制到 Cursor MCP 设置。'}
+          </p>
+          <details className="settings-advanced mcp-fields-disclosure">
+            <summary><span>逐项复制（url / 密钥等）</span><ChevronDown size={15} /></summary>
+            <div className="mcp-field-list" aria-label="MCP 配置字段">
+              <McpCopyField label="type" value="http" onCopy={() => copy('http', 'type')} />
+              <McpCopyField label="url" value={httpUrl} onCopy={() => copy(httpUrl, 'url')} />
+              {authRequired ? (
+                <McpCopyField
+                  label="Authorization"
+                  value={authorization}
+                  displayValue={MASKED_BASIC_AUTH}
+                  hint={mcpSecret ? '已填密码，复制为真实 Basic（页面仍显示掩码）' : '先在上方填入访问密码'}
+                  requireValue={false}
+                  onCopy={copyAuthorization}
+                />
+              ) : null}
+            </div>
+          </details>
           {stdioFields ? (
             <details className="settings-advanced mcp-stdio-disclosure">
               <summary><span>本机 stdio（可选）</span><ChevronDown size={15} /></summary>
@@ -2088,6 +2102,7 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
                     label="WECHAT_MCP_AUTH"
                     value={stdioFields.envAuth}
                     displayValue={MASKED_BASIC_AUTH}
+                    requireValue={false}
                     onCopy={() => {
                       if (!stdioFields.envAuth) {
                         notify?.('请先填入访问密码，再复制密钥', 'error');
@@ -2101,7 +2116,7 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
               <p className="settings-data-note">仅在本机源码目录直接跑服务时使用。</p>
             </details>
           ) : (
-            <p className="settings-data-note">当前环境请用上方 HTTP 字段；stdio 仅适合本机源码直跑。</p>
+            <p className="settings-data-note">当前环境请用上方 HTTP 完整配置；stdio 仅适合本机源码直跑。</p>
           )}
           <details className="mcp-tool-disclosure">
             <summary><span>可用工具 · {tools.length}</span><ChevronDown size={15} /></summary>
