@@ -5683,17 +5683,28 @@ code {
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  padding: 16px 56px;
   overflow: hidden;
   background: #0d1310;
 }
-.media-lightbox-stage img {
-  position: absolute;
-  inset: 20px 56px;
+.media-lightbox-frame {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.media-lightbox-frame img {
+  display: block;
   width: auto;
   height: auto;
-  max-width: calc(100% - 112px);
-  max-height: calc(100% - 40px);
-  margin: auto;
+  max-width: 100%;
+  max-height: 100%;
   object-fit: contain;
   border-radius: 6px;
   background: #fff;
@@ -5743,11 +5754,7 @@ code {
     max-height: 96vh;
     border-radius: 10px;
   }
-  .media-lightbox-stage img {
-    inset: 12px 44px;
-    max-width: calc(100% - 88px);
-    max-height: calc(100% - 24px);
-  }
+  .media-lightbox-stage { padding: 12px 44px; }
   .media-lightbox-nav {
     width: 38px;
     height: 38px;

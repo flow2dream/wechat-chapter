@@ -1414,7 +1414,9 @@ function MediaPage({ notify }) {
               onClick={() => setPreviewIndex(current => (current < previewItems.length - 1 ? current + 1 : 0))}
             ><ChevronRight size={22} /></button>
           </>}
-          <img src={preview.url} alt={preview.name} />
+          <div className="media-lightbox-frame">
+            <img src={preview.url} alt={preview.name} />
+          </div>
         </div>
       </div>
     </div>}
