@@ -306,19 +306,55 @@ test('MCP can update and delete a pending submission', async () => {
   });
 });
 
-test('uploaded submissions cannot be deleted from the review queue', async () => {
+test('uploaded submissions can be reopened to pending or deleted with remote draft cleanup', async () => {
   await withDraftServer(async ({ base }) => {
     const created = await (await fetch(`${base}/api/wechat/submissions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: '已入库', content: '# 已入库\n\n正文', cover: 'thumb-test' }),
+      body: JSON.stringify({ title: '已入库可退回', content: '# 已入库\n\n正文', cover: 'thumb-test' }),
     })).json();
     const approved = await fetch(`${base}/api/wechat/submissions/${created.submissionId}/approve`, { method: 'POST' });
     assert.equal(approved.status, 200);
+    const approvedBody = await approved.json();
+    assert.equal(approvedBody.submission.status, 'uploaded');
+    assert.ok(approvedBody.submission.mediaId);
+
+    const reopened = await fetch(`${base}/api/wechat/submissions/${created.submissionId}/reopen`, { method: 'POST' });
+    assert.equal(reopened.status, 200);
+    const reopenBody = await reopened.json();
+    assert.equal(reopenBody.submission.status, 'pending');
+    assert.equal(reopenBody.submission.mediaId, '');
+    assert.equal(reopenBody.draftDeleted, true);
+
+    const approvedAgain = await fetch(`${base}/api/wechat/submissions/${created.submissionId}/approve`, { method: 'POST' });
+    assert.equal(approvedAgain.status, 200);
     const deleted = await fetch(`${base}/api/wechat/submissions/${created.submissionId}`, { method: 'DELETE' });
-    assert.equal(deleted.status, 409);
-    const body = await deleted.json();
-    assert.equal(body.code, 'SUBMISSION_ALREADY_UPLOADED');
+    assert.equal(deleted.status, 200);
+    const deletedBody = await deleted.json();
+    assert.equal(deletedBody.deleted, true);
+    assert.equal(deletedBody.draftDeleted, true);
+    assert.equal((await fetch(`${base}/api/wechat/submissions/${created.submissionId}`)).status, 404);
+  });
+});
+
+test('rejected submissions can be reopened to pending', async () => {
+  await withDraftServer(async ({ base }) => {
+    const created = await (await fetch(`${base}/api/wechat/submissions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: '拒后再开', content: '# 正文', cover: 'thumb-test' }),
+    })).json();
+    const rejected = await fetch(`${base}/api/wechat/submissions/${created.submissionId}/reject`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ note: '点错了' }),
+    });
+    assert.equal(rejected.status, 200);
+    const reopened = await fetch(`${base}/api/wechat/submissions/${created.submissionId}/reopen`, { method: 'POST' });
+    assert.equal(reopened.status, 200);
+    const body = await reopened.json();
+    assert.equal(body.submission.status, 'pending');
+    assert.equal(body.submission.reviewNote, '');
   });
 });
 

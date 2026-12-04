@@ -14,7 +14,7 @@ import { createMcpHttpHandler } from './mcp-http.js';
 import { mcpTools } from './mcp-tools.js';
 import { WechatPublisher } from './wechat-publisher.js';
 import { uploadWechatDraft } from './draft-service.js';
-import { approveWechatSubmission, createWechatSubmission, deleteWechatSubmission, getWechatSubmission, listWechatSubmissions, rejectWechatSubmission, updateWechatSubmission } from './draft-review.js';
+import { approveWechatSubmission, createWechatSubmission, deleteWechatSubmission, getWechatSubmission, listWechatSubmissions, rejectWechatSubmission, reopenWechatSubmission, updateWechatSubmission } from './draft-review.js';
 import { WechatBrowserCollector } from './wechat-browser.js';
 import { createCollectionScheduler } from './collect-scheduler.js';
 import { exportMigrationPackage, importMigrationPackage } from './migration.js';
@@ -693,15 +693,15 @@ app.patch('/api/wechat/submissions/:id', (request, response) => {
   }
 });
 
-app.delete('/api/wechat/submissions/:id', (request, response) => {
+app.delete('/api/wechat/submissions/:id', async (request, response) => {
   try {
     const actor = String(request.query.source ?? '') === 'mcp' ? 'agent' : 'workspace-owner';
-    const result = deleteWechatSubmission({ store, id: request.params.id, actor });
-    logger.info('wechat', '待审核文章已删除', `${result.title} · ${result.id}`);
+    const result = await deleteWechatSubmission({ store, publisher: wechatPublisher, id: request.params.id, actor });
+    logger.info('wechat', '待审核文章已删除', `${result.title} · ${result.id}${result.draftDeleted ? ' · 已删微信草稿' : ''}`);
     return response.json(result);
   } catch (error) {
     const status = error.code === 'SUBMISSION_NOT_FOUND' ? 404
-      : error.code === 'SUBMISSION_ALREADY_UPLOADED' || error.code === 'SUBMISSION_BUSY' ? 409
+      : error.code === 'SUBMISSION_BUSY' ? 409
         : 400;
     return response.status(status).json({ error: error.message, code: error.code ?? '', action: error.action ?? '' });
   }
@@ -718,6 +718,17 @@ app.post('/api/wechat/submissions/:id/approve', async (request, response) => {
         : error.code === 'WECHAT_NOT_CONFIGURED' || error.code === 'WECHAT_NOT_READY' || error.code === 'COVER_REQUIRED' ? 400
           : 502;
     return response.status(status).json({ error: error.message, errcode: error.errcode ?? null, action: error.action ?? '' });
+  }
+});
+
+app.post('/api/wechat/submissions/:id/reopen', async (request, response) => {
+  try {
+    const result = await reopenWechatSubmission({ store, publisher: wechatPublisher, id: request.params.id, actor: 'workspace-owner' });
+    logger.info('wechat', '投稿已退回待审核', `${result.submission.article.title} · ${result.submission.id}`);
+    return response.json(result);
+  } catch (error) {
+    const status = error.code === 'SUBMISSION_NOT_FOUND' ? 404 : error.code === 'SUBMISSION_BUSY' ? 409 : 400;
+    return response.status(status).json({ error: error.message, code: error.code ?? '' });
   }
 });
 
