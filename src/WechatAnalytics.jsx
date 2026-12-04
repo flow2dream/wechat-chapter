@@ -112,9 +112,7 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
       <label>结束日期<input type="date" aria-label="阅读统计结束日期" value={endDate} min={startDate || undefined} onChange={event => setEndDate(event.target.value)} /></label>
     </div>}
 
-    {range.error
-      ? <p className="wechat-error" role="alert">{range.error}</p>
-      : <p className="trend-range-line">{range.start && range.end ? `${range.start} — ${range.end}` : '全部历史'} · {points.length} 天有数据</p>}
+    {range.error ? <p className="wechat-error" role="alert">{range.error}</p> : null}
 
     {loading
       ? <div className="chart-empty" role="status"><LoaderCircle className="spin" size={24} /><strong>正在读取每日数据</strong></div>
@@ -134,7 +132,7 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
       <p className="trend-coverage-note" role="status">相邻采集日覆盖文章不同，曲线已断开，避免把覆盖变化读成阅读暴跌。</p>
     )}
 
-    <div className="chart-footnote"><Clock3 size={13} /><span>{activeMode === 'daily' ? '优先使用带统计日期的日数据；若无日数据，则按相邻采集日累计差值估算当天增量，缺失日期不补零。' : '快照是各篇当日阅读量累计之和，覆盖变化会改变总数，不能还原当天新增。'}</span></div>
+    <div className="chart-footnote"><Clock3 size={13} /><span>{!range.error && (range.start && range.end ? `${range.start} — ${range.end}` : '全部历史')} · {points.length} 天有数据。{points.length > 0 && points.length < 3 ? ' 数据点较少，趋势仅供参考。' : ''} {activeMode === 'daily' ? '优先使用带统计日期的日数据；若无日数据，则按相邻采集日累计差值估算当天增量，缺失日期不补零。' : '快照是各篇当日阅读量累计之和，覆盖变化会改变总数，不能还原当天新增。'}</span></div>
   </section>;
 
   return <>
@@ -202,12 +200,16 @@ function TrendChart({ points, label, selectedDay, onSelect, emphasizeDelta = fal
   const values = points.map(point => Number(point.value) || 0);
   const rawMin = Math.min(...values);
   const rawMax = Math.max(...values);
-  const span = Math.max(1, rawMax - rawMin);
-  // 日变化相对绝对值很小时，从接近最小值起缩放，避免曲线贴成一条横线。
-  const pad = emphasizeDelta ? Math.max(span * 0.18, rawMax * 0.02, 1) : Math.max(rawMax * 0.08, 1);
-  const domainMin = emphasizeDelta ? Math.max(0, rawMin - pad) : 0;
+  const span = Math.max(0, rawMax - rawMin);
+  const sparse = points.length < 3;
+  // 点少或几乎无波动时从 0 起算，避免 Y 轴挤在 58–62 这类假「平线」。
+  const tight = span <= Math.max(rawMax * 0.05, 2);
+  const pad = emphasizeDelta && !sparse && !tight
+    ? Math.max(span * 0.18, rawMax * 0.02, 1)
+    : Math.max(rawMax * 0.12, 8);
+  const domainMin = emphasizeDelta && !sparse && !tight ? Math.max(0, rawMin - pad) : 0;
   const domainMax = Math.max(domainMin + 1, rawMax + pad);
-  const scale = niceScale(domainMin, domainMax, 4);
+  const scale = niceScale(domainMin, domainMax, 4, { minSpan: Math.max(rawMax * 0.15, 10) });
   const yMin = scale.yMin;
   const yMax = scale.yMax;
   const start = points[0].time;

@@ -16,6 +16,12 @@ test('niceScale yields round ticks instead of awkward thirds', () => {
   assert.ok(!scale.ticks.includes(1016));
 });
 
+test('niceScale honors minSpan for nearly flat series', () => {
+  const scale = niceScale(0, 60, 4, { minSpan: 20 });
+  assert.ok(scale.yMax - scale.yMin >= 20);
+  assert.ok(scale.yMax >= 60);
+});
+
 test('coverage break detects article-set swaps that crash the total', () => {
   assert.equal(isCoverageBreak({ value: 2500, coverage: 3 }, { value: 63, coverage: 10 }), true);
   assert.equal(isCoverageBreak({ value: 100, coverage: 5 }, { value: 110, coverage: 5 }), false);
