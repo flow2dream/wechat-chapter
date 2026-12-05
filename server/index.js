@@ -59,7 +59,13 @@ const apiBase = `http://127.0.0.1:${port}`;
 // PUBLIC_BASE_URL 为空字符串时仍回退到本机地址，避免界面复制出相对路径 `/mcp`。
 const publicBase = String(process.env.PUBLIC_BASE_URL || apiBase).replace(/\/$/, '');
 const dataDir = resolve(process.env.DATA_DIR ?? 'data');
-const articleEvolution = createArticleEvolutionStore(dataDir);
+const articleEvolution = createArticleEvolutionStore(dataDir, {
+  listPublished: ({ limit = 10 } = {}) => listWechatArticles(store, {
+    pageType: 'published',
+    sort: 'published',
+    limit,
+  }),
+});
 const auth = createAuthService({
   dataDir,
   envPassword: String(process.env.APP_PASSWORD ?? ''),
@@ -807,6 +813,13 @@ function saveWechatCollection(payload) {
     aggregate.runIds.push(run.id);
   }
   logger.info('wechat', '公众号数据已保存', `${aggregate.itemCount} 条 · 新增 ${aggregate.insertedCount} · 更新 ${aggregate.updatedCount}`);
+  // 采集落库后刷新进化记忆近作快照指标，避免 Agent / 页面仍读到旧数
+  try {
+    const refreshed = articleEvolution.refreshPublishedFromLive({ limit: 10 });
+    if (refreshed) logger.info('wechat', '近作快照已按最新采集刷新', `${refreshed.items?.length ?? 0} 篇`);
+  } catch (error) {
+    logger.warn('wechat', '近作快照刷新失败', error.message || String(error));
+  }
   return { ...aggregate, id: aggregate.runIds.at(-1), pageCount: payload.pageCount, filteredOutCount: payload.filteredOutCount, undatedCount: payload.undatedCount, capped: payload.capped };
 }
 
@@ -911,11 +924,14 @@ app.post('/api/wechat/collect', async (request, response) => {
   try {
     const pageType = String(request.body?.pageType ?? '');
     const hasExistingContent = hasExistingWechatContent(store, pageType);
-    const days = resolveCollectionDays(request.body?.days ?? null, { hasExistingContent });
+    const hasDaysKey = Object.prototype.hasOwnProperty.call(request.body ?? {}, 'days');
+    // 未显式传 days 时，与定时采集共用 wechat.collectDays
+    const scheduleDays = collectScheduler.status()?.days;
+    const storedDays = store.getSetting('wechat.collectDays', scheduleDays ?? 3);
+    const requestedDays = hasDaysKey ? request.body.days : storedDays;
+    const days = resolveCollectionDays(requestedDays, { hasExistingContent });
     const hasLimitKey = Object.prototype.hasOwnProperty.call(request.body ?? {}, 'limit');
-    const requestedLimit = hasLimitKey
-      ? (request.body.limit ?? null)
-      : (request.body?.days == null ? 10 : null);
+    const requestedLimit = hasLimitKey ? (request.body.limit ?? null) : null;
     const limit = resolveCollectionLimit(requestedLimit, { hasExistingContent });
     const state = await wechatBrowser.startCollection({
       pageType,

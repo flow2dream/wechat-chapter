@@ -4821,12 +4821,15 @@ code {
 .articles-page > .wechat-error,
 .sync-page > .section-title,
 .sync-page > .sync-setup-grid,
+.sync-page > .sync-collect-schedule,
 .sync-page > .collection-bar,
 .sync-page > .sync-schedule-bar,
 .sync-page > .collection-live,
 .sync-page > .wechat-progress,
 .sync-page > .wechat-error,
 .sync-page > .settings-data-note,
+.sync-page > .sync-login-hint,
+.sync-page > .sync-hint,
 .logs-page > .section-title,
 .logs-page > .log-toolbar,
 .logs-page > .article-page-note,
@@ -6868,11 +6871,14 @@ code {
   }
 }
 
-/* Sync: two cards + content-sized table */
+/* Sync: one collect+schedule card + content-sized table */
 .sync-setup-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+}
+.sync-card.sync-collect-schedule {
+  flex: 0 0 auto;
 }
 .sync-card .collection-bar,
 .sync-card .sync-collect-bar {
@@ -6890,6 +6896,20 @@ code {
   padding: 0;
   border: 0;
   background: transparent;
+}
+.sync-card .sync-page-type-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.sync-card .sync-page-type-field > span {
+  color: #7a877f;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.sync-card .sync-page-type-field .wechat-page-type {
+  min-width: 132px;
 }
 .sync-login-hint,
 .sync-hint {
