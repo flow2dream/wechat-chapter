@@ -122,10 +122,10 @@ description: >-
 | 步骤 | 动作 |
 | --- | --- |
 | 1 | 调用 `wechat_get_evolution_memory`，先读已有进化日志 |
-| 2 | 调用 `wechat_list_articles`：`sort=published`，`limit=10`（近作） |
+| 2 | 调用 `wechat_list_articles`：`pageType=published`，`sort=published`，`limit=10`（近作；**勿复用上一轮旧结果**） |
 | 3 | 调用 `wechat_top_articles`：`limit=5`（高阅读对照） |
 | 4 | 必要时对低表现篇调用 `wechat_get_article` |
-| 5 | 调用 `wechat_save_published_memory` 写入近作快照 |
+| 5 | 调用 `wechat_save_published_memory` 写入近作快照（服务端会用本机最新采集指标覆盖 reads/likes；`note`/`baseline` 仍按你传入的保留） |
 
 `wechat_save_published_memory` 的 `items[]` 最小字段：
 
@@ -136,11 +136,11 @@ description: >-
 | `items[].title` | 标题 |
 | `items[].publishedAt` | 发布时间 |
 | `items[].url` | 原文链接（若有） |
-| `items[].reads` / `readers` | 阅读次数 / 阅读人数 |
-| `items[].likes` / `shares` / `favorites` | 点赞 / 分享 / 收藏 |
+| `items[].reads` / `readers` | 阅读次数 / 阅读人数（写入时会被服务端按本机最新采集刷新） |
+| `items[].likes` / `shares` / `favorites` | 点赞 / 分享 / 收藏（同上） |
 | `items[].note` | 可选：一句话题材标签 |
 
-可用 `wechat_overview` 补全局均值，放进 `baseline`。
+`wechat_get_evolution_memory` 返回的 `publishedRecent` 也会按本机最新采集刷新指标。可用 `wechat_overview` 补全局均值，放进 `baseline`。
 
 ### 1.3 低阅读 / 低点赞分析（未完成不得写稿）
 

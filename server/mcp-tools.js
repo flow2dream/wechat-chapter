@@ -525,22 +525,23 @@ export const mcpTools = [
   },
   {
     name: 'wechat_get_evolution_memory',
-    description: '读取线上数据盘中的写稿近作记忆：publishedRecent（近作指标快照）、latestAnalysis（本轮表现复盘）、evolutionLog（累积进化日志）。换 Agent / 换机后仍可读取；写稿前先调用以承接历史教训。',
+    description: '读取线上写稿近作记忆：publishedRecent（近作指标，读取时会按本机最新采集数刷新）、latestAnalysis、evolutionLog。写稿前先调用。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     handler: async (_args, { request }) => okText(await request('GET', '/api/wechat/evolution')),
   },
   {
     name: 'wechat_save_published_memory',
-    description: '把最近发表文章指标快照写入线上数据盘（DATA_DIR/article-evolution/published-recent.json）。写稿 Skill §1 必做：先 wechat_list_articles / wechat_top_articles，再把整理后的 items 写入本工具。',
+    description: '写入近作快照到 DATA_DIR/article-evolution/published-recent.json。服务端会用本机已采集的最新指标覆盖 items 里的 reads/likes 等，避免 Agent 写入陈旧数；也可 fromLive=true 直接按本机最新已发表文章生成。Skill §1：先 list 再带 note/baseline 写入。',
     inputSchema: {
       type: 'object',
       properties: {
         syncedAt: { type: 'string', description: '同步时刻，建议带 Asia/Shanghai' },
-        source: { type: 'string', description: '数据来源说明，如 wechat_list_articles sort=published limit=10' },
+        source: { type: 'string', description: '数据来源说明，如 wechat_list_articles pageType=published sort=published limit=10' },
         baseline: { type: 'object', description: '对照基准：中位阅读/点赞、高阅读标题等', additionalProperties: true },
+        fromLive: { type: 'boolean', description: 'true 时忽略陈旧指标，直接按本机最新已发表文章生成快照；items 仅用于附 note' },
         items: {
           type: 'array',
-          description: '近作列表',
+          description: '近作列表（指标会被服务端按本机最新采集刷新；note 会保留）',
           items: {
             type: 'object',
             properties: {
@@ -559,13 +560,13 @@ export const mcpTools = [
           },
         },
       },
-      required: ['items'],
       additionalProperties: false,
     },
     handler: async (args, { request }) => okText(await request('PUT', '/api/wechat/evolution/published-recent', {
       syncedAt: args.syncedAt,
       source: args.source,
       baseline: args.baseline ?? {},
+      fromLive: Boolean(args.fromLive),
       items: args.items,
     })),
   },

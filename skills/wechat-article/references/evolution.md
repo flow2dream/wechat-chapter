@@ -5,14 +5,15 @@
 
 ## 0. 先读历史
 
-调用 `wechat_get_evolution_memory`，阅读返回的 `evolutionLog` / `latestAnalysis`。
+调用 `wechat_get_evolution_memory`，阅读返回的 `evolutionLog` / `latestAnalysis`。  
+`publishedRecent` 的指标会按**本机最新采集**刷新，不要只信自己上一轮缓存的 list 结果。
 
 ## 1. `wechat_save_published_memory`（覆盖写入 published-recent.json）
 
 ```json
 {
   "syncedAt": "2026-12-03 16:40 Asia/Shanghai",
-  "source": "wechat_list_articles sort=published limit=10",
+  "source": "wechat_list_articles pageType=published sort=published limit=10",
   "baseline": {
     "medianReads": 120,
     "medianLikes": 2,
@@ -35,7 +36,7 @@
 }
 ```
 
-说明：`reads` / `likes` 等为 `null` 时照实记录，并在分析里标明数据不足。
+说明：服务端写入时会用本机已采集的最新 `reads`/`likes` 等覆盖你传入的数值，**`note` / `baseline` 仍保留**。也可 `fromLive=true` 直接按本机最新已发表文章生成快照。
 
 ## 2. `wechat_save_evolution_analysis`
 
