@@ -1,6 +1,6 @@
 {
   "name": "wechat-data-console",
-  "version": "2.1.61",
+  "version": "2.1.62",
   "description": "公众号文章数据采集、指标查询、扫码采集与草稿上传的 Web 服务",
   "private": true,
   "type": "module",
