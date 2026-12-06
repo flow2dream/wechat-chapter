@@ -7257,3 +7257,78 @@ code {
     transform: none !important;
   }
 }
+
+/* 各页面标题区：隐藏标题文字，只保留右侧操作按钮 */
+.app-shell-wechat .section-title {
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  padding-top: 2px !important;
+  padding-bottom: 2px !important;
+  margin-bottom: 10px !important;
+  min-height: 0 !important;
+}
+.app-shell-wechat .section-title > .section-title-text {
+  display: none !important;
+}
+.app-shell-wechat .section-title p {
+  display: none !important;
+}
+
+/* 图标化操作按钮与更紧凑的工具栏 */
+.skills-reader-actions .button.icon-button {
+  width: 28px;
+  min-width: 28px;
+  padding: 0 !important;
+  justify-content: center;
+  gap: 0 !important;
+}
+.app-shell-wechat .wechat-toolbar-actions .button,
+.app-shell-wechat .section-action .button {
+  min-height: 28px !important;
+  height: 28px !important;
+  padding: 0 9px !important;
+  font-size: 12px !important;
+  gap: 4px !important;
+}
+.app-shell-wechat .section-title {
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  margin-bottom: 6px !important;
+}
+.skills-file-toolbar {
+  padding: 6px 10px !important;
+  gap: 8px !important;
+}
+.skills-file-toolbar .agent-panel-tabs {
+  scrollbar-width: none;
+}
+.skills-file-toolbar .agent-panel-tabs::-webkit-scrollbar {
+  display: none;
+}
+.skills-file-toolbar .skills-reader-actions::-webkit-scrollbar {
+  display: none;
+}
+
+/* 页面操作按钮并入下方组件 */
+.review-count-row { align-items: center; margin-top: 4px !important; }
+.review-count-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.review-count-row > .wechat-toolbar-actions { margin-left: auto; }
+.sync-schedule-bar .sync-actions { margin-left: auto; }
+.media-toolbar .wechat-toolbar-actions { margin-left: auto; }
+.agent-panel-actions { margin-left: auto; }
+.skills-rail-head-right { display: flex; align-items: center; gap: 8px; }
+.skills-rail-head-right .icon-button {
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  min-height: 24px !important;
+  padding: 0 !important;
+}
+.wechat-qr-actions,
+.wechat-login-success-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
