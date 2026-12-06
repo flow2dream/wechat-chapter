@@ -21,29 +21,30 @@ export function niceScale(rawMin, rawMax, count = 4, { minSpan = 0 } = {}) {
 }
 
 /**
- * Cumulative totals swing when the covered article set changes.
- * Break the polyline so a coverage swap does not read as a real crash.
+ * 累计口径下，覆盖文章集合变化会让总数跳变，需要断开折线，避免被读成真实暴跌。
+ * 只按「覆盖篇数」的变化幅度判断（超过 20% 才断），不再叠加数值比值——
+ * 否则真实的大涨大跌也会被误标成覆盖变化。
+ * 当天口径统计的是真实日增量，覆盖变化不会改变它，因此从不断线。
  */
-export function isCoverageBreak(previous, next) {
+export function isCoverageBreak(previous, next, mode = 'cumulative') {
   if (!previous || !next) return false;
-  const prevValue = Number(previous.value) || 0;
-  const nextValue = Number(next.value) || 0;
+  if (mode !== 'cumulative') return false;
   const prevCoverage = Number(previous.coverage) || 0;
   const nextCoverage = Number(next.coverage) || 0;
   if (prevCoverage === nextCoverage) return false;
-  if (prevValue <= 0 || nextValue <= 0) return prevCoverage !== nextCoverage;
-  const ratio = Math.min(prevValue, nextValue) / Math.max(prevValue, nextValue);
-  return ratio < 0.45;
+  if (prevCoverage <= 0 || nextCoverage <= 0) return true;
+  const change = Math.abs(nextCoverage - prevCoverage) / Math.max(prevCoverage, nextCoverage);
+  return change > 0.2;
 }
 
 /** Split points into continuous segments; breaks become separate paths. */
-export function splitTrendSegments(points) {
+export function splitTrendSegments(points, mode = 'cumulative') {
   if (!points.length) return [];
   const segments = [[points[0]]];
   for (let index = 1; index < points.length; index++) {
     const previous = points[index - 1];
     const current = points[index];
-    if (isCoverageBreak(previous, current)) segments.push([current]);
+    if (isCoverageBreak(previous, current, mode)) segments.push([current]);
     else segments.at(-1).push(current);
   }
   return segments;

@@ -28,6 +28,13 @@ test('coverage break detects article-set swaps that crash the total', () => {
   assert.equal(isCoverageBreak({ value: 100, coverage: 5 }, { value: 120, coverage: 6 }), false);
 });
 
+test('coverage break ignores small coverage shifts and daily mode', () => {
+  // 覆盖篇数只变 1 篇（5→6，约 17%）不算大幅变化。
+  assert.equal(isCoverageBreak({ value: 900, coverage: 5 }, { value: 100, coverage: 6 }), false);
+  // 当天口径是真实日增量，覆盖变化不影响数值，不应断线。
+  assert.equal(isCoverageBreak({ value: 10, coverage: 1 }, { value: 2, coverage: 2 }, 'daily'), false);
+});
+
 test('splitTrendSegments opens a new path after a coverage break', () => {
   const points = [
     { day: '2026-12-01', value: 2500, coverage: 3 },

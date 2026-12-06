@@ -23,3 +23,6 @@ output/
 
 # 旧版本机近作记忆目录（现已改为线上 DATA_DIR/article-evolution，本目录若残留仍不入库）
 .wechat-article-memory/
+
+# 用户上传的临时文件（截图、数据迁移包等，不入库）
+.uploads/
