@@ -6964,6 +6964,7 @@ code {
 }
 .sync-card .sync-page-type-field {
   display: inline-flex;
+  flex-direction: row;
   align-items: center;
   gap: 8px;
   margin: 0;
@@ -6975,6 +6976,15 @@ code {
 }
 .sync-card .sync-page-type-field .wechat-page-type {
   min-width: 132px;
+}
+.sync-card .sync-schedule-controls {
+  margin-left: 0;
+}
+.sync-card-status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 .sync-login-hint,
 .sync-hint {
