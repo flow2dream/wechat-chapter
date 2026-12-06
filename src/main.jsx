@@ -1072,15 +1072,16 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
     } catch (saveError) { setScheduleError(saveError.message); }
     finally { setSavingSchedule(false); }
   };
+  const collectErrorText = error ? formatCollectError(error) : '';
+  const browserMissing = collectErrorText.includes('采集浏览器未安装');
   return <div className="sync-page">
     <SectionTitle title="数据采集" action={<div className="wechat-toolbar-actions"><button className="button secondary-button" onClick={onRefresh} disabled={busy}><RefreshCw size={14} />刷新</button><button className="button secondary-button" onClick={() => importInputRef.current?.click()} disabled={busy}><Upload size={14} />导入</button><input ref={importInputRef} type="file" accept=".csv,.xlsx,.xls" hidden onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) onImportCsv(file, pageTypeOption, rangeOptions); }} /><button className="button primary-button" onClick={() => onSync(pageTypeOption, rangeOptions)} disabled={!status.supported || busy || !loggedIn || invalidManualRange}>{busy ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}{hasArticles ? '更新数据' : '开始采集'}</button></div>} />
     <section className="settings-section sync-card sync-collect-schedule" aria-label="采集范围与定时">
       <div className="settings-heading">
         <div>
           <h2>采集范围与定时</h2>
-          <p>手动更新与定时采集共用同一天数；登录有效时按间隔自动拉取。</p>
         </div>
-        <span className={`account-state ${automation?.enabled ? 'is-connected' : ''} ${collectionRunning ? 'is-running' : ''}`}><i />{automation?.enabled ? (collectionRunning ? '采集中' : '定时已开') : '定时未开'}</span>
+        <div className="sync-card-status"><span className={`account-state ${automation?.enabled ? 'is-connected' : ''} ${collectionRunning ? 'is-running' : ''}`}><i />{automation?.enabled ? (collectionRunning ? '采集中' : '定时已开') : '定时未开'}</span><span className="sync-schedule-meta">下次 {automation?.nextRunAt ? formatDate(automation.nextRunAt) : '—'}</span></div>
       </div>
       <div className="sync-schedule-bar">
         <label className="collection-bar-field sync-page-type-field">
@@ -1098,17 +1099,15 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
           <select aria-label="间隔单位" value={scheduleUnit} disabled={savingSchedule} onChange={event => setScheduleUnit(event.target.value)}><option value="minutes">分钟</option><option value="hours">小时</option><option value="days">天</option></select>
           <button className="button secondary-button" onClick={saveSchedule} disabled={savingSchedule || !validInterval || !validScheduleDays}>{savingSchedule ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}保存</button>
         </div>
-        <span className="sync-schedule-meta">下次 {automation?.nextRunAt ? formatDate(automation.nextRunAt) : '—'}</span>
       </div>
-      {isFirstCollection ? <p className="settings-data-note sync-hint">首次将拉取全部历史；之后手动与定时都按上方「最近 N 天」。</p> : <p className="settings-data-note sync-hint">「更新数据」与定时任务都使用最近 {scheduleDays} 天。</p>}
       {!loggedIn && <div className="sync-login-hint"><CircleHelp size={14} /><span>需先扫码登录后再采集</span><button type="button" className="text-action" onClick={onOpenAdmin}>去扫码登录<ChevronRight size={14} /></button></div>}
     </section>
     {(collectionRunning || (busy && progress)) ? <CollectionLive collection={status?.collection?.status === 'running' ? status.collection : { status: 'running', ...(progress || {}) }} automation={automation} scopeLabel={scopeLabel} /> : busy ? <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{progressLabel}</strong><span className="wechat-progress-scope">范围：{scopeLabel}</span></div><div className="wechat-progress-track"><i /></div></section> : null}
-    {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{formatCollectError(error)}</span></div>}
+    {error && !browserMissing && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{formatCollectError(error)}</span></div>}
     {scheduleError && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{scheduleError}</span></div>}
-    {last?.error && <p className="settings-data-note">最近失败：{formatCollectError(last.error)}</p>}
+    {last?.error && !error && !browserMissing && <p className="settings-data-note">最近失败：{formatCollectError(last.error)}</p>}
     <div className="sync-page-body">
-      {recentRuns.length ? <div className="sync-run-table">
+      {browserMissing ? <div className="empty-state"><div className="empty-icon"><CircleHelp size={19} /></div><strong>采集浏览器未安装</strong><span>请在本机运行 npx playwright install chromium 后重试，安装后即可查看采集记录。</span></div> : recentRuns.length ? <div className="sync-run-table">
         <div className="sync-run-head"><span>时间</span><span>页面</span><span>状态</span><span className="sync-run-metric">发现</span><span className="sync-run-metric">新增</span><span className="sync-run-metric" title="指标有变化的文章数">更新</span><span className="sync-run-expand-col" aria-hidden="true" /></div>
         {recentRuns.map(run => {
           const changes = Array.isArray(run.changes) ? run.changes : [];
