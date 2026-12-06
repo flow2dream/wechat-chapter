@@ -42,7 +42,7 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
   const rangeValue = readingRangeSummary(points, activeMode);
   const selected = points.find(point => point.day === selectedDay) || points.at(-1);
   const label = `${activeMode === 'daily' ? '当天' : '累计'}阅读量`;
-  const segments = useMemo(() => splitTrendSegments(points), [points]);
+  const segments = useMemo(() => splitTrendSegments(points, activeMode), [points, activeMode]);
   const hasCoverageBreak = segments.length > 1;
   // 累计曲线常接近水平；概览默认优先展示「当天」以便看出日变化。
   useEffect(() => {
@@ -121,6 +121,7 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
         : <TrendChart
           points={points}
           label={label}
+          mode={activeMode}
           selectedDay={selected?.day}
           onSelect={setSelectedDay}
           emphasizeDelta={activeMode === 'daily'}
@@ -128,8 +129,8 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
           hideDateSlider={overview}
         />}
 
-    {hasCoverageBreak && activeMode === 'cumulative' && (
-      <p className="trend-coverage-note" role="status">相邻采集日覆盖文章不同，曲线已断开，避免把覆盖变化读成阅读暴跌。</p>
+    {hasCoverageBreak && (
+      <p className="trend-coverage-note" role="status">相邻采集日覆盖文章数变化较大，曲线已断开，避免把覆盖变化读成阅读暴跌。</p>
     )}
 
     <div className="chart-footnote"><Clock3 size={13} /><span>{!range.error && (range.start && range.end ? `${range.start} — ${range.end}` : '全部历史')} · {points.length} 天有数据。{points.length > 0 && points.length < 3 ? ' 数据点较少，趋势仅供参考。' : ''} {activeMode === 'daily' ? '优先使用带统计日期的日数据；若无日数据，则按相邻采集日累计差值估算当天增量，缺失日期不补零。' : '快照是各篇当日阅读量累计之和，覆盖变化会改变总数，不能还原当天新增。'}</span></div>
@@ -167,7 +168,7 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
   </>;
 }
 
-function TrendChart({ points, label, selectedDay, onSelect, emphasizeDelta = false, hideDateSlider = false, showPointLabels = false }) {
+function TrendChart({ points, label, mode = 'cumulative', selectedDay, onSelect, emphasizeDelta = false, hideDateSlider = false, showPointLabels = false }) {
   const gradientId = useId().replace(/:/g, '');
   const selected = points.findIndex(point => point.day === selectedDay);
   const hostRef = useRef(null);
@@ -216,7 +217,7 @@ function TrendChart({ points, label, selectedDay, onSelect, emphasizeDelta = fal
   const end = points.at(-1).time;
   const x = point => points.length === 1 ? (width + left - right) / 2 : left + (point.time - start) / (end - start) * (width - left - right);
   const y = point => height - bottom - ((Number(point.value) || 0) - yMin) / (yMax - yMin) * (height - top - bottom);
-  const segments = splitTrendSegments(points);
+  const segments = splitTrendSegments(points, mode);
   const current = points[selected < 0 ? points.length - 1 : selected] || points.at(-1);
   const pathFor = segment => segment.map((point, index) => `${index ? 'L' : 'M'}${x(point)},${y(point)}`).join(' ');
   const axisDates = points.length <= 6
@@ -239,7 +240,11 @@ function TrendChart({ points, label, selectedDay, onSelect, emphasizeDelta = fal
         </g>;
       })}
       {segments.map((segment, index) => {
-        if (segment.length < 2) return null;
+        if (segment.length < 2) {
+          // 孤立观测点：至少画一小段横线，避免整段“消失”只剩一个小圆点。
+          const point = segment[0];
+          return <line key={`seg-${index}`} x1={x(point) - 7} x2={x(point) + 7} y1={y(point)} y2={y(point)} className="chart-isolate" />;
+        }
         const path = pathFor(segment);
         return <g key={`seg-${index}`}>
           <path d={`${path} L${x(segment.at(-1))},${height - bottom} L${x(segment[0])},${height - bottom} Z`} fill={`url(#${gradientId})`} />
@@ -277,7 +282,7 @@ function TrendChart({ points, label, selectedDay, onSelect, emphasizeDelta = fal
           className="chart-axis-label"
         >{date(point.time)}</text>
       ))}
-      <rect x={left} y={top} width={width - left - right} height={height - top - bottom} fill="transparent" onClick={event => {
+      <rect x={left} y={top} width={width - left - right} height={height - top - bottom} fill="transparent" tabIndex={0} role="button" aria-label="选择日期，使用左右方向键切换" onClick={event => {
         const rect = event.currentTarget.ownerSVGElement.getBoundingClientRect();
         const position = (event.clientX - rect.left) / rect.width * width;
         let closest = 0;
@@ -285,6 +290,12 @@ function TrendChart({ points, label, selectedDay, onSelect, emphasizeDelta = fal
           if (Math.abs(x(point) - position) < Math.abs(x(points[closest]) - position)) closest = index;
         });
         onSelect(points[closest].day);
+      }} onKeyDown={event => {
+        if (points.length < 2 || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+        event.preventDefault();
+        const base = selected < 0 ? points.length - 1 : selected;
+        const next = Math.max(0, Math.min(points.length - 1, base + (event.key === 'ArrowRight' ? 1 : -1)));
+        onSelect(points[next].day);
       }} />
     </svg>
     {!hideDateSlider && <div className="chart-access"><label>选择日期<input type="range" aria-label="选择日期" min="0" max={points.length - 1} value={selected < 0 ? points.length - 1 : selected} onChange={event => onSelect(points[Number(event.target.value)].day)} /></label><span>{points.length === 1 ? '仅 1 天数据' : `${points.length} 天数据`}</span></div>}

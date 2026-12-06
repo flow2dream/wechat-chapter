@@ -26,7 +26,7 @@
   --inv-muted: #8e8f92;
   --radius: 2px;
   --radius-md: 4px;
-  --font-display: "Host Grotesk", "Noto Sans SC", sans-serif;
+  --font-display: "Host Grotesk", "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
   --display-weight: 500;
   --display-tracking: -0.035em;
@@ -37,7 +37,7 @@ html, body, #root { width: 100%; height: 100%; }
 body { margin: 0; min-width: 320px; min-height: 100vh; overflow: hidden; }
 button, input, textarea, select { font: inherit; }
 button { color: inherit; }
-button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid #a5b4fc; outline-offset: 2px; }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px solid #4338ca; outline-offset: 2px; }
 button:disabled { opacity: .56; cursor: not-allowed; }
 
 .app-shell { width: 100%; height: 100vh; height: 100dvh; min-height: 0; display: flex; overflow: hidden; }
@@ -1064,7 +1064,11 @@ button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
 
 /* Content intelligence workspace */
 .sidebar { overflow: hidden; padding-bottom: 14px; }
-.sidebar-nav { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; padding: 0 0 12px; }
+.sidebar-nav { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; scrollbar-color: #4a5c50 transparent; padding: 0 8px 12px; }
+.sidebar-nav::-webkit-scrollbar { width: 8px; }
+.sidebar-nav::-webkit-scrollbar-track { background: transparent; }
+.sidebar-nav::-webkit-scrollbar-thumb { background: #4a5c50; border-radius: 4px; }
+.sidebar-nav::-webkit-scrollbar-thumb:hover { background: #5d7264; }
 .sidebar-bottom { flex: 0 0 auto; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); background: white; }
 .sidebar-note { display: flex; align-items: center; gap: 8px; padding: 10px 8px 4px; color: #6a7870; font-size: 11px; line-height: 1.4; }
 .settings-anchor { margin: 0; min-height: 46px; }
@@ -1287,6 +1291,24 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 @media (max-width: 1320px) {
  .app-shell-wechat .wechat-page > .section-title { flex-direction: column; align-items: flex-start; gap: 18px; }
  .collection-toolbar { justify-content: flex-start; }
+}
+/* 文章列表页：标题与操作按钮同排右对齐，收紧顶部留白 */
+@media (min-width: 561px) and (max-width: 1320px) {
+  .app-shell-wechat .wechat-page.articles-page > .section-title {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .app-shell-wechat .wechat-page.articles-page > .section-title .section-action {
+    width: auto;
+    max-width: none;
+  }
+  .app-shell-wechat .wechat-page.articles-page .collection-toolbar { justify-content: flex-end; }
+}
+.app-shell-wechat .wechat-page.articles-page > .section-title {
+  padding-top: 8px;
+  margin-bottom: 8px;
 }
 @media (max-width: 560px) {
  .wechat-page > .section-title .section-action { width: 100%; }
@@ -3649,7 +3671,7 @@ kbd {
 .form-field input:focus,
 .form-field select:focus,
 .form-field textarea:focus {
-  outline: 2px solid #a5b4fc;
+  outline: 2px solid #4338ca;
   outline-offset: 1px;
   border-color: var(--accent);
 }
@@ -3826,6 +3848,9 @@ kbd {
 .chart-point { stroke: #1f2de6 !important; fill: #fff !important; }
 .chart-gridline { stroke: #e4e7ec !important; }
 .chart-cursor { stroke: #1f2de6 !important; stroke-opacity: .35; }
+.chart-isolate { stroke: #1f2de6 !important; stroke-width: 2.25; stroke-linecap: round; }
+.trend-chart svg { cursor: pointer; }
+.trend-chart svg:focus-visible { outline: 2px solid #4338ca; outline-offset: 2px; }
 .chart-empty {
   background: #fff !important;
   border: 1px dashed var(--line-strong);
@@ -3879,7 +3904,7 @@ button:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible {
-  outline: 2px solid #a5b4fc;
+  outline: 2px solid #4338ca;
   outline-offset: 2px;
 }
 
@@ -4785,37 +4810,41 @@ code {
   padding: 0 10px;
   font-size: 12px;
 }
-.app-shell-wechat .content-wrap > .page-scroll,
-.app-shell-wechat .content-wrap > .wechat-page,
-.app-shell-wechat .content-wrap > .sync-page,
-.app-shell-wechat .content-wrap > .logs-page,
-.app-shell-wechat .content-wrap > .wechat-admin-page {
+/* 页面缓存：保留已访问页面实例，display:contents 让子元素仍按 content-wrap 的直接子元素参与布局 */
+.page-cache { display: contents; }
+.page-cache[hidden] { display: none; }
+.app-shell-wechat .content-wrap > .page-cache > .page-scroll,
+.app-shell-wechat .content-wrap > .page-cache > .wechat-page,
+.app-shell-wechat .content-wrap > .page-cache > .sync-page,
+.app-shell-wechat .content-wrap > .page-cache > .logs-page,
+.app-shell-wechat .content-wrap > .page-cache > .wechat-admin-page {
   flex: 1 1 auto;
   min-height: 0;
 }
-.app-shell-wechat .content-wrap > .page-scroll {
+.app-shell-wechat .content-wrap > .page-cache > .page-scroll {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scrollbar-gutter: stable;
 }
-.app-shell-wechat .content-wrap > .wechat-page.articles-page,
-.app-shell-wechat .content-wrap > .wechat-page.review-page,
-.app-shell-wechat .content-wrap > .wechat-page.media-page,
-.app-shell-wechat .content-wrap > .wechat-page.skills-page,
-.app-shell-wechat .content-wrap > .wechat-page.evolution-page,
-.app-shell-wechat .content-wrap > .sync-page,
-.app-shell-wechat .content-wrap > .logs-page {
+.app-shell-wechat .content-wrap > .page-cache > .wechat-page.articles-page,
+.app-shell-wechat .content-wrap > .page-cache > .wechat-page.review-page,
+.app-shell-wechat .content-wrap > .page-cache > .wechat-page.media-page,
+.app-shell-wechat .content-wrap > .page-cache > .wechat-page.skills-page,
+.app-shell-wechat .content-wrap > .page-cache > .wechat-page.evolution-page,
+.app-shell-wechat .content-wrap > .page-cache > .sync-page,
+.app-shell-wechat .content-wrap > .page-cache > .logs-page {
   display: flex;
   flex-direction: column;
   flex: 1 1 0;
   gap: 8px;
   overflow: hidden;
 }
-.app-shell-wechat .content-wrap > .wechat-page.review-page {
+.app-shell-wechat .content-wrap > .page-cache > .wechat-page.review-page {
   min-height: 0;
 }
 .articles-page > .section-title p { display: none; }
+.articles-page > .section-title,
 .articles-page > .articles-summary-bar,
 .articles-page > .wechat-progress,
 .articles-page > .wechat-error,
@@ -5000,13 +5029,13 @@ code {
 }
 @media (max-width: 720px) {
   .app-shell-wechat .content-wrap { overflow-y: auto; padding: 12px 14px; }
-  .app-shell-wechat .content-wrap > .wechat-page.articles-page,
-  .app-shell-wechat .content-wrap > .wechat-page.review-page,
-  .app-shell-wechat .content-wrap > .wechat-page.media-page,
-  .app-shell-wechat .content-wrap > .wechat-page.skills-page,
-  .app-shell-wechat .content-wrap > .wechat-page.evolution-page,
-  .app-shell-wechat .content-wrap > .sync-page,
-  .app-shell-wechat .content-wrap > .logs-page {
+  .app-shell-wechat .content-wrap > .page-cache > .wechat-page.articles-page,
+  .app-shell-wechat .content-wrap > .page-cache > .wechat-page.review-page,
+  .app-shell-wechat .content-wrap > .page-cache > .wechat-page.media-page,
+  .app-shell-wechat .content-wrap > .page-cache > .wechat-page.skills-page,
+  .app-shell-wechat .content-wrap > .page-cache > .wechat-page.evolution-page,
+  .app-shell-wechat .content-wrap > .page-cache > .sync-page,
+  .app-shell-wechat .content-wrap > .page-cache > .logs-page {
     overflow: visible;
     display: block;
   }
@@ -6032,7 +6061,7 @@ code {
 }
 .review-count.is-active {
   color: var(--accent) !important;
-  border-color: #a5b4fc !important;
+  border-color: #4338ca !important;
   background: #eef0ff !important;
   box-shadow: none !important;
 }
@@ -6640,7 +6669,7 @@ code {
   padding-right: var(--page-pad-x) !important;
   scrollbar-gutter: auto;
 }
-.app-shell-wechat .content-wrap > .page-scroll {
+.app-shell-wechat .content-wrap > .page-cache > .page-scroll {
   scrollbar-gutter: auto;
 }
 .app-shell-wechat .section-title {
@@ -6852,6 +6881,42 @@ code {
 .articles-page .article-toolbar .sort-select {
   margin-left: auto;
   flex: 0 0 auto;
+}
+
+/* 文章列表：搜索工具条与表格统一为同一张卡片 */
+.articles-page > .wechat-content-section {
+  padding: 0;
+  border-color: var(--line);
+  border-radius: 12px !important;
+}
+.articles-page .article-toolbar {
+  margin: 0 !important;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.articles-page .article-toolbar .inline-search,
+.articles-page .article-toolbar .sort-select {
+  height: 38px;
+  min-height: 38px;
+  font-size: 13px;
+  color: var(--ink);
+  background: #fff !important;
+  border: 1px solid var(--line) !important;
+  border-radius: 8px !important;
+}
+.articles-page .article-toolbar .inline-search input {
+  font-size: 13px;
+  color: var(--ink);
+}
+.articles-page .data-article-table {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.articles-page .data-article-head {
+  background: #fafbfc;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
 }
 
 /* Review empty: no nested card border */
