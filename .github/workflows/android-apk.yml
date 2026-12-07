@@ -1,0 +1,104 @@
+name: Android APK Build
+
+on:
+  # PR #108 合并到 main 后，这条工作流会自动触发
+  push:
+    branches: [main, feat/capacitor-mobile-app]
+  # 也可以手动点「Run workflow」，随时重新出 APK
+  workflow_dispatch:
+
+# 只上传 artifact（APK 给用户下载），不需要写仓库
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # App 壳内前端直连线上后端（跑在服务器上，APK 里不会打包后端）
+  VITE_API_BASE: 'https://bangnote.cn'
+  SCHEDULER_DISABLED: '1'
+  WECHAT_APP_ID: ''
+  WECHAT_APP_SECRET: ''
+  WECHAT_THUMB_MEDIA_ID: ''
+
+jobs:
+  build_apk:
+    name: 构建 APK（debug）
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Setup JDK 17（Gradle 必需）
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools,platforms;android-34,build-tools;34.0.0
+
+      - name: Verify node:sqlite
+        run: |
+          node --version
+          node -e "import('node:sqlite').then(() => console.log('node:sqlite OK')).catch((err) => { console.error(err); process.exit(1); })"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Write Capacitor env file（指向线上后端）
+        run: |
+          # Vite mode=capacitor 时读 .env.capacitor.local，优先级高于 .env
+          printf 'VITE_API_BASE=%s\n' "$VITE_API_BASE" > .env.capacitor.local
+          cat .env.capacitor.local
+
+      - name: Run unit tests（防止坏包）
+        run: npm test
+
+      - name: Build Web bundle for Capacitor
+        run: npm run build:capacitor
+
+      - name: Sync Capacitor to Android project
+        run: npx cap sync android
+
+      - name: Build debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Upload debug APK as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wechat-chapter-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          retention-days: 30
+          if-no-files-found: error
+
+      # GitHub Release（可选：tag v* 时自动发 release + 挂 APK）
+      # 首次先不启用，等 PR #108 合并、debug APK 真机验证 OK 后再加。
+      # 届时只需把 push trigger 加 tags: ['v*']，然后加下面这个 step：
+      #
+      # - name: Create GitHub Release + attach APK
+      #   if: startsWith(github.ref, 'refs/tags/v')
+      #   uses: softprops/action-gh-release@v2
+      #   with:
+      #     body: |
+      #       📱 **稿序数据台 v${{ github.ref_name }} · Android App 壳**
+      #       - 基于 Capacitor 9 + WebView
+      #       - 直连 https://bangnote.cn 后端（采集/SQLite/MCP 跑在服务器上）
+      #       - 权限：网络访问（Internet）
+      #     files: android/app/build/outputs/apk/release/*.apk
