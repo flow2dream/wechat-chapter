@@ -44,7 +44,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
+          # 这里不要开 cache: gradle —— setup-java 会在 checkout 后立即找 gradle-wrapper.properties，
+          # 而 android/ 里的文件在刚 checkout 时已经在了（我们入库了），但它还是会提前做 glob 匹配
+          # 导致首次 checkout 无 android 时直接报错。关掉 cache，后续 setup-android 里的 Gradle 会自己拉依赖。
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3

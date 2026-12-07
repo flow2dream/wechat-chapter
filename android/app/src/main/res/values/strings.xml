@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">稿序数据台</string>
+    <string name="title_activity_main">稿序数据台</string>
+    <string name="package_name">cn.bangnote.wechatchapter</string>
+    <string name="custom_url_scheme">cn.bangnote.wechatchapter</string>
+</resources>

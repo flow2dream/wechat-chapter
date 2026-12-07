@@ -7,9 +7,18 @@ data/
 .env.local
 .env.capacitor.local
 
-# Capacitor 原生工程（本地生成，不入库；CI/CD 按需生成）
-android/
-ios/
+# Capacitor 原生工程：android/ 和 ios/ 源码入库（Gradle/Xcode 工程）
+# 只忽略 Gradle 构建产物、临时缓存、签名 keystore 等
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+android/*.iml
+ios/Pods/
+ios/build/
+ios/DerivedData/
+ios/*.iml
+ios/*.xcuserdata
 .DS_Store
 .agent-teams/
 .cache/
