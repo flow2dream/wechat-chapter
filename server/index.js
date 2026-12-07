@@ -30,6 +30,7 @@ import {
   createAuthService,
   isPublicAuthPath,
   readSessionToken,
+  requestWantsCrossSiteCookie,
   requestWantsSecureCookie,
 } from './app-auth.js';
 import { dataKeyStatus } from './data-key.js';
@@ -186,7 +187,9 @@ const sendThrottled = (response, blocked) => {
 app.post('/api/auth/login', (request, response) => {
   try {
     const secure = requestWantsSecureCookie(request, publicBase);
-    const result = auth.login(String(request.body?.password ?? ''), { secure, clientKey: clientKeyOf(request) });
+    const crossSite = requestWantsCrossSiteCookie(request, publicBase);
+    const sameSite = crossSite ? 'None' : 'Lax';
+    const result = auth.login(String(request.body?.password ?? ''), { secure, sameSite, clientKey: clientKeyOf(request) });
     if (result.cookie) response.setHeader('Set-Cookie', result.cookie);
     return response.json({
       ok: true,
@@ -203,7 +206,9 @@ app.post('/api/auth/login', (request, response) => {
 });
 app.post('/api/auth/logout', (request, response) => {
   const secure = requestWantsSecureCookie(request, publicBase);
-  const result = auth.logout(request, { secure });
+  const crossSite = requestWantsCrossSiteCookie(request, publicBase);
+  const sameSite = crossSite ? 'None' : 'Lax';
+  const result = auth.logout(request, { secure, sameSite });
   if (result.cookie) response.setHeader('Set-Cookie', result.cookie);
   return response.json({
     ok: true,
@@ -228,7 +233,9 @@ app.put('/api/auth/password', (request, response) => {
     // 新设密码且当前还没有会话时，直接签发 Cookie，避免改完密码被踢回登录页。
     if (status.authRequired && !auth.isSessionAuthorized(request)) {
       const secure = requestWantsSecureCookie(request, publicBase);
-      const loggedIn = auth.login(String(request.body?.password ?? ''), { secure, throttle: false });
+      const crossSite = requestWantsCrossSiteCookie(request, publicBase);
+      const sameSite = crossSite ? 'None' : 'Lax';
+      const loggedIn = auth.login(String(request.body?.password ?? ''), { secure, sameSite, throttle: false });
       if (loggedIn.cookie) response.setHeader('Set-Cookie', loggedIn.cookie);
     }
     return response.json({

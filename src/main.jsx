@@ -70,7 +70,7 @@ function skillFileLabel(path) {
 async function api(path, options = {}) {
   const response = await fetch(resolveApiUrl(`/api${path}`), {
     ...options,
-    credentials: 'same-origin',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json', ...(options.headers ?? {}) },
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
@@ -374,7 +374,7 @@ function App({ onAuthChange } = {}) {
         limit: limit == null ? 'all' : String(limit),
       });
       const response = await fetch(resolveApiUrl(`/api/wechat/import?${params.toString()}`), {
-        credentials: 'same-origin',
+        credentials: 'include',
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
         body: file,
@@ -734,7 +734,7 @@ function ReviewPage({ notify, onOpenSettings, active = true }) {
     setCoverBusy(true); setError('');
     try {
       const response = await fetch(resolveApiUrl(`/api/wechat/cover?name=${encodeURIComponent(file.name)}`), {
-        credentials: 'same-origin',
+        credentials: 'include',
         method: 'POST',
         headers: { 'Content-Type': file.type || 'application/octet-stream' },
         body: file,
@@ -763,7 +763,7 @@ function ReviewPage({ notify, onOpenSettings, active = true }) {
     setCoverBusy(true); setError('');
     try {
       const response = await fetch(resolveApiUrl(`/api/media?name=${encodeURIComponent(file.name)}`), {
-        credentials: 'same-origin',
+        credentials: 'include',
         method: 'POST',
         headers: { 'Content-Type': file.type || 'application/octet-stream' },
         body: file,
@@ -1241,7 +1241,7 @@ function MediaPage({ notify }) {
     setBusy('upload'); setError('');
     try {
       const response = await fetch(resolveApiUrl(`/api/wechat/cover?name=${encodeURIComponent(file.name)}`), {
-        credentials: 'same-origin',
+        credentials: 'include',
         method: 'POST',
         headers: { 'Content-Type': file.type || 'application/octet-stream' },
         body: file,
@@ -1265,7 +1265,7 @@ function MediaPage({ notify }) {
     setBusy('upload'); setError('');
     try {
       const response = await fetch(resolveApiUrl(`/api/media?name=${encodeURIComponent(file.name)}`), {
-        credentials: 'same-origin',
+        credentials: 'include',
         method: 'POST',
         headers: { 'Content-Type': file.type || 'application/octet-stream' },
         body: file,
@@ -1690,7 +1690,7 @@ function MigrationSection({ notify }) {
     setResult(null);
     try {
       const response = await fetch(resolveApiUrl('/api/migration/import'), {
-        credentials: 'same-origin',
+        credentials: 'include',
         method: 'POST',
         headers: { 'Content-Type': 'application/zip' },
         body: file,
