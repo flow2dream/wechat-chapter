@@ -121,6 +121,17 @@ export function readSessionToken(request) {
   return String(cookies[SESSION_COOKIE] ?? '').trim();
 }
 
+/**
+ * 读取 `Authorization: Bearer <token>` 中的会话令牌。
+ * 供 Capacitor App 使用：Android WebView 默认拒绝第三方 cookie，
+ * App 改为 localStorage 存 token、每次请求带 Bearer 头，不依赖 cookie。
+ */
+export function readBearerToken(request) {
+  const header = String(request?.get?.('authorization') ?? request?.headers?.authorization ?? '');
+  const match = /^Bearer\s+([A-Za-z0-9_-]+)$/i.exec(header.trim());
+  return match ? match[1] : '';
+}
+
 export function sessionCookieOptions({ secure = false, sameSite = 'Lax', maxAgeMs = SESSION_TTL_MS, clear = false } = {}) {
   const parts = [
     `${SESSION_COOKIE}=${clear ? '' : '{token}'}`,
@@ -254,7 +265,7 @@ export function createAuthService({
 
   const isSessionAuthorized = request => {
     if (!state.enabled) return true;
-    const token = readSessionToken(request);
+    const token = readSessionToken(request) || readBearerToken(request);
     if (!token) return false;
     prune();
     const session = sessions.get(token);
@@ -304,12 +315,13 @@ export function createAuthService({
       authenticated: true,
       username,
       hasPassword: true,
+      token,
       cookie: formatSessionCookie(token, { secure, sameSite }),
     };
   };
 
   const logout = (request, { secure = false, sameSite = 'Lax' } = {}) => {
-    const token = readSessionToken(request);
+    const token = readSessionToken(request) || readBearerToken(request);
     if (token) sessions.delete(token);
     return { ok: true, cookie: clearSessionCookie({ secure, sameSite }), ...snapshot() };
   };
