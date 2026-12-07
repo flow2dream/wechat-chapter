@@ -122,10 +122,10 @@ description: >-
 | 步骤 | 动作 |
 | --- | --- |
 | 1 | 调用 `wechat_get_evolution_memory`，先读已有进化日志 |
-| 2 | 调用 `wechat_list_articles`：`pageType=published`，`sort=published`，`limit=10`（近作；**勿复用上一轮旧结果**） |
+| 2 | 调用 `wechat_list_articles`：`pageType=published`，`sort=published`，`days=7`（近作取最近 7 天发布，不再固定最近 10 篇；**勿复用上一轮旧结果**） |
 | 3 | 调用 `wechat_top_articles`：`limit=5`（高阅读对照） |
 | 4 | 必要时对低表现篇调用 `wechat_get_article` |
-| 5 | 调用 `wechat_save_published_memory` 写入近作快照（服务端会用本机最新采集指标覆盖 reads/likes；`note`/`baseline` 仍按你传入的保留） |
+| 5 | 调用 `wechat_save_published_memory` 写入近作快照（默认 `days=7`，取最近 7 天发布；服务端会用本机最新采集指标覆盖 reads/likes，`note`/`baseline` 仍按你传入的保留；也可 `fromLive=true` 由服务端直接按最近 7 天生成） |
 
 `wechat_save_published_memory` 的 `items[]` 最小字段：
 
@@ -144,7 +144,7 @@ description: >-
 
 ### 1.3 低阅读 / 低点赞分析（未完成不得写稿）
 
-对近作相对本号中位/均值偏弱的篇目（或近 5～10 篇整体），**必须**写出原因假设与改进动作，再调用 `wechat_save_evolution_analysis`（`latestAnalysis` + `logEntry`）。
+对近作（最近 7 天发布）相对本号中位/均值偏弱的篇目（或近 7 天整体），**必须**写出原因假设与改进动作，再调用 `wechat_save_evolution_analysis`（`latestAnalysis` + `logEntry`）。
 
 分析至少包含：
 
@@ -176,7 +176,7 @@ description: >-
 | 发布器 | `wechat_publisher_status` |
 | 已有封面 | `wechat_list_covers` |
 
-记下：高阅读题材、近 10 篇标题（防重复）、可复用封面 id。  
+记下：高阅读题材、近 7 天标题（防重复）、可复用封面 id。  
 §0 / §1 已完成；此处不要跳过硬门禁直接写。
 
 ### 2.1 BANG 选题边界（硬默认）

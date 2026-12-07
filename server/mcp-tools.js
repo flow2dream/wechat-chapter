@@ -70,6 +70,7 @@ export const mcpTools = [
         minReads: { type: 'integer', minimum: 0, description: '只返回阅读次数（无次数时用阅读人数）不低于该值的文章' },
         limit: { type: 'integer', minimum: 1, maximum: 200, default: 20, description: '每页条数' },
         offset: { type: 'integer', minimum: 0, default: 0, description: '偏移量' },
+        days: { type: 'integer', minimum: 0, maximum: 3650, default: 0, description: '只返回最近 N 天发布的文章；0 表示全部历史' },
       },
       additionalProperties: false,
     },
@@ -82,6 +83,7 @@ export const mcpTools = [
       if (args.query) params.set('q', String(args.query).slice(0, 200));
       if (args.pageType) params.set('pageType', String(args.pageType));
       if (Number(args.minReads) > 0) params.set('minReads', String(clamp(args.minReads, 0, 1_000_000_000, 0)));
+      if (Number(args.days) > 0) params.set('days', String(clamp(args.days, 0, 3650, 0)));
       return okText(await request('GET', `/api/wechat/articles?${params.toString()}`));
     },
   },
@@ -531,14 +533,15 @@ export const mcpTools = [
   },
   {
     name: 'wechat_save_published_memory',
-    description: '写入近作快照到 DATA_DIR/article-evolution/published-recent.json。服务端会用本机已采集的最新指标覆盖 items 里的 reads/likes 等，避免 Agent 写入陈旧数；也可 fromLive=true 直接按本机最新已发表文章生成。Skill §1：先 list 再带 note/baseline 写入。',
+    description: '写入近作快照到 DATA_DIR/article-evolution/published-recent.json。快照默认取最近 7 天发布的文章（days，默认 7），不再固定最近 10 篇；服务端会用本机已采集的最新指标覆盖 items 里的 reads/likes 等，避免 Agent 写入陈旧数；也可 fromLive=true 直接按本机最近 7 天已发表文章生成。Skill §1：先 list 再带 note/baseline 写入。',
     inputSchema: {
       type: 'object',
       properties: {
         syncedAt: { type: 'string', description: '同步时刻，建议带 Asia/Shanghai' },
-        source: { type: 'string', description: '数据来源说明，如 wechat_list_articles pageType=published sort=published limit=10' },
+        source: { type: 'string', description: '数据来源说明，如 wechat_list_articles pageType=published sort=published days=7' },
+        days: { type: 'integer', minimum: 1, maximum: 3650, default: 7, description: '近作时间窗：只保留最近 N 天发布的文章，默认 7' },
         baseline: { type: 'object', description: '对照基准：中位阅读/点赞、高阅读标题等', additionalProperties: true },
-        fromLive: { type: 'boolean', description: 'true 时忽略陈旧指标，直接按本机最新已发表文章生成快照；items 仅用于附 note' },
+        fromLive: { type: 'boolean', description: 'true 时忽略陈旧指标，直接按本机最近 days 天已发表文章生成快照；items 仅用于附 note' },
         items: {
           type: 'array',
           description: '近作列表（指标会被服务端按本机最新采集刷新；note 会保留）',
@@ -565,6 +568,7 @@ export const mcpTools = [
     handler: async (args, { request }) => okText(await request('PUT', '/api/wechat/evolution/published-recent', {
       syncedAt: args.syncedAt,
       source: args.source,
+      days: clamp(args.days, 1, 3650, 7),
       baseline: args.baseline ?? {},
       fromLive: Boolean(args.fromLive),
       items: args.items,

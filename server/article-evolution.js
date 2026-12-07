@@ -7,7 +7,11 @@ const MAX_ANALYSIS = 80_000;
 const MAX_LOG_ENTRY = 40_000;
 const MAX_LOG_FILE = 1_500_000;
 const MAX_ITEMS = 50;
-const DEFAULT_LIVE_LIMIT = 10;
+// 近作快照按「最近 N 天发布」选取，不再按最近 N 篇；默认 7 天。
+const DEFAULT_LIVE_DAYS = 7;
+const MAX_LIVE_DAYS = 3650;
+// 向 listPublished 多取一些（按发布时间倒序），客户端再按时间窗裁剪，避免高频账号漏篇。
+const LIVE_FETCH_LIMIT = 200;
 
 function evolutionError(message, code = 'INVALID_EVOLUTION') {
   return Object.assign(new Error(message), { code });
@@ -82,54 +86,71 @@ function fileMtimeIso(path) {
   catch { return null; }
 }
 
+function clampDays(value) {
+  const days = Math.floor(Number(value));
+  if (!Number.isFinite(days) || days <= 0) return DEFAULT_LIVE_DAYS;
+  return Math.min(MAX_LIVE_DAYS, days);
+}
+
+function inWindow(card, cutoffMs) {
+  const time = Date.parse(card?.publishedAt);
+  return Number.isFinite(time) && time >= cutoffMs;
+}
+
 /**
  * @param {string} dataDir
- * @param {{ listPublished?: (opts?: { limit?: number }) => { items?: object[] } }} [options]
- *   listPublished 应返回 pageType=published、按 publishedAt 降序的文章卡片（含最新指标）。
+ * @param {{
+ *   listPublished?: (opts?: { days?: number, limit?: number }) => { items?: object[] },
+ *   now?: () => number,
+ * }} [options]
+ *   listPublished 应返回 pageType=published、按 publishedAt 降序的文章卡片（含最新指标）；
+ *   会再按 days 时间窗在客户端裁剪，listPublished 是否支持 days 不影响最终结果。
  */
-export function createArticleEvolutionStore(dataDir, { listPublished } = {}) {
+export function createArticleEvolutionStore(dataDir, { listPublished, now } = {}) {
+  const nowMs = () => {
+    try { return Number(now?.()) || Date.now(); }
+    catch { return Date.now(); }
+  };
   const root = () => ensureDir(join(dataDir, 'article-evolution'));
   const publishedPath = () => join(root(), 'published-recent.json');
   const analysisPath = () => join(root(), 'latest-analysis.md');
   const logPath = () => join(root(), 'evolution-log.md');
 
-  function liveCards(limit = DEFAULT_LIVE_LIMIT) {
+  /** 取最近 days 天内发布的文章卡片（按 publishedAt 降序，最多 MAX_ITEMS 篇）。 */
+  function liveCards({ days = DEFAULT_LIVE_DAYS, limit = LIVE_FETCH_LIMIT } = {}) {
     if (typeof listPublished !== 'function') return [];
+    const windowDays = clampDays(days);
+    const cutoff = nowMs() - windowDays * 86400000;
     try {
-      const result = listPublished({ limit: Math.max(1, Math.min(MAX_ITEMS, Number(limit) || DEFAULT_LIVE_LIMIT)) });
-      return Array.isArray(result?.items) ? result.items : [];
+      const result = listPublished({
+        days: windowDays,
+        limit: Math.max(1, Math.min(LIVE_FETCH_LIMIT, Number(limit) || LIVE_FETCH_LIMIT)),
+      });
+      const cards = Array.isArray(result?.items) ? result.items : [];
+      return cards.filter(card => inWindow(card, cutoff)).slice(0, MAX_ITEMS);
     } catch {
       return [];
     }
   }
 
-  function indexLive(cards) {
-    const byId = new Map();
-    const byTitle = new Map();
-    for (const card of cards) {
+  /** 用最近 days 天的 live 指标刷新：快照锚定在时间窗内的文章上，保留匹配到的 note；
+   *  窗外旧作会被剔除。live 为空（未配置 listPublished 或窗口内无文章）时退化为保留传入 items。 */
+  function refreshItemsWithLive(items, { days = DEFAULT_LIVE_DAYS } = {}) {
+    const normalized = (Array.isArray(items) ? items : []).map(normalizeItem);
+    const cards = liveCards({ days });
+    if (!cards.length) return normalized.slice(0, MAX_ITEMS);
+    return cards.map(card => {
       const id = String(card?.id ?? '').trim();
       const title = String(card?.title ?? '').trim();
-      if (id) byId.set(id, card);
-      if (title && !byTitle.has(title)) byTitle.set(title, card);
-    }
-    return { byId, byTitle };
+      const matched = normalized.find(item =>
+        (id && item.id === id) || (title && item.title === title));
+      return cardToItem(card, matched?.note ?? '');
+    }).slice(0, MAX_ITEMS);
   }
 
-  /** 用本机最新采集指标覆盖 Agent 传来的陈旧 reads/likes 等；保留 note。 */
-  function refreshItemsWithLive(items, { liveLimit = 50 } = {}) {
-    const cards = liveCards(liveLimit);
-    if (!cards.length) return items.map(normalizeItem);
-    const { byId, byTitle } = indexLive(cards);
-    return items.map(raw => {
-      const item = normalizeItem(raw);
-      const live = (item.id && byId.get(item.id)) || (item.title && byTitle.get(item.title)) || null;
-      if (!live) return item;
-      return cardToItem(live, item.note);
-    });
-  }
-
-  function buildFromLive({ limit = DEFAULT_LIVE_LIMIT, notes = [], baseline = {}, source } = {}) {
-    const cards = liveCards(limit);
+  function buildFromLive({ days = DEFAULT_LIVE_DAYS, notes = [], baseline = {}, source } = {}) {
+    const windowDays = clampDays(days);
+    const cards = liveCards({ days: windowDays });
     if (!cards.length) return null;
     const noteById = new Map();
     const noteByTitle = new Map();
@@ -140,7 +161,8 @@ export function createArticleEvolutionStore(dataDir, { listPublished } = {}) {
     }
     return {
       syncedAt: new Date().toISOString(),
-      source: String(source ?? 'live:listWechatArticles pageType=published sort=published').slice(0, 200),
+      source: String(source ?? `live:listWechatArticles pageType=published sort=published days=${windowDays}`).slice(0, 200),
+      windowDays,
       baseline: baseline && typeof baseline === 'object' ? baseline : {},
       items: cards.map(card => {
         const id = String(card?.id ?? '').trim();
@@ -152,16 +174,18 @@ export function createArticleEvolutionStore(dataDir, { listPublished } = {}) {
   }
 
   function withLiveRefresh(published) {
+    const windowDays = clampDays(published?.windowDays);
     if (!published || !Array.isArray(published.items) || !published.items.length) {
       return buildFromLive({
-        limit: DEFAULT_LIVE_LIMIT,
+        days: windowDays,
         baseline: published?.baseline,
         source: published?.source,
       }) ?? published ?? null;
     }
-    const items = refreshItemsWithLive(published.items);
+    const items = refreshItemsWithLive(published.items, { days: windowDays });
     return {
       ...published,
+      windowDays,
       items,
       liveRefreshedAt: new Date().toISOString(),
     };
@@ -187,24 +211,26 @@ export function createArticleEvolutionStore(dataDir, { listPublished } = {}) {
     const hasItems = Array.isArray(input.items);
     const fromLive = Boolean(input.fromLive) || !hasItems || input.items.length === 0;
     if (!hasItems && !input.fromLive) {
-      throw evolutionError('published-recent 需要 items 数组，或传 fromLive=true 由本机最新文章生成', 'INVALID_EVOLUTION');
+      throw evolutionError('published-recent 需要 items 数组，或传 fromLive=true 由本机最近文章生成', 'INVALID_EVOLUTION');
     }
+    const days = clampDays(input.days);
     const baseline = input.baseline && typeof input.baseline === 'object' ? input.baseline : {};
     let payload;
     if (fromLive) {
       payload = buildFromLive({
-        limit: input.limit ?? DEFAULT_LIVE_LIMIT,
+        days,
         notes: hasItems ? input.items : [],
         baseline,
-        source: input.source ?? 'live:listWechatArticles pageType=published sort=published',
+        source: input.source ?? `live:listWechatArticles pageType=published sort=published days=${days}`,
       });
-      if (!payload) throw evolutionError('本机暂无已发表文章，无法从 live 生成近作快照', 'INVALID_EVOLUTION');
+      if (!payload) throw evolutionError(`本机最近 ${days} 天暂无已发表文章，无法从 live 生成近作快照`, 'INVALID_EVOLUTION');
       if (input.syncedAt) payload.syncedAt = String(input.syncedAt);
     } else {
-      const items = refreshItemsWithLive(input.items.slice(0, MAX_ITEMS));
+      const items = refreshItemsWithLive(input.items.slice(0, MAX_ITEMS), { days });
       payload = {
         syncedAt: String(input.syncedAt ?? new Date().toISOString()),
         source: String(input.source ?? 'wechat_list_articles').slice(0, 200),
+        windowDays: days,
         baseline,
         items,
         liveRefreshedAt: new Date().toISOString(),
@@ -214,11 +240,12 @@ export function createArticleEvolutionStore(dataDir, { listPublished } = {}) {
     return payload;
   }
 
-  /** 采集完成后调用：用本机最新文章覆盖近作快照指标，保留已有 note / baseline。 */
-  function refreshPublishedFromLive({ limit = DEFAULT_LIVE_LIMIT } = {}) {
+  /** 采集完成后调用：用本机最近 days 天的文章覆盖近作快照，保留已有 note / baseline。 */
+  function refreshPublishedFromLive({ days = DEFAULT_LIVE_DAYS } = {}) {
+    const windowDays = clampDays(days);
     const existing = readJson(publishedPath(), null) || {};
     const payload = buildFromLive({
-      limit,
+      days: windowDays,
       notes: existing.items || [],
       baseline: existing.baseline || {},
       source: 'live:after-collect',
