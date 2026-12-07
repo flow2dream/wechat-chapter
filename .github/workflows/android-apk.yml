@@ -48,10 +48,19 @@ jobs:
           # 而 android/ 里的文件在刚 checkout 时已经在了（我们入库了），但它还是会提前做 glob 匹配
           # 导致首次 checkout 无 android 时直接报错。关掉 cache，后续 setup-android 里的 Gradle 会自己拉依赖。
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools,platforms;android-34,build-tools;34.0.0
+      - name: Setup Android SDK（runner 已预装 /usr/local/lib/android/sdk）
+        run: |
+          # ubuntu-latest GitHub runner 已自带 Android SDK：
+          #   ANDROID_HOME=/usr/local/lib/android/sdk
+          #   ANDROID_SDK_ROOT 同上
+          #   包含 cmdline-tools、platform-tools、platforms;android-34、build-tools;34.0.0
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME"
+          # Gradle 会优先读 android/local.properties 里的 sdk.dir，写进去省得它自己找
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > android/local.properties
+          cat android/local.properties
+          # 接受 SDK 许可证（某些新版本 SDK 需要这个）
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses 2>/dev/null || true
 
       - name: Verify node:sqlite
         run: |
