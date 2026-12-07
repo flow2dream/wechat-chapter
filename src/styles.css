@@ -2542,7 +2542,28 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .evolution-title-cell { display: flex; flex-direction: column; gap: 4px; }
 .evolution-title-cell strong { color: var(--ink); font-size: 13px; font-weight: 500; line-height: 1.45; }
 .evolution-title-cell span { color: var(--muted); font-size: 12px; }
-.evolution-title-cell a { color: var(--accent); font-size: 12px; width: fit-content; }
+.evolution-title-cell a {
+  color: var(--accent);
+  font-size: 12px;
+  width: fit-content;
+  text-decoration: none;
+  border-bottom: 1px solid transparent;
+  transition: border-color .15s;
+}
+.evolution-title-cell a:visited { color: var(--accent); }
+.evolution-title-cell a:hover { border-bottom-color: currentColor; }
+.evolution-title-cell a:focus-visible {
+  outline: none;
+  border-radius: 1px;
+  background: var(--green-soft);
+}
+.evolution-title-cell a::after {
+  content: "↗";
+  display: inline-block;
+  margin-left: 3px;
+  font-size: 10px;
+  opacity: .55;
+}
 .evolution-body:has(.evolution-empty) {
   display: flex;
   align-items: center;
