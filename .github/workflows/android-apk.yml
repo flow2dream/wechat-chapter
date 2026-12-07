@@ -8,9 +8,10 @@ on:
   # 也可以手动点「Run workflow」，随时重新出 APK
   workflow_dispatch:
 
-# 打 tag 时需要 contents: write 来创建 GitHub Release；普通 push 只读
+# artifact upload + GitHub Release 创建都需要 contents 权限；
+# 动态 ${表达式} 在 permissions 里不支持，所以统一给 write（push 分支时也不会真的写仓库）
 permissions:
-  contents: ${{ startsWith(github.ref, 'refs/tags/') && 'write' || 'read' }}
+  contents: write
 
 concurrency:
   group: android-apk-${{ github.ref }}
