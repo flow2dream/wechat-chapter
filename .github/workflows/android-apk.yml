@@ -89,8 +89,8 @@ jobs:
         id: apk-info
         run: |
           APKSRC=$(find android/app/build/outputs/apk/debug -name '*.apk' | head -1)
-          VERSION=${GITHUB_REF_NAME#refs/tags/v}
-          if [ "$VERSION" = "$GITHUB_REF_NAME" ]; then VERSION="dev-${GITHUB_SHA:0:7}"; fi
+          VERSION=${GITHUB_REF_NAME#v}
+          if [ -z "$VERSION" ]; then VERSION="dev-${GITHUB_SHA:0:7}"; fi
           APKDST="android/app/build/outputs/apk/debug/wechat-chapter-v${VERSION}-debug.apk"
           cp "$APKSRC" "$APKDST"
           echo "path=$APKDST" >> "$GITHUB_OUTPUT"
@@ -110,7 +110,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
-          name: 稿序数据台 v${{ github.ref_name }} · Android App
+          name: 稿序数据台 ${{ github.ref_name }} · Android App
           body: |
             ## 📱 稿序数据台 · Android App 壳
             - **版本**：${{ github.ref_name }}
