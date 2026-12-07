@@ -3,6 +3,7 @@ import { niceScale, splitTrendSegments } from './wechat-chart.js';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { BookOpenText, Clock3, Eye, Heart, Share2, TrendingUp, LoaderCircle } from 'lucide-react';
 import { metricDefinitions, metricSummary } from './wechat-metrics.js';
+import { resolveApiUrl } from './lib/api-base.js';
 
 const number = value => value === null || value === undefined ? '—' : value.toLocaleString('zh-CN');
 const date = time => new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric' }).format(new Date(time));
@@ -22,7 +23,7 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
   useEffect(() => {
     const controller = new AbortController();
     setDaily([]); setError(''); setLoading(true);
-    fetch('/api/wechat/daily', { signal: controller.signal })
+    fetch(resolveApiUrl('/api/wechat/daily'), { signal: controller.signal })
       .then(async response => { if (!response.ok) throw new Error('趋势数据加载失败'); return response.json(); })
       .then(data => { if (!controller.signal.aborted) setDaily(data); })
       .catch(error => { if (!controller.signal.aborted) setError(error.message); })
