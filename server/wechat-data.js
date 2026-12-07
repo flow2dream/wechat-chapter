@@ -108,14 +108,19 @@ const sorters = {
     || timeValue(right.publishedAt) - timeValue(left.publishedAt),
 };
 
-export function listWechatArticles(store, { query = '', pageType = '', accountId = '', sort = 'published', minReads = 0, limit = 20, offset = 0 } = {}) {
+export function listWechatArticles(store, { query = '', pageType = '', accountId = '', sort = 'published', minReads = 0, limit = 20, offset = 0, days = 0 } = {}) {
   const records = store.wechatContentRecords({
     accountId: String(accountId ?? '').slice(0, 128),
     pageType: ['published', 'drafts', 'analytics'].includes(pageType) ? pageType : '',
     query: String(query ?? '').trim().slice(0, 200),
   });
   const all = records.map(toArticleCard);
-  const visible = minReads > 0 ? all.filter(item => (item.reads ?? item.readers ?? 0) >= minReads) : all;
+  // days > 0 时只保留最近 N 天发布的文章（无发布时间的沉底，不会进入窗口）。
+  const windowDays = Math.max(0, Math.min(3650, Number(days) || 0));
+  const windowed = windowDays > 0
+    ? all.filter(item => timeValue(item.publishedAt) >= Date.now() - windowDays * 86400000)
+    : all;
+  const visible = minReads > 0 ? windowed.filter(item => (item.reads ?? item.readers ?? 0) >= minReads) : windowed;
   const visibleIds = new Set(visible.map(item => item.id));
   const filtered = records.filter(record => visibleIds.has(record.id));
   const sorter = sorters[sort] ?? sorters.published;

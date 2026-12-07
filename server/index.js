@@ -60,9 +60,10 @@ const apiBase = `http://127.0.0.1:${port}`;
 const publicBase = String(process.env.PUBLIC_BASE_URL || apiBase).replace(/\/$/, '');
 const dataDir = resolve(process.env.DATA_DIR ?? 'data');
 const articleEvolution = createArticleEvolutionStore(dataDir, {
-  listPublished: ({ limit = 10 } = {}) => listWechatArticles(store, {
+  listPublished: ({ days = 7, limit = 200 } = {}) => listWechatArticles(store, {
     pageType: 'published',
     sort: 'published',
+    days,
     limit,
   }),
 });
@@ -440,6 +441,7 @@ app.get('/api/wechat/articles', (request, response) => {
       minReads: Number(request.query.minReads ?? 0),
       limit: Number(request.query.limit ?? 20),
       offset: Number(request.query.offset ?? 0),
+      days: Number(request.query.days ?? 0),
     }));
   } catch (error) {
     return response.status(400).json({ error: error.message });
@@ -815,7 +817,7 @@ function saveWechatCollection(payload) {
   logger.info('wechat', '公众号数据已保存', `${aggregate.itemCount} 条 · 新增 ${aggregate.insertedCount} · 更新 ${aggregate.updatedCount}`);
   // 采集落库后刷新进化记忆近作快照指标，避免 Agent / 页面仍读到旧数
   try {
-    const refreshed = articleEvolution.refreshPublishedFromLive({ limit: 10 });
+    const refreshed = articleEvolution.refreshPublishedFromLive({ days: 7 });
     if (refreshed) logger.info('wechat', '近作快照已按最新采集刷新', `${refreshed.items?.length ?? 0} 篇`);
   } catch (error) {
     logger.warn('wechat', '近作快照刷新失败', error.message || String(error));

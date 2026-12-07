@@ -13,7 +13,8 @@
 ```json
 {
   "syncedAt": "2026-12-03 16:40 Asia/Shanghai",
-  "source": "wechat_list_articles pageType=published sort=published limit=10",
+  "source": "wechat_list_articles pageType=published sort=published days=7",
+  "days": 7,
   "baseline": {
     "medianReads": 120,
     "medianLikes": 2,
@@ -36,7 +37,7 @@
 }
 ```
 
-说明：服务端写入时会用本机已采集的最新 `reads`/`likes` 等覆盖你传入的数值，**`note` / `baseline` 仍保留**。也可 `fromLive=true` 直接按本机最新已发表文章生成快照。
+说明：近作快照按 **`days`（默认 7）** 取最近 N 天发布的文章，不再固定最近 10 篇；服务端写入时会用本机已采集的最新 `reads`/`likes` 等覆盖你传入的数值，**`note` / `baseline` 仍保留**。也可 `fromLive=true` 直接按本机最近 7 天已发表文章生成快照。
 
 ## 2. `wechat_save_evolution_analysis`
 
@@ -50,7 +51,7 @@
 ```markdown
 # 近作表现复盘
 - 分析时刻：YYYY-MM-DD HH:mm（Asia/Shanghai）
-- 样本：近 N 篇（已 wechat_save_published_memory）
+- 样本：最近 7 天发布（已 wechat_save_published_memory，默认 days=7）
 
 ## 基准
 - 阅读中位/均值：…
@@ -75,7 +76,7 @@
 ```markdown
 ## YYYY-MM-DD HH:mm
 ### 样本摘要
-- 近作 N 篇；偏低：…
+- 近 7 天 N 篇；偏低：…
 ### 原因
 - …
 ### 进化要点
