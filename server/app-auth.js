@@ -121,12 +121,12 @@ export function readSessionToken(request) {
   return String(cookies[SESSION_COOKIE] ?? '').trim();
 }
 
-export function sessionCookieOptions({ secure = false, maxAgeMs = SESSION_TTL_MS, clear = false } = {}) {
+export function sessionCookieOptions({ secure = false, sameSite = 'Lax', maxAgeMs = SESSION_TTL_MS, clear = false } = {}) {
   const parts = [
     `${SESSION_COOKIE}=${clear ? '' : '{token}'}`,
     'Path=/',
     'HttpOnly',
-    'SameSite=Lax',
+    `SameSite=${sameSite}`,
   ];
   if (secure) parts.push('Secure');
   if (clear) parts.push('Max-Age=0');
@@ -134,20 +134,38 @@ export function sessionCookieOptions({ secure = false, maxAgeMs = SESSION_TTL_MS
   return parts;
 }
 
-export function formatSessionCookie(token, { secure = false, maxAgeMs = SESSION_TTL_MS } = {}) {
-  return sessionCookieOptions({ secure, maxAgeMs })
+export function formatSessionCookie(token, { secure = false, sameSite = 'Lax', maxAgeMs = SESSION_TTL_MS } = {}) {
+  return sessionCookieOptions({ secure, sameSite, maxAgeMs })
     .map(part => (part.includes('{token}') ? part.replace('{token}', encodeURIComponent(token)) : part))
     .join('; ');
 }
 
-export function clearSessionCookie({ secure = false } = {}) {
-  return sessionCookieOptions({ secure, clear: true }).join('; ');
+export function clearSessionCookie({ secure = false, sameSite = 'Lax' } = {}) {
+  return sessionCookieOptions({ secure, sameSite, clear: true }).join('; ');
 }
 
 export function requestWantsSecureCookie(request, publicBase = '') {
   if (String(publicBase).startsWith('https://')) return true;
   const proto = String(request?.get?.('x-forwarded-proto') ?? request?.headers?.['x-forwarded-proto'] ?? '').split(',')[0].trim();
   return proto === 'https' || Boolean(request?.secure);
+}
+
+/**
+ * 判断本次请求是否需要跨站 Cookie。
+ * 带 Origin 且 Origin host ≠ 当前站点 host → 跨站（Capacitor App / 第三方客户端）。
+ * 跨站时 Cookie 必须 SameSite=None; Secure，否则 Chrome/WebView 直接拒收。
+ */
+export function requestWantsCrossSiteCookie(request, publicBase = '') {
+  const origin = String(request?.headers?.['origin'] ?? '').trim();
+  if (!origin) return false;
+  let originHost;
+  try { originHost = new URL(origin).host.toLowerCase(); } catch { return true; }
+  let siteHost;
+  try {
+    if (publicBase) siteHost = new URL(publicBase).host.toLowerCase();
+    else siteHost = String(request?.headers?.host ?? '').split(':')[0].toLowerCase();
+  } catch { return true; }
+  return Boolean(originHost) && originHost !== siteHost;
 }
 
 function throttleError(blocked) {
@@ -264,7 +282,7 @@ export function createAuthService({
     };
   };
 
-  const login = (candidate, { secure = false, clientKey = '', throttle = true } = {}) => {
+  const login = (candidate, { secure = false, sameSite = 'Lax', clientKey = '', throttle = true } = {}) => {
     if (!state.enabled) return { ok: true, ...snapshot(), cookie: null };
     if (throttle) {
       const locked = blocked(clientKey);
@@ -286,14 +304,14 @@ export function createAuthService({
       authenticated: true,
       username,
       hasPassword: true,
-      cookie: formatSessionCookie(token, { secure }),
+      cookie: formatSessionCookie(token, { secure, sameSite }),
     };
   };
 
-  const logout = (request, { secure = false } = {}) => {
+  const logout = (request, { secure = false, sameSite = 'Lax' } = {}) => {
     const token = readSessionToken(request);
     if (token) sessions.delete(token);
-    return { ok: true, cookie: clearSessionCookie({ secure }), ...snapshot() };
+    return { ok: true, cookie: clearSessionCookie({ secure, sameSite }), ...snapshot() };
   };
 
   const setPassword = (nextPassword, { currentPassword = '', revokeOtherSessions = true, keepToken = '' } = {}) => {
