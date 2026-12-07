@@ -4,6 +4,12 @@ release/
 data/
 .app-data-key
 .env
+.env.local
+.env.capacitor.local
+
+# Capacitor 原生工程（本地生成，不入库；CI/CD 按需生成）
+android/
+ios/
 .DS_Store
 .agent-teams/
 .cache/

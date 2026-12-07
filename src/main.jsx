@@ -9,6 +9,7 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import './styles.css';
 import WechatAnalytics from './WechatAnalytics.jsx';
+import { resolveApiUrl } from './lib/api-base.js';
 
 const sanitizeHtml = html => DOMPurify.sanitize(html, { ADD_ATTR: ['target'], ADD_TAGS: ['img'], ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|\/api\/media\/|data:image\/)/i });
 
@@ -67,7 +68,7 @@ function skillFileLabel(path) {
 }
 
 async function api(path, options = {}) {
-  const response = await fetch(`/api${path}`, {
+  const response = await fetch(resolveApiUrl(`/api${path}`), {
     ...options,
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', ...(options.headers ?? {}) },
@@ -372,7 +373,7 @@ function App({ onAuthChange } = {}) {
         ...(days ? { days: String(days) } : {}),
         limit: limit == null ? 'all' : String(limit),
       });
-      const response = await fetch(`/api/wechat/import?${params.toString()}`, {
+      const response = await fetch(resolveApiUrl(`/api/wechat/import?${params.toString()}`), {
         credentials: 'same-origin',
         method: 'POST',
         headers: { 'Content-Type': 'application/octet-stream' },
@@ -732,7 +733,7 @@ function ReviewPage({ notify, onOpenSettings, active = true }) {
     if (!file) return;
     setCoverBusy(true); setError('');
     try {
-      const response = await fetch(`/api/wechat/cover?name=${encodeURIComponent(file.name)}`, {
+      const response = await fetch(resolveApiUrl(`/api/wechat/cover?name=${encodeURIComponent(file.name)}`), {
         credentials: 'same-origin',
         method: 'POST',
         headers: { 'Content-Type': file.type || 'application/octet-stream' },
@@ -761,7 +762,7 @@ function ReviewPage({ notify, onOpenSettings, active = true }) {
     if (!file) return;
     setCoverBusy(true); setError('');
     try {
-      const response = await fetch(`/api/media?name=${encodeURIComponent(file.name)}`, {
+      const response = await fetch(resolveApiUrl(`/api/media?name=${encodeURIComponent(file.name)}`), {
         credentials: 'same-origin',
         method: 'POST',
         headers: { 'Content-Type': file.type || 'application/octet-stream' },
@@ -1239,7 +1240,7 @@ function MediaPage({ notify }) {
     if (!file) return;
     setBusy('upload'); setError('');
     try {
-      const response = await fetch(`/api/wechat/cover?name=${encodeURIComponent(file.name)}`, {
+      const response = await fetch(resolveApiUrl(`/api/wechat/cover?name=${encodeURIComponent(file.name)}`), {
         credentials: 'same-origin',
         method: 'POST',
         headers: { 'Content-Type': file.type || 'application/octet-stream' },
@@ -1263,7 +1264,7 @@ function MediaPage({ notify }) {
     if (!file) return;
     setBusy('upload'); setError('');
     try {
-      const response = await fetch(`/api/media?name=${encodeURIComponent(file.name)}`, {
+      const response = await fetch(resolveApiUrl(`/api/media?name=${encodeURIComponent(file.name)}`), {
         credentials: 'same-origin',
         method: 'POST',
         headers: { 'Content-Type': file.type || 'application/octet-stream' },
@@ -1688,7 +1689,7 @@ function MigrationSection({ notify }) {
     setError('');
     setResult(null);
     try {
-      const response = await fetch('/api/migration/import', {
+      const response = await fetch(resolveApiUrl('/api/migration/import'), {
         credentials: 'same-origin',
         method: 'POST',
         headers: { 'Content-Type': 'application/zip' },
