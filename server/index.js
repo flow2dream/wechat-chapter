@@ -44,6 +44,27 @@ app.use((_request, response, next) => {
   response.set('Referrer-Policy', 'no-referrer');
   next();
 });
+// 零依赖 CORS 中间件：Android App WebView / 任意跨域客户端访问 /api/* 都能过
+//（Web 版同源本来就不受影响；这里只对非同源加头）
+app.use((request, response, next) => {
+  const origin = request.headers.origin;
+  // 只对带 Origin 的请求（即浏览器跨域）加 CORS 头，避免对爬虫/内部请求多此一举
+  if (origin) {
+    response.set('Access-Control-Allow-Origin', origin);
+    response.set('Vary', 'Origin');
+    response.set('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
+    response.set('Access-Control-Allow-Headers', request.headers['access-control-request-headers'] ?? 'Content-Type, Authorization, X-Requested-With');
+    response.set('Access-Control-Expose-Headers', 'Content-Disposition');
+    response.set('Access-Control-Allow-Credentials', 'true');
+    response.set('Access-Control-Max-Age', '86400');
+  }
+  if (request.method === 'OPTIONS') {
+    // 预检请求：204 No Content + 所有 Allow 头，不走后续路由
+    response.status(204).end();
+    return;
+  }
+  next();
+});
 const logger = createLogger({ store });
 const here = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(here, '..');
