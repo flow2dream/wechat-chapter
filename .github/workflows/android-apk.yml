@@ -39,14 +39,12 @@ jobs:
           node-version: '24'
           cache: npm
 
-      - name: Setup JDK 17（Gradle 必需）
+      - name: Setup JDK 21（Capacitor v9 + AGP 8.7 要求 Java 21）
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
-          # 这里不要开 cache: gradle —— setup-java 会在 checkout 后立即找 gradle-wrapper.properties，
-          # 而 android/ 里的文件在刚 checkout 时已经在了（我们入库了），但它还是会提前做 glob 匹配
-          # 导致首次 checkout 无 android 时直接报错。关掉 cache，后续 setup-android 里的 Gradle 会自己拉依赖。
+          java-version: '21'
+          # 不要开 cache: gradle —— 首次 checkout 时 setup-java 会提前 glob 找 gradle 文件导致失败
 
       - name: Setup Android SDK（runner 已预装 /usr/local/lib/android/sdk）
         run: |
