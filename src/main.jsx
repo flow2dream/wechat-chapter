@@ -9,7 +9,7 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import './styles.css';
 import WechatAnalytics from './WechatAnalytics.jsx';
-import { resolveApiUrl } from './lib/api-base.js';
+import { resolveApiUrl, authHeaders, setSessionToken, clearSessionToken } from './lib/api-base.js';
 
 const sanitizeHtml = html => DOMPurify.sanitize(html, { ADD_ATTR: ['target'], ADD_TAGS: ['img'], ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|\/api\/media\/|data:image\/)/i });
 
@@ -71,7 +71,7 @@ async function api(path, options = {}) {
   const response = await fetch(resolveApiUrl(`/api${path}`), {
     ...options,
     credentials: 'include',
-    headers: { 'Content-Type': 'application/json', ...(options.headers ?? {}) },
+    headers: { 'Content-Type': 'application/json', ...authHeaders(), ...(options.headers ?? {}) },
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
   const data = await response.json().catch(() => ({}));
@@ -93,6 +93,8 @@ function LoginPage({ onSuccess }) {
     setBusy(true); setError('');
     try {
       const data = await api('/auth/login', { method: 'POST', body: { password } });
+      // App：cookie 会被 WebView 拒收，改用 Bearer token 维持会话
+      setSessionToken(data.sessionToken);
       onSuccess?.(data);
     } catch (err) {
       setError(err.message || '登录失败');
@@ -376,7 +378,7 @@ function App({ onAuthChange } = {}) {
       const response = await fetch(resolveApiUrl(`/api/wechat/import?${params.toString()}`), {
         credentials: 'include',
         method: 'POST',
-        headers: { 'Content-Type': 'application/octet-stream' },
+        headers: { 'Content-Type': 'application/octet-stream', ...authHeaders() },
         body: file,
       });
       const data = await response.json().catch(() => ({}));
@@ -736,7 +738,7 @@ function ReviewPage({ notify, onOpenSettings, active = true }) {
       const response = await fetch(resolveApiUrl(`/api/wechat/cover?name=${encodeURIComponent(file.name)}`), {
         credentials: 'include',
         method: 'POST',
-        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        headers: { 'Content-Type': file.type || 'application/octet-stream', ...authHeaders() },
         body: file,
       });
       const result = await response.json().catch(() => ({}));
@@ -765,7 +767,7 @@ function ReviewPage({ notify, onOpenSettings, active = true }) {
       const response = await fetch(resolveApiUrl(`/api/media?name=${encodeURIComponent(file.name)}`), {
         credentials: 'include',
         method: 'POST',
-        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        headers: { 'Content-Type': file.type || 'application/octet-stream', ...authHeaders() },
         body: file,
       });
       const result = await response.json().catch(() => ({}));
@@ -1243,7 +1245,7 @@ function MediaPage({ notify }) {
       const response = await fetch(resolveApiUrl(`/api/wechat/cover?name=${encodeURIComponent(file.name)}`), {
         credentials: 'include',
         method: 'POST',
-        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        headers: { 'Content-Type': file.type || 'application/octet-stream', ...authHeaders() },
         body: file,
       });
       const result = await response.json().catch(() => ({}));
@@ -1267,7 +1269,7 @@ function MediaPage({ notify }) {
       const response = await fetch(resolveApiUrl(`/api/media?name=${encodeURIComponent(file.name)}`), {
         credentials: 'include',
         method: 'POST',
-        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        headers: { 'Content-Type': file.type || 'application/octet-stream', ...authHeaders() },
         body: file,
       });
       const result = await response.json().catch(() => ({}));
@@ -1692,7 +1694,7 @@ function MigrationSection({ notify }) {
       const response = await fetch(resolveApiUrl('/api/migration/import'), {
         credentials: 'include',
         method: 'POST',
-        headers: { 'Content-Type': 'application/zip' },
+        headers: { 'Content-Type': 'application/zip', ...authHeaders() },
         body: file,
       });
       const data = await response.json().catch(() => ({}));
@@ -1773,6 +1775,7 @@ function AccessPasswordSection({ notify, onAuthChange }) {
     setBusy('logout'); setError('');
     try {
       const data = await api('/auth/logout', { method: 'POST', body: {} });
+      clearSessionToken();
       notify?.('已退出访问');
       onAuthChange?.({ ...data, authenticated: false, authRequired: Boolean(data.hasPassword) });
     } catch (err) {

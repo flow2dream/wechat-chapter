@@ -197,6 +197,9 @@ app.post('/api/auth/login', (request, response) => {
       authenticated: result.authenticated,
       username: result.username,
       hasPassword: result.hasPassword,
+      // Capacitor App 用：Android WebView 默认拒绝第三方 cookie，
+      // App 改为 localStorage 存此 token，后续请求带 Authorization: Bearer 头。
+      sessionToken: result.token ?? null,
     });
   } catch (error) {
     if (error.code === 'AUTH_THROTTLED') return sendThrottled(response, error);
