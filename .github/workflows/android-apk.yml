@@ -1,15 +1,16 @@
 name: Android APK Build
 
 on:
-  # PR #108 合并到 main 后，这条工作流会自动触发
+  # PR #108 合并到 main 后，这条工作流会自动触发（出 artifact 给 Actions 页面下载）
   push:
     branches: [main, feat/capacitor-mobile-app]
+    tags: ['v*']   # 打 tag 时自动发 GitHub Release + 挂 APK
   # 也可以手动点「Run workflow」，随时重新出 APK
   workflow_dispatch:
 
-# 只上传 artifact（APK 给用户下载），不需要写仓库
+# 打 tag 时需要 contents: write 来创建 GitHub Release；普通 push 只读
 permissions:
-  contents: read
+  contents: ${{ startsWith(github.ref, 'refs/tags/') && 'write' || 'read' }}
 
 concurrency:
   group: android-apk-${{ github.ref }}
@@ -25,9 +26,12 @@ env:
 
 jobs:
   build_apk:
-    name: 构建 APK（debug）
+    name: 构建 Android APK（debug）
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      apk_path: ${{ steps.apk-info.outputs.path }}
+      apk_size: ${{ steps.apk-info.outputs.size }}
 
     steps:
       - name: Checkout
@@ -44,33 +48,24 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-          # 不要开 cache: gradle —— 首次 checkout 时 setup-java 会提前 glob 找 gradle 文件导致失败
+          # 不要开 cache: gradle —— setup-java 会提前 glob 找 gradle 文件，首次 checkout 可能失败
 
       - name: Setup Android SDK（runner 已预装 /usr/local/lib/android/sdk）
         run: |
-          # ubuntu-latest GitHub runner 已自带 Android SDK：
-          #   ANDROID_HOME=/usr/local/lib/android/sdk
-          #   ANDROID_SDK_ROOT 同上
-          #   包含 cmdline-tools、platform-tools、platforms;android-34、build-tools;34.0.0
+          # ubuntu-latest GitHub runner 已自带 Android SDK
           echo "ANDROID_HOME=$ANDROID_HOME"
           ls "$ANDROID_HOME"
-          # Gradle 会优先读 android/local.properties 里的 sdk.dir，写进去省得它自己找
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > android/local.properties
-          cat android/local.properties
-          # 接受 SDK 许可证（某些新版本 SDK 需要这个）
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses 2>/dev/null || true
 
       - name: Verify node:sqlite
-        run: |
-          node --version
-          node -e "import('node:sqlite').then(() => console.log('node:sqlite OK')).catch((err) => { console.error(err); process.exit(1); })"
+        run: node --version && node -e "import('node:sqlite').then(() => console.log('node:sqlite OK'))"
 
       - name: Install dependencies
         run: npm ci
 
       - name: Write Capacitor env file（指向线上后端）
         run: |
-          # Vite mode=capacitor 时读 .env.capacitor.local，优先级高于 .env
           printf 'VITE_API_BASE=%s\n' "$VITE_API_BASE" > .env.capacitor.local
           cat .env.capacitor.local
 
@@ -89,25 +84,42 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
 
+      - name: Rename and record APK info
+        id: apk-info
+        run: |
+          APKSRC=$(find android/app/build/outputs/apk/debug -name '*.apk' | head -1)
+          VERSION=${GITHUB_REF_NAME#refs/tags/v}
+          if [ "$VERSION" = "$GITHUB_REF_NAME" ]; then VERSION="dev-${GITHUB_SHA:0:7}"; fi
+          APKDST="android/app/build/outputs/apk/debug/wechat-chapter-v${VERSION}-debug.apk"
+          cp "$APKSRC" "$APKDST"
+          echo "path=$APKDST" >> "$GITHUB_OUTPUT"
+          echo "size=$(stat -c%s "$APKDST")" >> "$GITHUB_OUTPUT"
+          ls -lh "$APKDST"
+
       - name: Upload debug APK as artifact
         uses: actions/upload-artifact@v4
         with:
           name: wechat-chapter-debug-apk
-          path: android/app/build/outputs/apk/debug/*.apk
-          retention-days: 30
+          path: ${{ steps.apk-info.outputs.path }}
+          retention-days: 90
           if-no-files-found: error
 
-      # GitHub Release（可选：tag v* 时自动发 release + 挂 APK）
-      # 首次先不启用，等 PR #108 合并、debug APK 真机验证 OK 后再加。
-      # 届时只需把 push trigger 加 tags: ['v*']，然后加下面这个 step：
-      #
-      # - name: Create GitHub Release + attach APK
-      #   if: startsWith(github.ref, 'refs/tags/v')
-      #   uses: softprops/action-gh-release@v2
-      #   with:
-      #     body: |
-      #       📱 **稿序数据台 v${{ github.ref_name }} · Android App 壳**
-      #       - 基于 Capacitor 9 + WebView
-      #       - 直连 https://bangnote.cn 后端（采集/SQLite/MCP 跑在服务器上）
-      #       - 权限：网络访问（Internet）
-      #     files: android/app/build/outputs/apk/release/*.apk
+      - name: Create GitHub Release + attach APK（tag 时）
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: 稿序数据台 v${{ github.ref_name }} · Android App
+          body: |
+            ## 📱 稿序数据台 · Android App 壳
+            - **版本**：${{ github.ref_name }}
+            - **构建**：${{ github.sha }}（${{ github.run_number }}）
+            - **技术栈**：Capacitor 9 + WebView（壳内直连后端）
+            - **后端**：https://bangnote.cn （采集/SQLite/MCP 跑在服务器上）
+            - **权限**：网络访问（Internet）
+            - **类型**：Debug 签名包（真机可装，不可上架应用商店）
+
+            > 后续加入 release 签名证书后，这里会替换成正式签名的 APK。
+          files: ${{ steps.apk-info.outputs.path }}
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}   # 带 - 的版本（如 v2.1.62-beta.1）自动 prerelease
