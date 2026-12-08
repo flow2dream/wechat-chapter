@@ -1,21 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Check, ChevronLeft, Download, FileText, LayoutDashboard, RefreshCw, Search } from 'lucide-react';
 import './app.css';
 import frontendMeta from './version.json';
 import { authHeaders, clearSessionToken, resolveApiUrl, setSessionToken } from '../lib/api-base.js';
 
 const FRONTEND_VERSION = String(frontendMeta.version || '0.0.0');
 const TABS = [
-  ['home', '概览', 'M4 12h16M4 18h10M4 6h16'],
-  ['articles', '文章', 'M6 4h9l5 5v11H6zM15 4v5h5M8 13h8M8 17h6'],
-  ['review', '审核', 'M5 12l4 4 10-10'],
-  ['collect', '采集', 'M12 4v10M8 10l4 4 4-4M5 19h14'],
-  ['update', '更新', 'M12 5v8M8 9l4-4 4 4M6 19h12'],
+  ['home', '概览', LayoutDashboard],
+  ['articles', '文章', FileText],
+  ['review', '审核', Check],
+  ['collect', '采集', Download],
+  ['update', '更新', RefreshCw],
 ];
-
-function Icon({ d }) {
-  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
-}
 
 async function api(path, options = {}) {
   const response = await fetch(resolveApiUrl(`/api${path}`), {
@@ -71,6 +68,13 @@ function compareVersion(left, right) {
   return 0;
 }
 
+function Screen({ children, dock = null }) {
+  return <div className="app-screen">
+    <div className="app-screen-scroll">{children}</div>
+    {dock}
+  </div>;
+}
+
 function LoginScreen({ onSuccess }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -89,36 +93,47 @@ function LoginScreen({ onSuccess }) {
       setBusy(false);
     }
   };
-  return <div className="app-gate"><form className="app-login" onSubmit={submit}>
-    <h1>稿序</h1>
-    <p>App 使用自己的页面。输入访问密码后查看数据；更新只替换这套前端，依据 GitHub Release。</p>
-    <label className="app-field">访问密码
-      <input type="password" value={password} autoFocus onChange={event => setPassword(event.target.value)} />
-    </label>
-    {error ? <p className="app-error">{error}</p> : null}
-    <button className="app-btn primary" type="submit" disabled={busy || !password}>{busy ? '正在进入…' : '进入'}</button>
-  </form></div>;
+  return <form className="app-gate" onSubmit={submit}>
+    <div className="app-gate-copy">
+      <p className="app-kicker">稿序</p>
+      <h1>先看数据，再处理稿件</h1>
+      <p>输入访问密码。页面只属于这个 App。</p>
+    </div>
+    <div className="app-gate-form">
+      <label className="app-field">访问密码
+        <input type="password" value={password} autoFocus onChange={event => setPassword(event.target.value)} placeholder="至少 8 位" />
+      </label>
+      {error ? <p className="app-error">{error}</p> : null}
+      <button className="app-btn primary" type="submit" disabled={busy || !password}>{busy ? '正在进入…' : '进入'}</button>
+    </div>
+  </form>;
 }
 
-function HomePage() {
+function HomePage({ onOpen }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   useEffect(() => {
     api('/overview?days=30').then(setData).catch(err => setError(err.message));
   }, []);
-  if (error) return <p className="app-error">{error}</p>;
-  if (!data) return <p className="app-empty">正在读取概览…</p>;
-  return <>
-    <div className="app-hero">
-      <span>累计阅读</span>
-      <strong>{formatCount(data.metrics?.reads?.value)}</strong>
-    </div>
+  if (error) return <Screen><p className="app-error">{error}</p></Screen>;
+  if (!data) return <Screen><p className="app-empty">正在读取概览…</p></Screen>;
+  const reads = data.metrics?.reads?.value;
+  const empty = !(data.publishedArticles || data.totalArticles);
+  return <Screen dock={<div className="app-dock">
+    <button className="app-btn primary" type="button" onClick={() => onOpen(empty ? 'collect' : 'articles')}>{empty ? '去采集' : '看文章'}</button>
+  </div>}>
+    <p className="app-kicker">累计阅读</p>
+    <p className="app-hero-value">{formatCount(reads)}</p>
     <div className="app-metrics">
-      <div className="app-metric"><span>文章</span><strong>{formatCount(data.publishedArticles ?? 0)}</strong></div>
-      <div className="app-metric"><span>近 30 天</span><strong>{formatCount(data.recent?.articles ?? 0)}</strong></div>
-      <div className="app-metric"><span>最近采集</span><strong style={{ fontSize: 14 }}>{formatWhen(data.latestCapturedAt)}</strong></div>
+      <div className="app-metric"><strong>{formatCount(data.publishedArticles ?? 0)}</strong><span>文章</span></div>
+      <div className="app-metric"><strong>{formatCount(data.recent?.articles ?? 0)}</strong><span>近 30 天</span></div>
+      <div className="app-metric"><strong>{formatWhen(data.latestCapturedAt)}</strong><span>最近采集</span></div>
     </div>
-  </>;
+    {empty ? <div className="app-empty-card">
+      <strong>还没有文章</strong>
+      <p>先在网页完成公众号扫码，再回到这里开始采集。文章和阅读数会出现在概览里。</p>
+    </div> : <p className="app-note">数字来自最近一次采集。微信后台的统计会有延迟。</p>}
+  </Screen>;
 }
 
 function ArticlesPage() {
@@ -126,33 +141,47 @@ function ArticlesPage() {
   const [items, setItems] = useState([]);
   const [picked, setPicked] = useState(null);
   const [error, setError] = useState('');
+  const [ready, setReady] = useState(false);
   useEffect(() => {
     const handle = setTimeout(() => {
       api(`/wechat/articles?limit=50&sort=published&q=${encodeURIComponent(query)}`)
         .then(data => setItems(data.items || []))
-        .catch(err => setError(err.message));
+        .catch(err => setError(err.message))
+        .finally(() => setReady(true));
     }, 200);
     return () => clearTimeout(handle);
   }, [query]);
   if (picked) {
-    return <article className="app-card">
-      <button className="app-back" type="button" onClick={() => setPicked(null)}>返回列表</button>
+    return <Screen>
+      <button className="app-back" type="button" onClick={() => setPicked(null)}><ChevronLeft size={18} />返回</button>
       <h2>{picked.title || '无标题'}</h2>
-      <p className="app-note">{picked.author || '未署名'} · {formatWhen(picked.publishedAt)} · 阅读 {formatCount(picked.reads)} · 点赞 {formatCount(picked.likes)}</p>
+      <p className="app-note">{picked.author || '未署名'} · {formatWhen(picked.publishedAt)}</p>
+      <div className="app-metrics">
+        <div className="app-metric"><strong>{formatCount(picked.reads)}</strong><span>阅读</span></div>
+        <div className="app-metric"><strong>{formatCount(picked.likes)}</strong><span>点赞</span></div>
+        <div className="app-metric"><strong>{formatCount(picked.shares)}</strong><span>分享</span></div>
+      </div>
       <p className="app-preview">{picked.summary || '这篇没有摘要。'}</p>
-    </article>;
+    </Screen>;
   }
-  return <>
-    <input className="app-search" aria-label="搜索文章" placeholder="搜索标题" value={query} onChange={event => setQuery(event.target.value)} />
+  return <Screen>
+    <label className="app-search">
+      <Search size={16} />
+      <input aria-label="搜索文章" placeholder="搜索标题" value={query} onChange={event => setQuery(event.target.value)} />
+    </label>
     {error ? <p className="app-error">{error}</p> : null}
+    {!query && items.length ? <p className="app-kicker">最近文章</p> : null}
     <div className="app-list">
       {items.length ? items.map(item => <button className="app-row" type="button" key={item.id} onClick={() => setPicked(item)}>
         <strong>{item.title || '无标题'}</strong>
         <small>{item.author || '未署名'} · {formatWhen(item.publishedAt)}</small>
         <em>{formatCount(item.reads)}</em>
-      </button>) : <p className="app-empty">没有文章</p>}
+      </button>) : <div className="app-empty-card">
+        <strong>{query ? '没有匹配的标题' : '还没有文章'}</strong>
+        <p>{ready ? (query ? '换一个词，或清空搜索看最近文章。' : '采集完成后，最近的文章会列在这里。') : '正在读取文章…'}</p>
+      </div>}
     </div>
-  </>;
+  </Screen>;
 }
 
 function ReviewPage() {
@@ -163,6 +192,7 @@ function ReviewPage() {
   const [cover, setCover] = useState('');
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const load = () => api(`/wechat/submissions?status=${status}`)
     .then(next => {
@@ -176,11 +206,13 @@ function ReviewPage() {
   }, []);
   const selected = (data.items || []).find(item => item.id === selectedId) || null;
   useEffect(() => { setCover(selected?.article?.cover || ''); setNote(''); }, [selectedId]);
-  const run = async (path, body) => {
+  const run = async (path, body, success) => {
     setBusy(true);
     setError('');
+    setMessage('');
     try {
       await api(path, { method: 'POST', body });
+      if (success) setMessage(success);
       await load();
     } catch (err) {
       setError(err.message);
@@ -191,11 +223,13 @@ function ReviewPage() {
   const approve = async () => {
     setBusy(true);
     setError('');
+    setMessage('');
     try {
       if (selected && cover && cover !== selected.article?.cover) {
         await api(`/wechat/submissions/${selected.id}`, { method: 'PATCH', body: { cover } });
       }
       await api(`/wechat/submissions/${selected.id}/approve`, { method: 'POST', body: {} });
+      setMessage('已通过，写进草稿箱');
       await load();
     } catch (err) {
       setError(err.message);
@@ -203,18 +237,28 @@ function ReviewPage() {
       setBusy(false);
     }
   };
-  return <>
-    <div className="app-segment">
+  const dock = selected?.status === 'pending' ? <div className="app-dock">
+    <button className="app-btn primary" type="button" disabled={busy || !cover} onClick={approve}>通过</button>
+    <button className="app-btn quiet" type="button" disabled={busy} onClick={() => run(`/wechat/submissions/${selected.id}/reject`, { note }, '已拒绝')}>拒绝</button>
+  </div> : selected ? <div className="app-dock">
+    <button className="app-btn" type="button" disabled={busy} onClick={() => run(`/wechat/submissions/${selected.id}/reopen`, {}, '已退回待审核')}>退回待审核</button>
+  </div> : null;
+  return <Screen dock={dock}>
+    <div className="app-segment" role="tablist" aria-label="审核状态">
       {[['pending', '待审核'], ['uploaded', '已入库'], ['rejected', '已拒绝']].map(([id, label]) => (
-        <button key={id} className={status === id ? 'is-on' : ''} type="button" onClick={() => setStatus(id)}>{label} {data.counts?.[id] ?? ''}</button>
+        <button key={id} className={status === id ? 'is-on' : ''} type="button" onClick={() => setStatus(id)}>{label} {data.counts?.[id] ?? 0}</button>
       ))}
     </div>
+    {message ? <p className="app-success">{message}</p> : null}
     {error ? <p className="app-error">{error}</p> : null}
     {(data.items || []).length ? <label className="app-field">文章
       <select aria-label="选择文章" value={selectedId} onChange={event => setSelectedId(event.target.value)}>
         {data.items.map((item, index) => <option key={item.id} value={item.id}>{`${index + 1}. ${item.article?.title || '无标题'}`}</option>)}
       </select>
-    </label> : <p className="app-empty">这个状态下没有投稿</p>}
+    </label> : <div className="app-empty-card">
+      <strong>这里是空的</strong>
+      <p>换一个状态，或等新的投稿进来。</p>
+    </div>}
     {selected ? <article className="app-card">
       <h2>{selected.article?.title || '无标题'}</h2>
       <p className="app-note">{selected.article?.author || '未署名'} · {formatWhen(selected.createdAt)}</p>
@@ -231,23 +275,19 @@ function ReviewPage() {
           </select>
         </label>
         <label className="app-field">退回原因
-          <input value={note} maxLength={500} onChange={event => setNote(event.target.value)} placeholder="可选" />
+          <input value={note} maxLength={500} onChange={event => setNote(event.target.value)} placeholder="可选，拒绝时会带上" />
         </label>
-        <div className="app-actions">
-          <button className="app-btn primary" type="button" disabled={busy || !cover} onClick={approve}>通过</button>
-          <button className="app-btn quiet" type="button" disabled={busy} onClick={() => run(`/wechat/submissions/${selected.id}/reject`, { note })}>拒绝</button>
-        </div>
-      </> : <div className="app-actions">
-        <button className="app-btn" type="button" disabled={busy} onClick={() => run(`/wechat/submissions/${selected.id}/reopen`, {})}>退回待审核</button>
-      </div>}
+        {!cover ? <p className="app-note">选好封面后才能通过。</p> : null}
+      </> : null}
     </article> : null}
-  </>;
+  </Screen>;
 }
 
 function CollectPage() {
   const [state, setState] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
   const load = () => api('/wechat/browser/status').then(setState).catch(err => setError(err.message));
   useEffect(() => { load(); }, []);
   useEffect(() => {
@@ -258,8 +298,10 @@ function CollectPage() {
   const start = async () => {
     setBusy(true);
     setError('');
+    setMessage('');
     try {
       await api('/wechat/collect', { method: 'POST', body: { pageType: 'published' } });
+      setMessage('采集已开始');
       await load();
     } catch (err) {
       setError(err.message);
@@ -268,13 +310,21 @@ function CollectPage() {
     }
   };
   const collection = state?.collection;
-  return <section className="app-card">
-    <h2>数据采集</h2>
+  const running = collection?.status === 'running';
+  const statusLabel = { idle: '空闲', running: '正在采集', succeeded: '已完成', failed: '失败' }[collection?.status] || (collection?.status || '空闲');
+  return <Screen dock={<div className="app-dock">
+    <button className="app-btn primary" type="button" disabled={busy || running || !state?.loggedIn} onClick={start}>{running ? '采集中…' : '开始采集'}</button>
+  </div>}>
+    <p className="app-kicker">数据采集</p>
+    <h2>{statusLabel}</h2>
     <p className="app-note">{state?.loggedIn ? '公众号后台已登录，可以开始采集。' : '公众号后台未登录。扫码仍在网页端完成。'}</p>
-    <p className="app-note">状态 {collection?.status || 'idle'}{collection?.phase ? ` · ${collection.phase}` : ''} · 已发现 {collection?.items ?? 0}</p>
+    <div className="app-metrics two">
+      <div className="app-metric"><strong>{formatCount(collection?.items ?? 0)}</strong><span>已发现</span></div>
+      <div className="app-metric"><strong>{collection?.phase || '等待'}</strong><span>阶段</span></div>
+    </div>
+    {message ? <p className="app-success">{message}</p> : null}
     {error ? <p className="app-error">{error}</p> : null}
-    <button className="app-btn primary" type="button" disabled={busy || collection?.status === 'running'} onClick={start}>{collection?.status === 'running' ? '采集中…' : '开始采集'}</button>
-  </section>;
+  </Screen>;
 }
 
 function UpdatePage({ onLogout, onAuthError }) {
@@ -319,27 +369,27 @@ function UpdatePage({ onLogout, onAuthError }) {
     }
   };
   const applying = busy === 'apply' || status?.job?.status === 'applying';
-  return <section className="app-card">
-    <h2>按 Release 更新</h2>
-    <p className="app-note">对照 GitHub 最新正式 Release。有 app-frontend.zip 时只替换 App 页面，不重启服务。</p>
-    <div className="app-metrics" style={{ marginTop: 12 }}>
-      <div className="app-metric"><span>正在使用</span><strong style={{ fontSize: 15 }}>v{FRONTEND_VERSION}</strong></div>
-      <div className="app-metric"><span>服务器</span><strong style={{ fontSize: 15 }}>{status?.version ? `v${status.version}` : '—'}</strong></div>
-      <div className="app-metric"><span>Release</span><strong style={{ fontSize: 15 }}>{remote?.tag || '未检查'}</strong></div>
+  return <Screen dock={<div className="app-dock">
+    <button className="app-btn" type="button" disabled={Boolean(busy) || applying} onClick={check}>{busy === 'check' ? '检查中…' : '检查 Release'}</button>
+    {servedIsNewer ? <button className="app-btn primary" type="button" onClick={reloadFrontend}>加载新前端</button> : null}
+    <button className="app-btn primary" type="button" disabled={!status?.canApply || Boolean(busy) || applying} onClick={apply}>{applying ? '更新中…' : '安装前端包'}</button>
+  </div>}>
+    <p className="app-kicker">GitHub Release</p>
+    <h2>{remote?.tag ? `最新 ${remote.tag}` : '还没检查更新'}</h2>
+    <p className="app-note">有 app-frontend.zip 时只替换这个 App 的页面，不重启服务。</p>
+    <div className="app-metrics">
+      <div className="app-metric"><strong>v{FRONTEND_VERSION}</strong><span>正在使用</span></div>
+      <div className="app-metric"><strong>{status?.version ? `v${status.version}` : '—'}</strong><span>服务器</span></div>
+      <div className="app-metric"><strong>{remote?.tag || '未检查'}</strong><span>Release</span></div>
     </div>
-    {status?.job?.phase ? <p className="app-note" style={{ marginTop: 10 }}>{status.job.phase}</p> : null}
+    {status?.job?.phase ? <p className="app-note">{status.job.phase}</p> : null}
     {remote?.notes ? <p className="app-release">{remote.notes}</p> : null}
     {remote?.htmlUrl ? <p className="app-release"><a href={remote.htmlUrl} target="_blank" rel="noreferrer">查看这个 Release</a></p> : null}
     {remote?.apkUrl && !remote.frontendZipUrl ? <p className="app-release"><a href={remote.apkUrl}>下载安装包</a></p> : null}
     {error ? <p className="app-error">{error}</p> : null}
     {status?.reason ? <p className="app-note">{status.reason}</p> : null}
-    <div className="app-actions">
-      <button className="app-btn" type="button" disabled={Boolean(busy) || applying} onClick={check}>{busy === 'check' ? '检查中…' : '检查 Release'}</button>
-      {servedIsNewer ? <button className="app-btn primary" type="button" onClick={reloadFrontend}>加载新前端</button> : null}
-      <button className="app-btn primary" type="button" disabled={!status?.canApply || Boolean(busy) || applying} onClick={apply}>{applying ? '更新中…' : '安装前端包'}</button>
-      <button className="app-btn quiet" type="button" onClick={onLogout}>退出</button>
-    </div>
-  </section>;
+    <button className="app-text" type="button" onClick={onLogout}>退出登录</button>
+  </Screen>;
 }
 
 function AppShell({ onLogout, onAuthError }) {
@@ -348,7 +398,7 @@ function AppShell({ onLogout, onAuthError }) {
   const choose = id => {
     setTab(id);
     window.location.hash = id;
-    const scroller = document.querySelector('.app-body');
+    const scroller = document.querySelector('.app-screen-scroll');
     if (scroller) scroller.scrollTop = 0;
   };
   const title = TABS.find(([id]) => id === tab)?.[1] || '稿序';
@@ -357,16 +407,16 @@ function AppShell({ onLogout, onAuthError }) {
     if (tab === 'review') return <ReviewPage />;
     if (tab === 'collect') return <CollectPage />;
     if (tab === 'update') return <UpdatePage onLogout={onLogout} onAuthError={onAuthError} />;
-    return <HomePage />;
+    return <HomePage onOpen={choose} />;
   }, [tab, onLogout, onAuthError]);
   return <div className="app-root">
     <header className="app-top">
-      <div className="app-mark"><strong>稿序</strong><span>{title}</span></div>
-      <small>v{FRONTEND_VERSION}</small>
+      <strong>稿序</strong>
+      <span>{title}</span>
     </header>
     <main className="app-body">{page}</main>
     <nav className="app-tabs" aria-label="App 导航">
-      {TABS.map(([id, label, icon]) => <button key={id} type="button" className={tab === id ? 'is-on' : ''} onClick={() => choose(id)}><Icon d={icon} />{label}</button>)}
+      {TABS.map(([id, label, Icon]) => <button key={id} type="button" className={tab === id ? 'is-on' : ''} onClick={() => choose(id)}><Icon size={20} strokeWidth={1.8} />{label}</button>)}
     </nav>
   </div>;
 }
@@ -385,7 +435,7 @@ function App() {
     clearSessionToken();
     setAuthed(false);
   };
-  if (!ready) return <p className="app-empty">正在打开 App…</p>;
+  if (!ready) return <p className="app-empty app-boot">正在打开…</p>;
   if (!authed) return <LoginScreen onSuccess={() => setAuthed(true)} />;
   return <AppShell onLogout={logout} onAuthError={() => { clearSessionToken(); setAuthed(false); }} />;
 }
