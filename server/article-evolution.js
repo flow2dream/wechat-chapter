@@ -1,6 +1,6 @@
 // 写稿记忆：落在 DATA_DIR/article-evolution/，跨 Agent / 换机可复用。
 // published-recent 的指标和对照基准以本机最近 N 天已采集文章为准。
-// standing-rules.json 是长期全局规则：人确认后一直生效，Agent 只能提议。
+// standing-rules.json 是长期全局记忆：人确认后一直生效，Agent 只能提议。
 // 进化日志只保留最近 MAX_LOG_ENTRIES 轮措辞观察；结构类复述会被拒绝。
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -255,7 +255,7 @@ function assertWordingPoints(points, rules) {
       throw evolutionError(`这是技能里已经规定的结构，本轮只写近作原文里的措辞：${parsed.text}`, 'CONTRACT_POINT');
     }
     const hit = active.find(rule => overlapsText(parsed.observation, rule.text));
-    if (hit) throw evolutionError(`这条和已生效的全局规则重复，不用再写进本轮观察：${hit.text}`, 'DUPLICATE_STANDING_RULE');
+    if (hit) throw evolutionError(`这条和已生效的全局记忆重复，不用再写进本轮观察：${hit.text}`, 'DUPLICATE_STANDING_RULE');
     return parsed.text;
   });
 }
@@ -560,18 +560,18 @@ export function createArticleEvolutionStore(dataDir, { listPublished, now } = {}
 
   function addStandingRule({ text, source = 'human', sourceNote = '', propose = false } = {}) {
     const body = String(text ?? '').replace(/\s+/g, ' ').trim();
-    if (body.length < 4) throw evolutionError('全局规则至少写 4 个字，并写成可以对照正文检查的句子', 'INVALID_EVOLUTION');
-    if (body.length > MAX_RULE_TEXT) throw evolutionError('一条全局规则请控制在 200 字以内', 'INVALID_EVOLUTION');
+    if (body.length < 4) throw evolutionError('全局记忆至少写 4 个字，并写成可以对照正文检查的句子', 'INVALID_EVOLUTION');
+    if (body.length > MAX_RULE_TEXT) throw evolutionError('一条全局记忆请控制在 200 字以内', 'INVALID_EVOLUTION');
     const origin = RULE_SOURCES.has(source) ? source : 'human';
     if (propose && origin === 'human') throw evolutionError('提议请标明来自拒稿或连续出现的措辞，确认后才会生效', 'INVALID_EVOLUTION');
     const rules = readStandingRules();
     const hit = rules.find(rule => overlapsText(body, rule.text));
     if (hit) {
       throw evolutionError(hit.status === 'disabled'
-        ? '已有一条停用的相近规则，在页面上重新启用即可'
-        : '已经有一条相近的全局规则', 'DUPLICATE_STANDING_RULE');
+        ? '已有一条停用的相近记忆，在页面上重新启用即可'
+        : '已经有一条相近的全局记忆', 'DUPLICATE_STANDING_RULE');
     }
-    if (rules.length >= MAX_RULES) throw evolutionError(`全局规则最多保留 ${MAX_RULES} 条`, 'INVALID_EVOLUTION');
+    if (rules.length >= MAX_RULES) throw evolutionError(`全局记忆最多保留 ${MAX_RULES} 条`, 'INVALID_EVOLUTION');
     const now = new Date(nowMs()).toISOString();
     const rule = {
       id: randomUUID(),
@@ -590,14 +590,14 @@ export function createArticleEvolutionStore(dataDir, { listPublished, now } = {}
   function updateStandingRule(id, patch = {}) {
     const rules = readStandingRules();
     const index = rules.findIndex(rule => rule.id === id);
-    if (index < 0) throw evolutionError('没有这条全局规则', 'STANDING_RULE_NOT_FOUND');
+    if (index < 0) throw evolutionError('没有这条全局记忆', 'STANDING_RULE_NOT_FOUND');
     const current = rules[index];
     const next = { ...current, updatedAt: new Date(nowMs()).toISOString() };
     if (patch.text != null) {
       const body = String(patch.text).replace(/\s+/g, ' ').trim();
-      if (body.length < 4 || body.length > MAX_RULE_TEXT) throw evolutionError('全局规则写成 4 到 200 字、可以对照正文检查的句子', 'INVALID_EVOLUTION');
+      if (body.length < 4 || body.length > MAX_RULE_TEXT) throw evolutionError('全局记忆写成 4 到 200 字、可以对照正文检查的句子', 'INVALID_EVOLUTION');
       const hit = rules.find(rule => rule.id !== id && overlapsText(body, rule.text));
-      if (hit) throw evolutionError('已经有一条相近的全局规则', 'DUPLICATE_STANDING_RULE');
+      if (hit) throw evolutionError('已经有一条相近的全局记忆', 'DUPLICATE_STANDING_RULE');
       next.text = body;
     }
     if (patch.status != null) {
@@ -612,7 +612,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, now } = {}
   function deleteStandingRule(id) {
     const rules = readStandingRules();
     const next = rules.filter(rule => rule.id !== id);
-    if (next.length === rules.length) throw evolutionError('没有这条全局规则', 'STANDING_RULE_NOT_FOUND');
+    if (next.length === rules.length) throw evolutionError('没有这条全局记忆', 'STANDING_RULE_NOT_FOUND');
     writeStandingRules(next);
     return { id, deleted: true };
   }

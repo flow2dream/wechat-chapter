@@ -111,10 +111,10 @@ description: >-
 | 文件（服务器） | 用途 | MCP |
 | --- | --- | --- |
 | `article-evolution/published-recent.json` | 近作指标快照（覆盖）。对照基准由服务端按这份名单重算 | `wechat_save_published_memory` |
-| `article-evolution/standing-rules.json` | 全局规则。人确认后长期生效，不跟 12 轮丢掉 | 人在进化记忆页维护；Agent 只能 `wechat_propose_standing_rule` 提议一条 |
+| `article-evolution/standing-rules.json` | 全局记忆。人确认后长期生效，不跟 12 轮丢掉 | 人在进化记忆页维护；Agent 只能 `wechat_propose_standing_rule` 提议一条 |
 | `article-evolution/latest-analysis.md` | 本轮完整复盘（覆盖） | `wechat_save_evolution_analysis` 的 `latestAnalysis` |
 | `article-evolution/evolution-log.md` | 最近 **12** 轮措辞观察（超出丢弃最旧的） | 同上的 `points` + `apply` |
-| （读取） | 一次拿回全局规则、本轮复盘和最近 12 轮措辞观察 | `wechat_get_evolution_memory` |
+| （读取） | 一次拿回全局记忆、本轮复盘和最近 12 轮措辞观察 | `wechat_get_evolution_memory` |
 
 不要写到本机 workspace 冒充已完成；**必须以 MCP 写入线上**为准。
 
@@ -153,19 +153,19 @@ description: >-
 2. **原因假设**（每篇至少 1 条，优先可验证）：选题过窄/过虚、标题无时效信号、开篇无冲突、无可执行清单、与近文重复、热点过旧、封面弱、读者场景没落到 BANG 边界等  
 3. **对照高阅读**：`wechat_top_articles` 里做得好的 1～2 点（题材、角度、标题句式）  
 4. **本轮措辞观察**：恰好 **3 条**，只写近作原文里新看到的句子问题。每条格式：`《近作标题》「一句原文」这句的问题，以及本篇怎么换说法`。结构、字数、六段式、结尾三条已经由本 Skill 规定，不要再写成观察  
-5. **禁止空话**：不得只写「再努力一点」「内容要加强」「去掉 AI 味」。去 AI 味这类长期要求若还没进全局规则，用 `wechat_propose_standing_rule` 提议一条，等人确认；本轮 3 条仍要落到具体原句  
+5. **禁止空话**：不得只写「再努力一点」「内容要加强」「去掉 AI 味」。去 AI 味这类长期要求若还没进全局记忆，用 `wechat_propose_standing_rule` 提议一条，等人确认；本轮 3 条仍要落到具体原句  
 
 硬规则：
 
 - **未调用** `wechat_save_published_memory` 与 `wechat_save_evolution_analysis`：**不得**进入选题、写正文、上传配图或 `wechat_submit_draft`
-- 正文必须遵守全部 `status=active` 的全局规则。`proposed` 还没生效，不要当成已经通过
+- 正文必须遵守全部 `status=active` 的全局记忆。`proposed` 还没生效，不要当成已经通过
 - Agent **不能**改写、停用或覆盖 `standing-rules.json`。最多 `wechat_propose_standing_rule` 提议一条
 - `wechat_save_evolution_analysis` 传 `latestAnalysis`（完整原因与对照）、`points`（恰好 3 条措辞观察）、`apply`（本轮这 3 句怎么写进正文）。不要再传自由长文 `logEntry`
-- 服务端会拒绝两类 points：和已生效全局规则重复；复述六段式、结尾三步、1800–2400 字、标题带上今天、开篇先给数字
+- 服务端会拒绝两类 points：和已生效全局记忆重复；复述六段式、结尾三步、1800–2400 字、标题带上今天、开篇先给数字
 - 日志里的「近 7 天 N 篇、阅读中位、点赞中位」由服务端填写。禁止自己写账号总篇数、总阅读量，或抄上一轮日志里的旧数字
 - 每一轮日志都会被整理成同样三节：`样本摘要`、`措辞观察`、`本轮将如何落实`。不要改成单行，也不要把换行写成字面量 `\n`
-- 开写前必须先 **`wechat_get_evolution_memory`**。全局规则一直保留；日志只有最近 12 轮，用来避开重复的句子，不用来记住账号宪法
-- `rationale` 必须含「近作表现复盘」小节：列出本篇遵守的全局规则，并引用本轮 3 条措辞观察  
+- 开写前必须先 **`wechat_get_evolution_memory`**。全局记忆一直保留；日志只有最近 12 轮，用来避开重复的句子，不用来记住账号宪法
+- `rationale` 必须含「近作表现复盘」小节：列出本篇遵守的全局记忆，并引用本轮 3 条措辞观察  
 - 定时 / Automation / 「写一篇」同样不可跳过  
 
 若 MCP 暂不可用：说明无法落盘与复盘，**停止写稿**。  
@@ -205,7 +205,7 @@ description: >-
 
 ## 3. 拉最新事实热点并核实（必做）
 
-MCP **无**热搜工具；必须搜索 / 抓取，再和账号数据、全局规则、§1 措辞观察交叉。细则见 `references/sources.md`。
+MCP **无**热搜工具；必须搜索 / 抓取，再和账号数据、全局记忆、§1 措辞观察交叉。细则见 `references/sources.md`。
 
 ### 3.1 时间窗
 
@@ -260,10 +260,10 @@ MCP **无**热搜工具；必须搜索 / 抓取，再和账号数据、全局规
 ## 4. 选题定角度
 
 1. 最新可核实事实（P0 → 否则等用户从 P1 三点里选）  
-2. 本号读者已在看的题材 + **全部生效的全局规则** + **§1 的 3 条措辞观察**  
+2. 本号读者已在看的题材 + **全部生效的全局记忆** + **§1 的 3 条措辞观察**  
 3. 一个可执行结论（看完能动手）  
 
-`rationale` **必须**含：拒稿复盘、近作表现复盘（全局规则 + 措辞观察）、时间戳自检块、来源链接、账号数据依据、与近文差异、配图说明、作者 BANG。范例见 `references/examples.md`。
+`rationale` **必须**含：拒稿复盘、近作表现复盘（全局记忆 + 措辞观察）、时间戳自检块、来源链接、账号数据依据、与近文差异、配图说明、作者 BANG。范例见 `references/examples.md`。
 
 ---
 
@@ -485,7 +485,7 @@ high detail, natural or soft studio light
 
 - [ ] `author` = BANG  
 - [ ] 时间戳自检完整；P0 或（用户已点选的）P1  
-- [ ] 题在 BANG 边界内；与近文不重复；遵守了全部生效的全局规则；落实了本轮 3 条措辞观察  
+- [ ] 题在 BANG 边界内；与近文不重复；遵守了全部生效的全局记忆；落实了本轮 3 条措辞观察  
 - [ ] 六段式 + 1800–2400 字；标题/摘要合规  
 - [ ] `rationale` 含时间戳、来源、配图、账号依据  
 - [ ] 封面已具备（cover / coverImageUrl / coverImageBase64）  

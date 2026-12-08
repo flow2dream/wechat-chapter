@@ -9,7 +9,7 @@
 
 调用 `wechat_get_evolution_memory`。
 
-- `standingRules`：长期全局规则。只遵守 `status=active`。`proposed` 还在等人确认。这些规则不跟 12 轮丢掉。
+- `standingRules`：长期全局记忆。只遵守 `status=active`。`proposed` 还在等人确认。这些记忆不跟 12 轮丢掉。
 - `evolutionLog`：最近 12 轮措辞观察。样本摘要里的篇数和中位数是写入当时的服务端数字，只用来看当时的判断，不要抄进下一轮。
 - `latestAnalysis`：上一轮完整复盘。
 - `publishedRecent`：近作指标按本机最新采集刷新。`baseline.publishedCount` / `medianReads` / `medianLikes` 由服务端按最近 7 天重算。
@@ -40,9 +40,9 @@
 - `points`：恰好 3 条措辞观察。每条带《近作标题》和「一句原文」。服务端用它们生成 `evolution-log.md` 的新一节。
 - `apply`：本轮如何把这 3 句写进正文。
 
-和已生效全局规则重复、或复述六段式 / 结尾三步 / 字数 / 「标题带上今天」的 points 会被拒绝。结构已经写在 `SKILL.md`，本轮只记语言文字上的新问题。
+和已生效全局记忆重复、或复述六段式 / 结尾三步 / 字数 / 「标题带上今天」的 points 会被拒绝。结构已经写在 `SKILL.md`，本轮只记语言文字上的新问题。
 
-全局规则由人在进化记忆页确认。Agent 只能调用 `wechat_propose_standing_rule` 提议一条，不能直接生效，也不能覆盖整份文件。
+全局记忆由人在进化记忆页确认。Agent 只能调用 `wechat_propose_standing_rule` 提议一条，不能直接生效，也不能覆盖整份文件。
 
 同一分钟内重复保存会替换最后一节，不会再追加一条。超过 12 轮时丢掉最旧的。
 
@@ -107,6 +107,6 @@
 ```markdown
 ### 近作表现复盘
 - 已写入线上 `wechat_save_published_memory` / `wechat_save_evolution_analysis`
-- 遵守的全局规则：…
+- 遵守的全局记忆：…
 - 本轮措辞观察：1) 《标题》「原文」… 2) … 3) …
 ```

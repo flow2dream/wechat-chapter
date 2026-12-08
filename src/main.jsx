@@ -1767,7 +1767,7 @@ function EvolutionMemoryPage({ notify }) {
   const emptyAll = !loading && !error && !published && !rules.length && !analysisMarkdown && !logMarkdown;
   const tabs = [
     { id: 'published', label: '近作快照', count: items.length || null },
-    { id: 'rules', label: '全局规则', count: rules.filter(rule => rule.status === 'active').length || null },
+    { id: 'rules', label: '全局记忆', count: rules.filter(rule => rule.status === 'active').length || null },
     { id: 'analysis', label: '本轮复盘' },
     { id: 'log', label: '措辞观察' },
   ];
@@ -1786,7 +1786,7 @@ function EvolutionMemoryPage({ notify }) {
       const data = await api('/wechat/evolution/standing-rules', { method: 'POST', body: { text: body, ...extra } });
       applyRules(data);
       if (!extra.source || extra.source === 'human') setRuleText('');
-      notify?.('全局规则已保存');
+      notify?.('全局记忆已保存');
     } catch (err) {
       notify?.(err.message, 'error');
     } finally {
@@ -1810,7 +1810,7 @@ function EvolutionMemoryPage({ notify }) {
     try {
       const data = await api(`/wechat/evolution/standing-rules/${encodeURIComponent(id)}`, { method: 'DELETE' });
       applyRules(data);
-      notify?.('已删除这条规则');
+      notify?.('已删除这条记忆');
     } catch (err) {
       notify?.(err.message, 'error');
     } finally {
@@ -1938,9 +1938,9 @@ function EvolutionMemoryPage({ notify }) {
             </section>
           ) : null}
           {tab === 'rules' ? (
-            <section className="evolution-section" aria-label="全局规则">
+            <section className="evolution-section" aria-label="全局记忆">
               <form className="evolution-rule-form" onSubmit={event => { event.preventDefault(); addRule(ruleText, { source: 'human' }); }}>
-                <label className="form-field">规则
+                <label className="form-field">记忆
                   <textarea value={ruleText} onChange={event => setRuleText(event.target.value)} placeholder="写成可以对照正文检查的句子，例如：少用「这意味着」「不难发现」" maxLength={200} />
                 </label>
                 <button className="button" type="submit" disabled={ruleBusy || !ruleText.trim()}>添加并生效</button>
@@ -1954,7 +1954,7 @@ function EvolutionMemoryPage({ notify }) {
                         <span>{RULE_STATUS[rule.status] || rule.status} · {RULE_SOURCE[rule.source] || '人工'}{rule.sourceNote ? ` · ${rule.sourceNote}` : ''}</span>
                       </div>
                       <div className="evolution-rule-actions">
-                        {rule.status === 'proposed' ? <button type="button" className="button" disabled={ruleBusy} onClick={() => patchRule(rule.id, { status: 'active' }, '这条规则已生效')}>确认生效</button> : null}
+                        {rule.status === 'proposed' ? <button type="button" className="button" disabled={ruleBusy} onClick={() => patchRule(rule.id, { status: 'active' }, '这条记忆已生效')}>确认生效</button> : null}
                         {rule.status === 'active' ? <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => patchRule(rule.id, { status: 'disabled' }, '已停用')}>停用</button> : null}
                         {rule.status === 'disabled' ? <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => patchRule(rule.id, { status: 'active' }, '已重新生效')}>重新启用</button> : null}
                         <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => removeRule(rule.id)}>删除</button>
@@ -1962,14 +1962,14 @@ function EvolutionMemoryPage({ notify }) {
                     </article>
                   ))}
                 </div>
-              ) : <div className="empty-small">还没有全局规则。写在这里的句子会一直留给每一篇。</div>}
+              ) : <div className="empty-small">还没有全局记忆。写在这里的句子会一直留给每一篇。</div>}
               {rejected.some(item => item.reviewNote) ? (
                 <div className="evolution-reject-list">
                   <strong>最近拒稿</strong>
                   {rejected.filter(item => item.reviewNote).map(item => (
                     <div key={item.id}>
                       <span>{item.article?.title || '未命名'} · {item.reviewNote}</span>
-                      <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => addRule(item.reviewNote, { source: 'rejection', sourceNote: item.article?.title || '' })}>升格为规则</button>
+                      <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => addRule(item.reviewNote, { source: 'rejection', sourceNote: item.article?.title || '' })}>升格为记忆</button>
                     </div>
                   ))}
                 </div>
