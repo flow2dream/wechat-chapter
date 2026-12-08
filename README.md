@@ -69,7 +69,7 @@ docker run -d --name wechat-data \
 
 ## 访问控制
 
-**服务本身没有完整账号体系，不能直接暴露在公网。** 默认监听 `127.0.0.1`；远程使用时至少加一层 HTTPS 和访问认证。可以设置 `APP_PASSWORD`（或在设置页自定义）启用访问密码：浏览器进入登录页，不再弹系统账号框；MCP 仍使用 Basic Auth（用户名 `admin`）。访问密码在数据目录里只存 scrypt 哈希。连续 8 次密码错误会锁定约 15 分钟。也可以交给反向代理。Caddy 示例：
+**服务本身没有完整账号体系，不能直接暴露在公网。** 默认监听 `127.0.0.1`；远程使用时至少加一层 HTTPS 和访问认证。可以设置 `APP_PASSWORD`（或在设置页自定义）启用访问密码：浏览器进入登录页，不再弹系统账号框；MCP 仍使用 Basic Auth（用户名 `admin`）。访问密码在数据目录里只存 scrypt 哈希。登录令牌写在同一数据目录，服务更新后不用重新登录。连续 8 次密码错误会锁定约 15 分钟。也可以交给反向代理。Caddy 示例：
 
 ```caddyfile
 wechat.example.com {
@@ -113,7 +113,7 @@ wechat.example.com {
 
 - 导出包包含 `publisher.sqlite`、`article-media`、`article-evolution` 和 `manifest.json`，覆盖文章、指标、快照、采集记录、待审核、草稿记录、账号设置、运行日志、封面/正文图片，以及写稿近作记忆与复盘。
 - 公众号 AppID/AppSecret 用 AES-256-GCM 保存在 `DATA_DIR/wechat-credentials.json`，权限 `0600`，不进入迁移包。解密密钥优先用环境变量 `APP_DATA_KEY`；未设置时写在 `DATA_DIR/.app-data-key`。
-- 不包含公众号密钥、解密钥匙、访问密码、`DATA_DIR/wechat-browser-profile` 登录态、Chromium 配置，以及仓库内 `skills/`（Skill 随应用版本更新，Agent 经 MCP 读取线上约定）。
+- 不包含公众号密钥、解密钥匙、访问密码、网页登录令牌、`DATA_DIR/wechat-browser-profile` 登录态、Chromium 配置，以及仓库内 `skills/`（Skill 随应用版本更新，Agent 经 MCP 读取线上约定）。
 - 导入会覆盖当前 SQLite、文章素材与进化记忆；导入前自动备份到 `DATA_DIR/.migration-backups/<时间>`。旧版（v1）迁移包不含进化记忆时，导入后保留目标机现有 `article-evolution`。
 - 导入在运行中的服务内完成，不需要重启；导入期间会暂停定时采集并关闭采集浏览器，完成后重新计时。
 - 迁移包使用系统 `zip` / `unzip` 打包和解包；Docker 镜像已安装这两个工具，裸机部署需要自行安装。

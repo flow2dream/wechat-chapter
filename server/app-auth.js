@@ -1,15 +1,19 @@
 // 站点访问密码与浏览器会话。
 // 密码只以 scrypt 哈希落盘。浏览器走 Cookie；外部 MCP 仍用 Basic Auth。
+// 登录令牌写在 DATA_DIR/app-sessions.json，容器重建后仍认同一枚 Cookie。
 // 进程内 MCP 回环调用使用一次性 Internal 令牌，避免把密码留在内存里再送出去。
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeSecretFile } from './data-key.js';
 
 export const SESSION_COOKIE = 'wdc_session';
 const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+// 活跃会话的过期时间在内存里每次请求都顺延。落盘最多每小时一次，避免页面轮询写爆磁盘。
+const SESSION_PERSIST_GAP_MS = 60 * 60 * 1000;
 const MIN_PASSWORD_LENGTH = 8;
 const accessFile = dataDir => join(dataDir, 'app-access.json');
+const sessionsFile = dataDir => join(dataDir, 'app-sessions.json');
 
 export function passwordsEqual(left, right) {
   const a = Buffer.from(String(left ?? ''), 'utf8');
@@ -188,6 +192,40 @@ function throttleError(blocked) {
   });
 }
 
+function loadSessions(dataDir, now) {
+  const sessions = new Map();
+  const file = sessionsFile(dataDir);
+  if (!existsSync(file)) return sessions;
+  let parsed;
+  try { parsed = JSON.parse(readFileSync(file, 'utf8')); }
+  catch { return sessions; }
+  const stored = parsed?.sessions;
+  if (!stored || typeof stored !== 'object') return sessions;
+  const ts = now();
+  for (const [token, session] of Object.entries(stored)) {
+    if (!/^[a-f0-9]{48}$/i.test(token)) continue;
+    const createdAt = Number(session?.createdAt);
+    const expiresAt = Number(session?.expiresAt);
+    if (!Number.isFinite(createdAt) || !Number.isFinite(expiresAt) || expiresAt <= ts) continue;
+    sessions.set(token, { createdAt, expiresAt, persistedExpiresAt: expiresAt });
+  }
+  return sessions;
+}
+
+function persistSessions(dataDir, sessions) {
+  const stored = {};
+  for (const [token, session] of sessions) {
+    stored[token] = { createdAt: session.createdAt, expiresAt: session.expiresAt };
+  }
+  const file = sessionsFile(dataDir);
+  mkdirSync(dataDir, { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify({ v: 1, sessions: stored })}\n`, { mode: 0o600 });
+  try { chmodSync(tmp, 0o600); } catch { /* 部分文件系统没有权限位 */ }
+  renameSync(tmp, file);
+  try { chmodSync(file, 0o600); } catch { /* 同上 */ }
+}
+
 export function createAuthService({
   dataDir,
   envPassword = '',
@@ -197,7 +235,7 @@ export function createAuthService({
   loginWindowMs = 15 * 60 * 1000,
 } = {}) {
   let state = loadAccessRecord(dataDir, envPassword);
-  const sessions = new Map();
+  const sessions = loadSessions(dataDir, now);
   const failures = new Map();
   const internalToken = randomBytes(32).toString('hex');
   const internalAuthorization = Buffer.from(`Internal ${internalToken}`);
@@ -245,6 +283,12 @@ export function createAuthService({
     }
   };
 
+  const saveSessions = () => {
+    prune();
+    try { persistSessions(dataDir, sessions); }
+    catch { /* 数据盘暂时不可写时仍保持本次进程内的登录 */ }
+  };
+
   const authorizationHeader = request => String(request?.get?.('authorization') ?? request?.headers?.authorization ?? '');
 
   const isInternalAuthorized = request => {
@@ -270,8 +314,14 @@ export function createAuthService({
     prune();
     const session = sessions.get(token);
     if (!session) return false;
-    session.expiresAt = now() + SESSION_TTL_MS;
+    const expiresAt = now() + SESSION_TTL_MS;
+    const persistedExpiresAt = session.persistedExpiresAt || 0;
+    session.expiresAt = expiresAt;
     sessions.set(token, session);
+    if (expiresAt - persistedExpiresAt >= SESSION_PERSIST_GAP_MS) {
+      session.persistedExpiresAt = expiresAt;
+      saveSessions();
+    }
     return true;
   };
 
@@ -308,7 +358,10 @@ export function createAuthService({
     }
     if (throttle) noteSuccess(clientKey);
     const token = randomBytes(24).toString('hex');
-    sessions.set(token, { createdAt: now(), expiresAt: now() + SESSION_TTL_MS });
+    const createdAt = now();
+    const expiresAt = createdAt + SESSION_TTL_MS;
+    sessions.set(token, { createdAt, expiresAt, persistedExpiresAt: expiresAt });
+    saveSessions();
     return {
       ok: true,
       authRequired: true,
@@ -323,6 +376,7 @@ export function createAuthService({
   const logout = (request, { secure = false, sameSite = 'Lax' } = {}) => {
     const token = readSessionToken(request) || readBearerToken(request);
     if (token) sessions.delete(token);
+    saveSessions();
     return { ok: true, cookie: clearSessionCookie({ secure, sameSite }), ...snapshot() };
   };
 
@@ -341,6 +395,7 @@ export function createAuthService({
         if (keepToken && token === keepToken) continue;
         sessions.delete(token);
       }
+      saveSessions();
     }
     return snapshot();
   };
