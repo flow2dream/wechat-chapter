@@ -8,6 +8,8 @@ import {
   resolveServedAppDir,
   fetchLatestAppRelease,
   pickReleaseAsset,
+  safeApkFilename,
+  openReleaseAsset,
   createAppFrontendService,
 } from './app-frontend.js';
 
@@ -117,12 +119,72 @@ test('apply refuses a release that has no frontend zip', async () => {
   }
 });
 
+test('safeApkFilename keeps a downloadable apk name', () => {
+  assert.equal(safeApkFilename('wechat-chapter.apk'), 'wechat-chapter.apk');
+  assert.equal(safeApkFilename('稿序 app.apk'), 'app.apk');
+  assert.equal(safeApkFilename(''), 'wechat-chapter.apk');
+});
+
+test('androidPackage remembers the latest release apk', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'app-apk-'));
+  let calls = 0;
+  try {
+    writeFrontend(join(root, 'dist-app'), '1.0.0');
+    const service = createAppFrontendService({
+      rootDir: root,
+      dataDir: join(root, 'data'),
+      fetchImpl: async () => {
+        calls += 1;
+        return releaseResponse('v2.1.68');
+      },
+    });
+    const first = await service.androidPackage();
+    const second = await service.androidPackage();
+    assert.equal(first.name, 'wechat-chapter.apk');
+    assert.equal(first.url, 'https://example.com/app.apk');
+    assert.deepEqual(second, first);
+    assert.equal(calls, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('androidPackage refuses a release without an apk', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'app-noapk-'));
+  try {
+    writeFrontend(join(root, 'dist-app'), '1.0.0');
+    const service = createAppFrontendService({
+      rootDir: root,
+      dataDir: join(root, 'data'),
+      fetchImpl: async () => new Response(JSON.stringify({
+        tag_name: 'v1.0.0',
+        assets: [{ name: 'app-frontend.zip', browser_download_url: 'https://example.com/app.zip' }],
+      }), { status: 200 }),
+    });
+    await assert.rejects(service.androidPackage(), error => error.code === 'APP_DOWNLOAD_MISSING');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('openReleaseAsset uses the next mirror when the first download fails', async () => {
+  const response = await openReleaseAsset(
+    ['https://example.com/missing.apk', 'https://example.com/app.apk'],
+    async url => {
+      if (String(url).includes('missing')) return new Response('no', { status: 404 });
+      return new Response('apk-bytes', { status: 200 });
+    },
+  );
+  assert.equal(await response.text(), 'apk-bytes');
+});
+
 test('web console and app frontend do not share page modules', () => {
   const web = readFileSync(new URL('../src/main.jsx', import.meta.url), 'utf8');
   const app = readFileSync(new URL('../src/app/main.jsx', import.meta.url), 'utf8');
   assert.equal(web.includes('function UpdateSection'), false);
   assert.equal(web.includes('软件更新'), false);
   assert.equal(web.includes("from './app/"), false);
+  assert.equal(web.includes('href="/download/android"'), true);
   assert.equal(app.includes('main.jsx'), false);
   assert.match(app, /GitHub Release/);
   assert.doesNotMatch(app, /styles\.css/);
