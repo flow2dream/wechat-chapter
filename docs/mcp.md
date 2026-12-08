@@ -177,7 +177,7 @@ npm start        # http://127.0.0.1:3001
 
 ### `wechat_get_evolution_memory`
 
-无参数。读取线上数据盘 `DATA_DIR/article-evolution`：近作快照（指标和对照基准按最近 7 天重算）、本轮复盘，以及最近 12 轮进化日志。写稿前先调用。
+无参数。读取线上数据盘 `DATA_DIR/article-evolution`：近作快照（指标和对照基准按最近 7 天重算）、`standingRules`（长期全局规则，只遵守 `status=active`）、本轮复盘，以及最近 12 轮措辞观察。写稿前先调用。
 
 ### `wechat_save_published_memory`
 
@@ -185,7 +185,11 @@ npm start        # http://127.0.0.1:3001
 
 ### `wechat_save_evolution_analysis`
 
-参数：`latestAnalysis`、`points`（恰好 3 条）、`apply`。覆盖本轮复盘，并由服务端生成一节进化日志（含当前近作篇数和中位数）。日志只保留最近 12 轮。`logEntry` 仅兼容旧调用，传入 `points` 时忽略。
+参数：`latestAnalysis`、`points`（恰好 3 条）、`apply`。每条 `points` 写成 `《近作标题》「一句原文」这句的问题以及本篇怎么换说法`。覆盖本轮复盘，并由服务端生成一节措辞观察（含当前近作篇数和中位数）。与已生效全局规则或技能里已经规定的结构重复时会拒绝。日志只保留最近 12 轮。`logEntry` 仅兼容旧调用，传入 `points` 时忽略。
+
+### `wechat_propose_standing_rule`
+
+参数：`text`（必填）、`source`（`rejection` 或 `repeated`）、`sourceNote`。每次只提议一条全局规则，状态为 `proposed`，不会立即生效，也不能覆盖已有规则。确认在进化记忆页完成。
 
 ### `wechat_list_drafts`
 
@@ -245,7 +249,7 @@ Agent 应读取 `action` 决定下一步，不要重复提交同一个无效 ID�
 ## 边界
 
 - 写稿约定以线上 `skills/` 为源，经 `wechat_get_skill` 按需读取；不要求本机落盘完整 Skill。references 按需拉取，避免一次塞满上下文。
-- 查询以只读为主；写操作包括：`wechat_submit_draft` / `wechat_update_submission` / `wechat_delete_submission`（待审核队列）、以及近作记忆 `wechat_save_published_memory` / `wechat_save_evolution_analysis`（仅写数据盘，不碰公众号草稿）。用户通过审核后才写草稿箱；没有发布或群发接口。
+- 查询以只读为主；写操作包括：`wechat_submit_draft` / `wechat_update_submission` / `wechat_delete_submission`（待审核队列）、近作记忆 `wechat_save_published_memory` / `wechat_save_evolution_analysis`，以及 `wechat_propose_standing_rule`（只提议，不生效）。用户通过审核、确认全局规则后才进入草稿箱或长期规则；没有发布或群发接口。
 - 采集由服务端 Chromium「公众号后台」完成，MCP 不触发采集。
 - 草稿上传依赖公众号 `AppID`、`AppSecret`，在「设置与 MCP」→「公众号接口」保存；环境变量 `WECHAT_APP_ID`、`WECHAT_APP_SECRET` 只作兜底。封面可用 `WECHAT_THUMB_MEDIA_ID` 或先通过 `POST /api/wechat/cover` 上传；上传的第一张封面会自动保存为默认封面。
 - 数据是本机已保存的快照，不等于微信实时数据。

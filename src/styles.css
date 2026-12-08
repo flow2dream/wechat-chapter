@@ -2591,6 +2591,19 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
   font-size: 10px;
   opacity: .55;
 }
+.evolution-rule-form { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; margin-bottom: 16px; }
+.evolution-rule-form .form-field { width: min(100%, 640px); }
+.evolution-rule-list, .evolution-reject-list { display: flex; flex-direction: column; gap: 8px; }
+.evolution-rule, .evolution-reject-list > div {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
+  padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: #fff;
+}
+.evolution-rule > div:first-child, .evolution-reject-list > div > span { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1 1 220px; }
+.evolution-rule strong, .evolution-reject-list > strong { color: var(--ink); font-size: 13px; font-weight: 500; line-height: 1.5; }
+.evolution-rule span, .evolution-reject-list span { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.evolution-rule-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.evolution-reject-list { margin-top: 18px; }
+.evolution-reject-list > strong { display: block; margin-bottom: 2px; }
 .evolution-body:has(.evolution-empty) {
   display: flex;
   align-items: center;

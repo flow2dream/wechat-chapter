@@ -1,14 +1,21 @@
-// 写稿近作记忆：落在 DATA_DIR/article-evolution/，跨 Agent / 换机可复用。
+// 写稿记忆：落在 DATA_DIR/article-evolution/，跨 Agent / 换机可复用。
 // published-recent 的指标和对照基准以本机最近 N 天已采集文章为准。
-// 进化日志只保留最近 MAX_LOG_ENTRIES 轮；传入 points 时由服务端生成短节，避免自由长文越积越长。
+// standing-rules.json 是长期全局规则：人确认后一直生效，Agent 只能提议。
+// 进化日志只保留最近 MAX_LOG_ENTRIES 轮措辞观察；结构类复述会被拒绝。
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const MAX_ANALYSIS = 80_000;
 const MAX_LOG_ENTRY = 1_500;
 const MAX_LOG_ENTRIES = 12;
-const MAX_POINT = 200;
+const MAX_POINT = 360;
 const MAX_APPLY = 400;
+const MAX_RULES = 40;
+const MAX_RULE_TEXT = 200;
+const MAX_SOURCE_NOTE = 120;
+const RULE_SOURCES = new Set(['human', 'rejection', 'repeated']);
+const RULE_STATUSES = new Set(['active', 'disabled', 'proposed']);
 const MAX_ITEMS = 50;
 // 近作快照按「最近 N 天发布」选取，不再按最近 N 篇；默认 7 天。
 const DEFAULT_LIVE_DAYS = 7;
@@ -201,8 +208,60 @@ function clipField(text, max) {
   return `${value.slice(0, Math.max(0, max - 1))}…`;
 }
 
+function compactComparable(text) {
+  return String(text ?? '').toLowerCase().replace(/[\s，。、“”"「」《》！？、；：,.!?'"\-—]/g, '');
+}
+
+function overlapsText(left, right) {
+  const a = compactComparable(left);
+  const b = compactComparable(right);
+  if (a.length < 6 || b.length < 6) return false;
+  return a.includes(b) || b.includes(a);
+}
+
+const CONTRACT_OBSERVATION = [
+  /六段式/,
+  /结尾.{0,8}三(?:步|条)/,
+  /可以怎么做/,
+  /1800\s*[-–~到至]\s*2400/,
+  /标题带上?今/,
+  /开篇先给数字/,
+  /开篇.{0,6}给(?:可读的)?数字/,
+];
+
+function parseWordingPoint(raw) {
+  const text = String(raw ?? '').replace(/\s+/g, ' ').trim().replace(/^\d+[.、)\]]\s*/, '');
+  if (!text) return { error: 'points 需要恰好 3 条非空措辞观察' };
+  if (text.length > MAX_POINT) return { error: '一条措辞观察请控制在 360 字以内，并保留《标题》和「原文」' };
+  const title = text.match(/《([^》]{1,80})》/);
+  const quote = text.match(/[「“"]([^」”"]{4,160})[」”"]/);
+  if (!title) return { error: `每条要带近作标题，写成《标题》：${text}` };
+  if (!quote) return { error: `每条要引用近作里的一句原文，用「」括起来：${text}` };
+  const observation = text
+    .replace(title[0], ' ')
+    .replace(quote[0], ' ')
+    .replace(/[\s：:，,。；;、\-—]+/g, ' ')
+    .trim();
+  if (observation.length < 4) return { error: `写明这句原文的问题，以及本篇怎么换说法：${text}` };
+  return { text, observation };
+}
+
+function assertWordingPoints(points, rules) {
+  const active = (Array.isArray(rules) ? rules : []).filter(rule => rule.status === 'active');
+  return points.map(point => {
+    const parsed = parseWordingPoint(point);
+    if (parsed.error) throw evolutionError(parsed.error, 'INVALID_EVOLUTION');
+    if (CONTRACT_OBSERVATION.some(pattern => pattern.test(parsed.observation))) {
+      throw evolutionError(`这是技能里已经规定的结构，本轮只写近作原文里的措辞：${parsed.text}`, 'CONTRACT_POINT');
+    }
+    const hit = active.find(rule => overlapsText(parsed.observation, rule.text));
+    if (hit) throw evolutionError(`这条和已生效的全局规则重复，不用再写进本轮观察：${hit.text}`, 'DUPLICATE_STANDING_RULE');
+    return parsed.text;
+  });
+}
+
 function splitPointText(text) {
-  const cleaned = String(text ?? '').replace(/^.*?进化要点[:：]\s*/, '').trim();
+  const cleaned = String(text ?? '').replace(/^.*?(?:进化要点|措辞观察)[:：]\s*/, '').trim();
   if (!cleaned || cleaned === '—') return [];
   const circled = cleaned.split(/(?=[①②③④⑤⑥])/).map(part => part.replace(/^[①②③④⑤⑥]\s*/, '').replace(/[；;。]\s*$/, '').trim()).filter(Boolean);
   if (circled.length > 1) return circled;
@@ -274,7 +333,7 @@ function parseSections(body) {
   const linesOf = (...names) => names.flatMap(name => sections.get(name) || []);
   return {
     sample: joinParts(linesOf('样本摘要', '样本', '前文', '原因')),
-    points: pointsFromLines(linesOf('进化要点')),
+    points: pointsFromLines(linesOf('措辞观察', '进化要点')),
     apply: joinParts(linesOf('本轮将如何落实', '落实')),
   };
 }
@@ -286,7 +345,7 @@ function parseBullets(body) {
   for (const line of String(body).split('\n')) {
     const text = line.trim().replace(/^[-*]\s+/, '').trim();
     if (!text) continue;
-    if (/进化要点/.test(text)) {
+    if (/进化要点|措辞观察/.test(text)) {
       points.push(...splitPointText(text));
       continue;
     }
@@ -313,7 +372,7 @@ function renderCanonical({ stamp, sample, points, apply }) {
     `## ${stamp || '历史记录'}`,
     '### 样本摘要',
     `- ${clipField(sample, 500) || '—'}`,
-    '### 进化要点',
+    '### 措辞观察',
     ...(cleanPoints.length ? cleanPoints.map((point, index) => `${index + 1}. ${point}`) : ['- —']),
     '### 本轮将如何落实',
     `- ${clipField(apply, MAX_APPLY) || '—'}`,
@@ -343,15 +402,9 @@ function renderLog(entries) {
   return entries.length ? `${entries.join('\n\n')}\n` : '';
 }
 
-function normalizePoints(points) {
+function normalizePoints(points, rules) {
   if (!Array.isArray(points) || points.length !== 3) return null;
-  const cleaned = points.map(point => String(point ?? '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/^\d+[.、)\]]\s*/, '')
-    .slice(0, MAX_POINT));
-  if (cleaned.some(point => !point)) return null;
-  return cleaned;
+  return assertWordingPoints(points, rules);
 }
 
 function formatBaselineLine(baseline, windowDays) {
@@ -388,6 +441,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, now } = {}
   const publishedPath = () => join(root(), 'published-recent.json');
   const analysisPath = () => join(root(), 'latest-analysis.md');
   const logPath = () => join(root(), 'evolution-log.md');
+  const rulesPath = () => join(root(), 'standing-rules.json');
 
   /** 取最近 days 天内发布的文章卡片（按 publishedAt 降序，最多 MAX_ITEMS 篇）。 */
   function liveCards({ days = DEFAULT_LIVE_DAYS, limit = LIVE_FETCH_LIMIT } = {}) {
@@ -485,17 +539,98 @@ export function createArticleEvolutionStore(dataDir, { listPublished, now } = {}
     return text;
   }
 
+  function readStandingRules() {
+    const stored = readJson(rulesPath(), { rules: [] });
+    const rules = Array.isArray(stored?.rules) ? stored.rules : [];
+    return rules.map(rule => ({
+      id: String(rule?.id ?? ''),
+      text: String(rule?.text ?? '').trim(),
+      status: RULE_STATUSES.has(rule?.status) ? rule.status : 'active',
+      source: RULE_SOURCES.has(rule?.source) ? rule.source : 'human',
+      sourceNote: String(rule?.sourceNote ?? '').slice(0, MAX_SOURCE_NOTE),
+      createdAt: rule?.createdAt ? String(rule.createdAt) : null,
+      updatedAt: rule?.updatedAt ? String(rule.updatedAt) : null,
+    })).filter(rule => rule.id && rule.text);
+  }
+
+  function writeStandingRules(rules) {
+    writeJsonAtomic(rulesPath(), { rules });
+    return rules;
+  }
+
+  function addStandingRule({ text, source = 'human', sourceNote = '', propose = false } = {}) {
+    const body = String(text ?? '').replace(/\s+/g, ' ').trim();
+    if (body.length < 4) throw evolutionError('全局规则至少写 4 个字，并写成可以对照正文检查的句子', 'INVALID_EVOLUTION');
+    if (body.length > MAX_RULE_TEXT) throw evolutionError('一条全局规则请控制在 200 字以内', 'INVALID_EVOLUTION');
+    const origin = RULE_SOURCES.has(source) ? source : 'human';
+    if (propose && origin === 'human') throw evolutionError('提议请标明来自拒稿或连续出现的措辞，确认后才会生效', 'INVALID_EVOLUTION');
+    const rules = readStandingRules();
+    const hit = rules.find(rule => overlapsText(body, rule.text));
+    if (hit) {
+      throw evolutionError(hit.status === 'disabled'
+        ? '已有一条停用的相近规则，在页面上重新启用即可'
+        : '已经有一条相近的全局规则', 'DUPLICATE_STANDING_RULE');
+    }
+    if (rules.length >= MAX_RULES) throw evolutionError(`全局规则最多保留 ${MAX_RULES} 条`, 'INVALID_EVOLUTION');
+    const now = new Date(nowMs()).toISOString();
+    const rule = {
+      id: randomUUID(),
+      text: body,
+      status: propose ? 'proposed' : 'active',
+      source: origin,
+      sourceNote: String(sourceNote ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_SOURCE_NOTE),
+      createdAt: now,
+      updatedAt: now,
+    };
+    const next = [rule, ...rules];
+    writeStandingRules(next);
+    return rule;
+  }
+
+  function updateStandingRule(id, patch = {}) {
+    const rules = readStandingRules();
+    const index = rules.findIndex(rule => rule.id === id);
+    if (index < 0) throw evolutionError('没有这条全局规则', 'STANDING_RULE_NOT_FOUND');
+    const current = rules[index];
+    const next = { ...current, updatedAt: new Date(nowMs()).toISOString() };
+    if (patch.text != null) {
+      const body = String(patch.text).replace(/\s+/g, ' ').trim();
+      if (body.length < 4 || body.length > MAX_RULE_TEXT) throw evolutionError('全局规则写成 4 到 200 字、可以对照正文检查的句子', 'INVALID_EVOLUTION');
+      const hit = rules.find(rule => rule.id !== id && overlapsText(body, rule.text));
+      if (hit) throw evolutionError('已经有一条相近的全局规则', 'DUPLICATE_STANDING_RULE');
+      next.text = body;
+    }
+    if (patch.status != null) {
+      if (!RULE_STATUSES.has(patch.status) || patch.status === 'proposed') throw evolutionError('状态只能改成生效或停用', 'INVALID_EVOLUTION');
+      next.status = patch.status;
+    }
+    rules[index] = next;
+    writeStandingRules(rules);
+    return next;
+  }
+
+  function deleteStandingRule(id) {
+    const rules = readStandingRules();
+    const next = rules.filter(rule => rule.id !== id);
+    if (next.length === rules.length) throw evolutionError('没有这条全局规则', 'STANDING_RULE_NOT_FOUND');
+    writeStandingRules(next);
+    return { id, deleted: true };
+  }
+
   function getMemory() {
     const diskPublished = readJson(publishedPath(), null);
     const published = withLiveRefresh(diskPublished);
+    const standingRules = readStandingRules();
     return {
       path: 'DATA_DIR/article-evolution',
       publishedRecent: published,
+      standingRules,
       latestAnalysis: readText(analysisPath(), ''),
       evolutionLog: readEvolutionLog(),
       evolutionLogLimit: MAX_LOG_ENTRIES,
       updatedAt: {
         publishedRecent: published?.liveRefreshedAt ?? published?.syncedAt ?? diskPublished?.syncedAt ?? null,
+        standingRules: fileMtimeIso(rulesPath()),
         latestAnalysis: fileMtimeIso(analysisPath()),
         evolutionLog: fileMtimeIso(logPath()),
       },
@@ -578,8 +713,8 @@ export function createArticleEvolutionStore(dataDir, { listPublished, now } = {}
   function saveAnalysisBundle({ latestAnalysis, logEntry, points, apply } = {}) {
     let entry;
     if (points != null) {
-      const normalized = normalizePoints(points);
-      if (!normalized) throw evolutionError('points 需要恰好 3 条非空要点', 'INVALID_EVOLUTION');
+      const normalized = normalizePoints(points, readStandingRules());
+      if (!normalized) throw evolutionError('points 需要恰好 3 条措辞观察', 'INVALID_EVOLUTION');
       const action = String(apply ?? '').replace(/\s+/g, ' ').trim();
       if (!action) throw evolutionError('apply 不能为空：写明本轮如何把要点写进正文', 'INVALID_EVOLUTION');
       const published = withLiveRefresh(readJson(publishedPath(), null));
@@ -607,5 +742,8 @@ export function createArticleEvolutionStore(dataDir, { listPublished, now } = {}
     saveLatestAnalysis,
     appendEvolutionLog,
     saveAnalysisBundle,
+    addStandingRule,
+    updateStandingRule,
+    deleteStandingRule,
   };
 }

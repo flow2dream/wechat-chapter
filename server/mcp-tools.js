@@ -527,7 +527,7 @@ export const mcpTools = [
   },
   {
     name: 'wechat_get_evolution_memory',
-    description: '读取线上写稿近作记忆：publishedRecent（近作指标与对照基准按本机最近 7 天重算）、latestAnalysis（本轮完整复盘）、evolutionLog（只含最近 12 轮要点）。写稿前先调用。',
+    description: '读取线上写稿记忆：publishedRecent（近作指标与对照基准按本机最近 7 天重算）、standingRules（长期生效的全局规则；只遵守 status=active，proposed 还没确认）、latestAnalysis（本轮完整复盘）、evolutionLog（最近 12 轮措辞观察）。写稿前先调用。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     handler: async (_args, { request }) => okText(await request('GET', '/api/wechat/evolution')),
   },
@@ -576,7 +576,7 @@ export const mcpTools = [
   },
   {
     name: 'wechat_save_evolution_analysis',
-    description: '把本轮低阅读/低点赞分析写入线上数据盘：覆盖 latest-analysis.md，并用 points（恰好 3 条）和 apply 生成一节进化日志。日志只保留最近 12 轮，样本摘要里的篇数和中位数由服务端按当前近作快照填写。未完成不得开写正文。',
+    description: '把本轮复盘写入线上数据盘：覆盖 latest-analysis.md，并用 points（恰好 3 条措辞观察）和 apply 生成一节日志。每条 points 必须带《近作标题》和「一句原文」，只写语言文字上的新问题。与已生效全局规则或技能里的六段式重复会被拒绝。日志只保留最近 12 轮，样本摘要里的篇数和中位数由服务端填写。未完成不得开写正文。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -586,7 +586,7 @@ export const mcpTools = [
           minItems: 3,
           maxItems: 3,
           items: { type: 'string' },
-          description: '恰好 3 条可执行进化要点。服务端写入日志，并附上当前近作的篇数与阅读/点赞中位',
+          description: '恰好 3 条措辞观察。每条写成：《近作标题》「原文一句」这句的问题以及本篇怎么换说法',
         },
         apply: { type: 'string', description: '本轮如何把这 3 条写进正文，一句即可' },
         logEntry: { type: 'string', description: '仅兼容旧调用。传入 points 时忽略，不要再用它写长文或账号总阅读量' },
@@ -599,6 +599,26 @@ export const mcpTools = [
       points: args.points,
       apply: args.apply == null ? '' : String(args.apply),
       logEntry: args.logEntry == null ? '' : String(args.logEntry),
+    })),
+  },
+  {
+    name: 'wechat_propose_standing_rule',
+    description: '提议一条长期全局规则，例如少用「这意味着」「不难发现」。每次只新增一条，状态是 proposed，不会立即生效，也不能修改或覆盖已有规则。等人在进化记忆页确认后，以后每篇都要遵守。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: '可以对照正文检查的一句话，200 字以内' },
+        source: { type: 'string', enum: ['rejection', 'repeated'], description: 'rejection=来自拒稿理由；repeated=同一措辞连续出现' },
+        sourceNote: { type: 'string', description: '来源说明，例如拒稿标题或近作标题' },
+      },
+      required: ['text'],
+      additionalProperties: false,
+    },
+    handler: async (args, { request }) => okText(await request('POST', '/api/wechat/evolution/standing-rules', {
+      text: String(args.text ?? ''),
+      source: args.source === 'rejection' ? 'rejection' : 'repeated',
+      sourceNote: args.sourceNote == null ? '' : String(args.sourceNote),
+      propose: true,
     })),
   },
   {

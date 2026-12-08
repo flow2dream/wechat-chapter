@@ -261,14 +261,19 @@ test('points 生成的日志使用当前近作中位数，重复保存不追加'
     store.savePublishedRecent({ fromLive: true, baseline: { publishedCount: 55, accountReaders: 2595 } });
     const saved = store.saveAnalysisBundle({
       latestAnalysis: '# 近作表现复盘\n偏低的是稍早一篇，因为标题没有时间。',
-      points: ['1. 标题带日期', '开篇先给数字', '结尾写三步'],
+      points: [
+        '《稍早一篇》「标题没有写出今天」这句像公告，本篇改成带时刻的事实',
+        '《稍早一篇》「开篇先讲背景」背景句太满，本篇第一句直接写发生了什么',
+        '《最新一篇》「读者可以自行体会」收束太空，本篇改成读者今晚能做的一个动作',
+      ],
       apply: '标题用今天的发布，开篇先写阅读差距',
       logEntry: '2026-12-06 08:00 | 55篇/2595 | 3条: 不要采用',
     });
     assert.equal(saved.log.replaced, false);
     assert.match(saved.memory.evolutionLog, /## 2026-12-06 08:00/);
     assert.match(saved.memory.evolutionLog, /近 7 天 2 篇；阅读中位 80；点赞中位 2/);
-    assert.match(saved.memory.evolutionLog, /1\. 标题带日期/);
+    assert.match(saved.memory.evolutionLog, /### 措辞观察/);
+    assert.match(saved.memory.evolutionLog, /1\. 《稍早一篇》/);
     assert.match(saved.memory.evolutionLog, /标题用今天的发布/);
     assert.equal(saved.memory.evolutionLog.includes('55篇'), false);
     assert.equal(saved.memory.evolutionLog.includes('2595'), false);
@@ -277,7 +282,11 @@ test('points 生成的日志使用当前近作中位数，重复保存不追加'
 
     store.saveAnalysisBundle({
       latestAnalysis: '# 近作表现复盘\n同一分钟重试。',
-      points: ['标题改成今天', '开篇改成差距', '结尾保留步骤'],
+      points: [
+        '《稍早一篇》「值得关注」这四个字没有事实，本篇删掉判断',
+        '《稍早一篇》「不难发现差异很大」套话，本篇改成两个具体数字',
+        '《最新一篇》「这意味着机会」判断句，本篇改成读者能做的一步',
+      ],
       apply: '重试后的落实',
     });
     const again = store.getMemory().evolutionLog;
@@ -323,7 +332,7 @@ test('不同写法的进化日志会整理成同一结构', () => {
     assert.equal(entries.length, 3);
     for (const entry of entries) {
       assert.match(entry, /### 样本摘要\n- /);
-      assert.match(entry, /### 进化要点\n(?:- —|\d+\. )/);
+      assert.match(entry, /### 措辞观察\n(?:- —|\d+\. )/);
       assert.match(entry, /### 本轮将如何落实\n- /);
       assert.equal(entry.includes('\\n'), false);
     }
@@ -338,6 +347,60 @@ test('不同写法的进化日志会整理成同一结构', () => {
     assert.match(entries[2], /3\. 三条动作至少两条十分钟内可完成/);
     const again = store.getMemory().evolutionLog;
     assert.equal(again, memory.evolutionLog);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('全局规则长期保留，重复的措辞观察会被拒绝', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-rules-'));
+  try {
+    const store = createArticleEvolutionStore(dir, { now: () => FIXED_NOW });
+    const proposed = store.addStandingRule({
+      text: '少用「这意味着」「不难发现」这类先下判断的句子',
+      source: 'repeated',
+      sourceNote: '连续三篇开篇',
+      propose: true,
+    });
+    assert.equal(proposed.status, 'proposed');
+    assert.equal(store.getMemory().standingRules[0].status, 'proposed');
+    const active = store.updateStandingRule(proposed.id, { status: 'active' });
+    assert.equal(active.status, 'active');
+    const human = store.addStandingRule({ text: '开篇第一句写带主体和时间的事实', source: 'human' });
+    assert.equal(human.status, 'active');
+    assert.equal(human.source, 'human');
+    assert.throws(() => store.addStandingRule({ text: '开篇第一句写带主体和时间的事实', source: 'human' }), /相近的全局规则/);
+    assert.throws(() => store.saveAnalysisBundle({
+      latestAnalysis: '# 复盘',
+      points: [
+        '《样例》「这意味着机会来了」开篇第一句写带主体和时间的事实',
+        '《样例》「不难发现」判断句，本篇改成产品名和时刻',
+        '《样例》「值得注意的是」空转，本篇直接写发布了什么',
+      ],
+      apply: '开篇换成事实句',
+    }), /全局规则重复/);
+    assert.throws(() => store.saveAnalysisBundle({
+      latestAnalysis: '# 复盘',
+      points: [
+        '《样例》「读者可以自己体会一下」结尾给三步',
+        '《样例》「另一句原文在这里」只是换了个说法',
+        '《样例》「第三句也是原文」还是同一类问题',
+      ],
+      apply: '落实',
+    }), /已经规定的结构/);
+    const saved = store.saveAnalysisBundle({
+      latestAnalysis: '# 复盘\n这句像模板。',
+      points: [
+        '《样例》「这意味着机会来了」判断开头，本篇改成今天谁发布了什么',
+        '《样例》「不难发现」四个字没有新信息，本篇删掉',
+        '《样例》「值得注意的是」转折是空的，本篇接具体数字',
+      ],
+      apply: '开篇改成发布事实',
+    });
+    assert.equal(saved.memory.standingRules.length, 2);
+    assert.match(saved.memory.evolutionLog, /判断开头/);
+    store.deleteStandingRule(human.id);
+    assert.equal(store.getMemory().standingRules.length, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

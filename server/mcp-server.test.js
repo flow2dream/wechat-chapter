@@ -28,7 +28,7 @@ test('tools/list exposes WeChat data tools and the draft upload tool', async () 
   assert.deepEqual(names, [
     'wechat_delete_submission', 'wechat_get_account', 'wechat_get_article', 'wechat_get_evolution_memory', 'wechat_get_skill', 'wechat_get_submission', 'wechat_list_articles', 'wechat_list_covers',
     'wechat_list_drafts', 'wechat_list_rejected_feedback', 'wechat_list_skills', 'wechat_list_submissions', 'wechat_list_sync_runs', 'wechat_overview',
-    'wechat_publisher_status', 'wechat_save_evolution_analysis', 'wechat_save_published_memory', 'wechat_submit_draft', 'wechat_top_articles', 'wechat_trend',
+    'wechat_propose_standing_rule', 'wechat_publisher_status', 'wechat_save_evolution_analysis', 'wechat_save_published_memory', 'wechat_submit_draft', 'wechat_top_articles', 'wechat_trend',
     'wechat_update_submission', 'wechat_upload_cover', 'wechat_upload_draft', 'wechat_upload_image',
   ]);
   for (const tool of response.result.tools) {
@@ -197,7 +197,11 @@ test('evolution memory tools read and write published snapshots', async () => {
       name: 'wechat_save_evolution_analysis',
       arguments: {
         latestAnalysis: '# 复盘',
-        points: ['标题带日期', '开篇给数字', '结尾写步骤'],
+        points: [
+          '《样例》「标题带日期」日期写成了年份，本篇改成今天的时刻',
+          '《样例》「开篇给数字」数字没有主体，本篇写清是谁的数字',
+          '《样例》「结尾写步骤」步骤是空话，本篇写成一个可点击动作',
+        ],
         apply: '标题用今天的发布',
       },
     },
