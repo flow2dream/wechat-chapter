@@ -16,7 +16,7 @@ ENV PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright
 RUN npx playwright install --with-deps chromium
 
 COPY . .
-RUN npm run build && npm run build:capacitor
+RUN npm run build
 
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0

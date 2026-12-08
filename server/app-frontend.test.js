@@ -1,11 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  readAppFrontendVersion,
-  resolveServedAppDir,
   fetchLatestAppRelease,
   pickReleaseAsset,
   safeApkFilename,
@@ -15,12 +13,6 @@ import {
   createAppFrontendService,
 } from './app-frontend.js';
 
-function writeFrontend(dir, version) {
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'version.json'), JSON.stringify({ version }));
-  writeFileSync(join(dir, 'index.html'), '<!doctype html><title>app</title>');
-}
-
 function releaseResponse(tag = 'v1.2.0', { zip = true } = {}) {
   const assets = [];
   if (zip) assets.push({ name: 'app-frontend.zip', browser_download_url: 'https://example.com/app-frontend.zip' });
@@ -29,93 +21,52 @@ function releaseResponse(tag = 'v1.2.0', { zip = true } = {}) {
     tag_name: tag,
     name: `稿序 ${tag}`,
     html_url: `https://github.com/flow2dream/wechat-chapter/releases/tag/${tag}`,
-    body: '来自 Release 的前端包',
+    body: '安装包',
     published_at: '2026-12-08T12:00:00Z',
     assets,
   }), { status: 200, headers: { 'Content-Type': 'application/json' } });
 }
 
-test('readAppFrontendVersion reads version.json and falls back', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'app-ver-'));
-  try {
-    assert.equal(readAppFrontendVersion(dir), '0.0.0');
-    writeFileSync(join(dir, 'version.json'), JSON.stringify({ version: '1.2.0' }));
-    assert.equal(readAppFrontendVersion(dir), '1.2.0');
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('resolveServedAppDir prefers the newer of data copy and image copy', () => {
-  const root = mkdtempSync(join(tmpdir(), 'app-dir-'));
-  try {
-    const data = join(root, 'data');
-    const bundled = join(root, 'dist-app');
-    writeFrontend(join(data, 'app-frontend'), '1.0.0');
-    writeFrontend(bundled, '1.1.0');
-    assert.equal(resolveServedAppDir({ dataDir: data, bundledDir: bundled }), bundled);
-    writeFrontend(join(data, 'app-frontend'), '1.2.0');
-    assert.equal(resolveServedAppDir({ dataDir: data, bundledDir: bundled }), join(data, 'app-frontend'));
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('pickReleaseAsset prefers the frontend zip', () => {
+test('pickReleaseAsset selects the android package', () => {
   const assets = [
     { name: 'notes.txt' },
     { name: 'wechat-chapter.apk' },
     { name: 'app-frontend.zip' },
   ];
-  assert.equal(pickReleaseAsset(assets, /^app-frontend.*\.zip$/i).name, 'app-frontend.zip');
   assert.equal(pickReleaseAsset(assets, /\.apk$/i).name, 'wechat-chapter.apk');
 });
 
-test('fetchLatestAppRelease reads the latest GitHub release', async () => {
+test('fetchLatestAppRelease reads the apk and ignores a frontend zip', async () => {
   const remote = await fetchLatestAppRelease({
     repo: 'flow2dream/wechat-chapter',
-    fetchImpl: async () => releaseResponse('v2.1.68-android'),
+    fetchImpl: async () => releaseResponse('v2.1.72'),
   });
-  assert.equal(remote.version, '2.1.68-android');
-  assert.equal(remote.frontendZipName, 'app-frontend.zip');
+  assert.equal(remote.version, '2.1.72');
+  assert.equal(remote.apkName, 'wechat-chapter.apk');
   assert.equal(remote.apkUrl, 'https://example.com/app.apk');
+  assert.equal(remote.frontendZipUrl, undefined);
   assert.equal(remote.source, 'github-release');
 });
 
-test('apply installs the release zip and refuses when already current', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'app-apply-'));
+test('check reports the latest release without downloading a page bundle', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'app-check-'));
+  const seen = [];
   try {
-    const data = join(root, 'data');
-    writeFrontend(join(root, 'dist-app'), '1.0.0');
     const service = createAppFrontendService({
-      rootDir: root,
-      dataDir: data,
-      fetchImpl: async () => releaseResponse('v1.2.0'),
-      extractZip: async ({ outDir }) => writeFrontend(outDir, '1.2.0'),
-    });
-    const updated = await service.apply();
-    assert.equal(updated.version, '1.2.0');
-    assert.equal(updated.source, 'data');
-    assert.equal(updated.updateAvailable, false);
-    assert.equal(updated.channel, 'github-release');
-    assert.equal(readFileSync(join(data, 'app-frontend', 'version.json'), 'utf8').includes('1.2.0'), true);
-    await assert.rejects(service.apply(), error => error.code === 'APP_FRONTEND_UP_TO_DATE');
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('apply refuses a release that has no frontend zip', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'app-nozip-'));
-  try {
-    writeFrontend(join(root, 'dist-app'), '1.0.0');
-    const service = createAppFrontendService({
-      rootDir: root,
       dataDir: join(root, 'data'),
-      fetchImpl: async () => releaseResponse('v9.0.0', { zip: false }),
-      extractZip: async () => { throw new Error('should not extract'); },
+      fetchImpl: async url => {
+        seen.push(String(url));
+        return releaseResponse('v2.1.72');
+      },
     });
-    await assert.rejects(service.apply(), error => error.code === 'APP_FRONTEND_NO_ASSET' && error.apkUrl.endsWith('.apk'));
+    const result = await service.check();
+    assert.equal(result.version, '2.1.72');
+    assert.equal(result.tag, 'v2.1.72');
+    assert.equal(result.hasApk, true);
+    assert.equal(result.downloadPath, '/download/android');
+    assert.equal(result.channel, 'github-release');
+    assert.equal(service.apply, undefined);
+    assert.equal(seen.some(url => url.includes('.zip')), false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -131,13 +82,11 @@ test('androidPackage remembers the latest release apk', async () => {
   const root = mkdtempSync(join(tmpdir(), 'app-apk-'));
   let calls = 0;
   try {
-    writeFrontend(join(root, 'dist-app'), '1.0.0');
     const service = createAppFrontendService({
-      rootDir: root,
       dataDir: join(root, 'data'),
       fetchImpl: async () => {
         calls += 1;
-        return releaseResponse('v2.1.68');
+        return releaseResponse('v2.1.72');
       },
     });
     const first = await service.androidPackage();
@@ -154,13 +103,11 @@ test('androidPackage remembers the latest release apk', async () => {
 test('androidPackage refuses a release without an apk', async () => {
   const root = mkdtempSync(join(tmpdir(), 'app-noapk-'));
   try {
-    writeFrontend(join(root, 'dist-app'), '1.0.0');
     const service = createAppFrontendService({
-      rootDir: root,
       dataDir: join(root, 'data'),
       fetchImpl: async () => new Response(JSON.stringify({
         tag_name: 'v1.0.0',
-        assets: [{ name: 'app-frontend.zip', browser_download_url: 'https://example.com/app.zip' }],
+        assets: [{ name: 'notes.txt', browser_download_url: 'https://example.com/notes.txt' }],
       }), { status: 200 }),
     });
     await assert.rejects(service.androidPackage(), error => error.code === 'APP_DOWNLOAD_MISSING');
@@ -199,16 +146,14 @@ test('androidFile serves the cached complete apk', async () => {
   const root = mkdtempSync(join(tmpdir(), 'apk-file-'));
   let assetCalls = 0;
   try {
-    writeFrontend(join(root, 'dist-app'), '1.0.0');
     const service = createAppFrontendService({
-      rootDir: root,
       dataDir: join(root, 'data'),
       fetchImpl: async url => {
         if (String(url).includes('app.apk')) {
           assetCalls += 1;
           return new Response(TINY_ZIP, { status: 200, headers: { 'content-length': String(TINY_ZIP.length) } });
         }
-        return releaseResponse('v2.1.68');
+        return releaseResponse('v2.1.72');
       },
     });
     const first = await service.androidFile();
@@ -242,5 +187,11 @@ test('web console and app frontend do not share page modules', () => {
   assert.equal(web.includes('href="/download/android"'), true);
   assert.equal(app.includes('main.jsx'), false);
   assert.match(app, /GitHub Release/);
+  assert.match(app, /下载安装包/);
   assert.doesNotMatch(app, /styles\.css/);
+  assert.doesNotMatch(app, /\/app\//);
+  assert.doesNotMatch(app, /app-frontend/);
+  const server = readFileSync(new URL('./index.js', import.meta.url), 'utf8');
+  assert.equal(server.includes('/api/app-frontend'), false);
+  assert.match(server, /没有这个页面/);
 });

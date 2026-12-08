@@ -82,7 +82,7 @@ const apiBase = `http://127.0.0.1:${port}`;
 // PUBLIC_BASE_URL 为空字符串时仍回退到本机地址，避免界面复制出相对路径 `/mcp`。
 const publicBase = String(process.env.PUBLIC_BASE_URL || apiBase).replace(/\/$/, '');
 const dataDir = resolve(process.env.DATA_DIR ?? 'data');
-const appFrontend = createAppFrontendService({ rootDir, dataDir, logger });
+const appFrontend = createAppFrontendService({ dataDir, logger });
 const articleEvolution = createArticleEvolutionStore(dataDir, {
   listPublished: ({ days = 7, limit = 200 } = {}) => listWechatArticles(store, {
     pageType: 'published',
@@ -1220,25 +1220,12 @@ app.put('/api/update/auto', (request, response) => {
   return response.json(updateService.setAutoApply(enabled));
 });
 
-app.get('/api/app-frontend', (_request, response) => response.json({
-  ...appFrontend.snapshot(),
-  runningNote: '网页控制台没有更新入口。这里只描述 App 前端。',
-}));
-app.post('/api/app-frontend/check', async (_request, response) => {
+app.get('/api/app-release', (_request, response) => response.json(appFrontend.snapshot()));
+app.post('/api/app-release/check', async (_request, response) => {
   try {
     return response.json(await appFrontend.check());
   } catch (error) {
-    return response.status(502).json({ error: error.message || '检查 App 前端失败', ...appFrontend.snapshot() });
-  }
-});
-app.post('/api/app-frontend/apply', async (_request, response) => {
-  try {
-    return response.json(await appFrontend.apply());
-  } catch (error) {
-    const status = error.code === 'APP_FRONTEND_BUSY' ? 409
-      : error.code === 'APP_FRONTEND_NO_GIT' || error.code === 'APP_FRONTEND_UP_TO_DATE' || error.code === 'APP_FRONTEND_BUILD' ? 400
-        : 500;
-    return response.status(status).json({ error: error.message || '更新 App 前端失败', ...appFrontend.snapshot() });
+    return response.status(502).json({ error: error.message || '检查安装包失败', ...appFrontend.snapshot() });
   }
 });
 
@@ -1265,25 +1252,15 @@ app.get('/download/android', async (_request, response) => {
   }
 });
 
-app.use('/app', (request, response, next) => {
-  const dir = appFrontend.directory();
-  return express.static(dir, {
-    index: 'index.html',
-    fallthrough: true,
-    setHeaders(res, filePath) {
-      if (filePath.endsWith('index.html') || filePath.endsWith('app.html')) res.setHeader('Cache-Control', 'no-store');
-    },
-  })(request, response, () => {
-    if (request.method !== 'GET' && request.method !== 'HEAD') return next();
-    const indexFile = resolve(dir, 'index.html');
-    if (!existsSync(indexFile)) return response.status(404).type('text/plain').send('App 前端尚未构建');
-    response.setHeader('Cache-Control', 'no-store');
-    return response.sendFile(indexFile);
-  });
+app.use('/app', (_request, response) => {
+  response.status(404).type('text/plain').send('没有这个页面');
 });
 app.use(express.static(resolve(here, '../dist')));
 app.get('/{*path}', (request, response, next) => {
-  if (request.path.startsWith('/api/') || request.path === '/mcp' || request.path === '/app' || request.path.startsWith('/app/')) return next();
+  if (request.path.startsWith('/api/') || request.path === '/mcp') return next();
+  if (request.path === '/app' || request.path.startsWith('/app/')) {
+    return response.status(404).type('text/plain').send('没有这个页面');
+  }
   return response.sendFile(resolve(here, '../dist/index.html'));
 });
 app.use((error, _request, response, _next) => {

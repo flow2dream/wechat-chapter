@@ -21,7 +21,7 @@ export default defineConfig(({ mode }) => {
   const app = mode === 'capacitor';
   return {
     plugins: [react(), writeAppFrontendVersion(app)],
-    base: app ? '/app/' : '/',
+    base: app ? './' : '/',
     build: app ? {
       outDir: 'dist-app',
       emptyOutDir: true,

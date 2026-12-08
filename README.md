@@ -221,10 +221,9 @@ MCP 读取本机数据 API，服务需要先运行。对外部署时把 `PUBLIC_
 | GET | `/api/update` | 整包服务更新状态。网页控制台不再提供入口 |
 | POST | `/api/update/check` | 检查远端服务版本 |
 | POST | `/api/update/apply` | 整包更新（Docker / 部署目录），不会只换前端 |
-| GET | `/download/android` | 下载最新正式 Release 里的完整 Android 安装包。半截文件不会下发。登录页和顶栏都指向这里 |
-| GET | `/api/app-frontend` | 已安装 App 的前端版本。页面文件在 `/app/`，供 App 壳加载，不是给人打开的网页 |
-| POST | `/api/app-frontend/check` | 对照 GitHub 最新正式 Release |
-| POST | `/api/app-frontend/apply` | 下载该 Release 的 `app-frontend.zip` 并替换 App 页面，不重启服务 |
+| GET | `/download/android` | 下载最新正式 Release 里的完整 Android 安装包。半截文件不会下发。登录页和顶栏都指向这里。网站上没有 `/app` 页面 |
+| GET | `/api/app-release` | 最近一次读到的正式 Release。界面在安装包里，服务器不托管 App 页面 |
+| POST | `/api/app-release/check` | 读取 GitHub 最新正式 Release 的版本。有新版本时，App 打开 `/download/android` |
 | GET | `/api/wechat/submissions?status=pending` | 待审核投稿列表与计数 |
 | GET | `/api/wechat/submissions/:id` | 单篇投稿完整内容 |
 | POST | `/api/wechat/submissions` | MCP/API 提交投稿 |
@@ -269,7 +268,7 @@ server/
   article-evolution.js 写稿近作记忆与复盘落盘
   skills.js            Skill 列表、按需读取与打包下载
   app-update.js        Docker / 部署目录一键更新（网页不再提供入口）
-  app-frontend.js      按 GitHub Release 替换 App 前端，页面在 /app/
+  app-frontend.js      读取 GitHub Release 里的 Android 安装包，不托管 App 页面
   wechat/              页面解析、导航、CSV、链接规范化、注入脚本
   draft-service.js     草稿校验、外链图片处理与上传
   wechat-data.js       文章/指标/趋势查询与统计口径

@@ -4,7 +4,7 @@
 //
 // Vite 在 build 时把 import.meta.env.VITE_* 替换为常量，所以两种目标需要分别构建：
 //   npm run build              → Web（.env / 默认）
-//   npm run build:capacitor    → App（.env.capacitor.local 或 VITE_API_BASE 已设）
+//   npm run build:capacitor    → App（.env.capacitor 注入 VITE_API_BASE，页面打进安装包）
 
 const IS_CAPACITOR = typeof window !== 'undefined' && window.Capacitor != null;
 const RAW_BASE = import.meta.env.VITE_API_BASE ?? '';
