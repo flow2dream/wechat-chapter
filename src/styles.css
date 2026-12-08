@@ -7386,3 +7386,212 @@ code {
   gap: 8px;
   margin-top: 12px;
 }
+
+/* 手机：整页只有 content-wrap 负责上下滑动，内层不再截获手势 */
+.wx-connect-short { display: none; }
+@media (max-width: 820px) {
+  .app-shell-wechat .content-wrap,
+  .app-shell-wechat .content-wrap-review,
+  .app-shell-wechat .content-wrap-settings,
+  .app-shell-wechat-admin .content-wrap {
+    display: flex !important;
+    flex-direction: column;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    overscroll-behavior-y: auto;
+    -webkit-overflow-scrolling: touch;
+    touch-action: manipulation;
+    padding-bottom: calc(28px + env(safe-area-inset-bottom)) !important;
+  }
+  .app-shell-wechat .content-wrap > .page-cache > .page-scroll,
+  .app-shell-wechat .content-wrap > .page-cache > .wechat-page,
+  .app-shell-wechat .content-wrap > .page-cache > .sync-page,
+  .app-shell-wechat .content-wrap > .page-cache > .logs-page,
+  .app-shell-wechat .content-wrap > .page-cache > .wechat-admin-page {
+    flex: 0 0 auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    overscroll-behavior: auto !important;
+  }
+  .app-shell-wechat .content-wrap * {
+    overscroll-behavior-y: auto;
+  }
+  .sync-page-body > .empty-state,
+  .sync-page-body > .sync-run-table,
+  .articles-page .empty-state,
+  .logs-page .empty-state,
+  .media-body-empty,
+  .review-empty {
+    flex: 0 0 auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    overscroll-behavior: auto !important;
+  }
+  .sync-page-body,
+  .logs-page .log-list,
+  .media-page .media-page-stack,
+  .articles-page > .wechat-content-section,
+  .articles-page .data-article-table,
+  .articles-page .data-article-body,
+  .review-page .review-layout,
+  .review-page .review-list-panel,
+  .review-page .review-preview-panel,
+  .review-page .review-items,
+  .review-page .review-preview-scroll,
+  .review-page .review-editor,
+  .review-page .review-body,
+  .skills-workspace,
+  .skills-reader,
+  .skills-reader-body,
+  .evolution-workspace,
+  .evolution-body,
+  .wechat-admin-page,
+  .wechat-login-card {
+    height: auto !important;
+    max-height: none !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    overscroll-behavior: auto !important;
+  }
+  .review-page .review-layout {
+    display: flex !important;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .evolution-table-wrap,
+  .article-table-wrap,
+  .snapshot-table {
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    overscroll-behavior-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .sidebar {
+    width: min(84vw, 300px);
+    flex-basis: min(84vw, 300px);
+    height: 100dvh;
+    max-height: 100dvh;
+    padding-bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+  .sidebar-bottom { flex: 0 0 auto; }
+  .sidebar-nav {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+  }
+  .topbar {
+    height: 52px;
+    flex-basis: 52px;
+    padding-left: max(12px, env(safe-area-inset-left));
+    padding-right: max(12px, env(safe-area-inset-right));
+  }
+  .top-left {
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .breadcrumb-current {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mobile-menu {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
+  }
+  .wx-connect {
+    display: inline-flex !important;
+    align-items: center;
+    flex: 0 0 auto;
+    max-width: 42%;
+    min-height: 36px;
+    font-size: 12px !important;
+    gap: 6px !important;
+  }
+  .wx-connect-label { display: none; }
+  .wx-connect-short { display: inline; }
+  .app-shell-wechat .section-title {
+    flex-wrap: wrap !important;
+    justify-content: flex-start !important;
+    max-width: 100%;
+  }
+  .app-shell-wechat .wechat-toolbar-actions,
+  .app-shell-wechat .section-action {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+  .log-row {
+    display: flex !important;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+  }
+  .log-copy {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .log-copy strong {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .skills-file-toolbar .agent-panel-tabs {
+    mask-image: none;
+    -webkit-mask-image: none;
+    flex-wrap: wrap !important;
+  }
+  .skills-workspace,
+  .skills-reader,
+  .skills-reader-body,
+  .evolution-workspace,
+  .evolution-body,
+  .skills-markdown {
+    min-width: 0 !important;
+    max-width: 100%;
+  }
+  .skills-reader-body,
+  .evolution-body {
+    overflow-x: auto !important;
+    overflow-y: visible !important;
+  }
+  .skills-markdown pre,
+  .skills-markdown table,
+  .evolution-body pre,
+  .evolution-body table {
+    max-width: 100%;
+  }
+  .skills-markdown pre code,
+  .evolution-body pre code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .evolution-baseline-stats {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px 12px;
+  }
+  .drawer-scrim { padding: 0; }
+  .workflow-drawer,
+  .article-detail-drawer {
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .login-page {
+    align-content: start;
+    padding: calc(20px + env(safe-area-inset-top)) 16px calc(20px + env(safe-area-inset-bottom));
+  }
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
