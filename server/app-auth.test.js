@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -142,6 +142,72 @@ test('login failures are throttled per client and then expire', () => {
     assert.equal(auth.login('secret-value', { clientKey: 'b' }).authenticated, true);
     now += 10_001;
     assert.equal(auth.login('secret-value', { clientKey: 'a' }).authenticated, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('login sessions stay valid after the process restarts', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'app-auth-sessions-'));
+  let now = 1_700_000_000_000;
+  try {
+    const auth = createAuthService({ dataDir: dir, envPassword: 'secret-value', now: () => now });
+    const loggedIn = auth.login('secret-value');
+    const token = loggedIn.token;
+    const request = { headers: { cookie: `${SESSION_COOKIE}=${token}` }, get: () => '' };
+    const stored = readFileSync(join(dir, 'app-sessions.json'), 'utf8');
+    assert.equal(stored.includes(token), true);
+    assert.equal(statSync(join(dir, 'app-sessions.json')).mode & 0o777, 0o600);
+
+    const restarted = createAuthService({ dataDir: dir, envPassword: 'secret-value', now: () => now });
+    assert.equal(restarted.isAuthorized(request), true);
+    const beforeSlide = readFileSync(join(dir, 'app-sessions.json'), 'utf8');
+    now += 60 * 60 * 1000 - 1;
+    assert.equal(restarted.isAuthorized(request), true);
+    assert.equal(readFileSync(join(dir, 'app-sessions.json'), 'utf8'), beforeSlide);
+    now += 2;
+    assert.equal(restarted.isAuthorized(request), true);
+    assert.notEqual(readFileSync(join(dir, 'app-sessions.json'), 'utf8'), beforeSlide);
+
+    restarted.logout(request);
+    const afterLogout = createAuthService({ dataDir: dir, envPassword: 'secret-value', now: () => now });
+    assert.equal(afterLogout.isAuthorized(request), false);
+    assert.equal(readFileSync(join(dir, 'app-sessions.json'), 'utf8').includes(token), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('expired or unreadable session files do not block login', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'app-auth-sessions-bad-'));
+  try {
+    const stale = 'a'.repeat(48);
+    writeFileSync(join(dir, 'app-sessions.json'), JSON.stringify({
+      v: 1,
+      sessions: { nothex: { createdAt: 1, expiresAt: Date.now() + 60_000 }, [stale]: { createdAt: 1, expiresAt: 1 } },
+    }));
+    const expired = createAuthService({ dataDir: dir, envPassword: 'secret-value' });
+    assert.equal(expired.isAuthorized({ headers: { cookie: `${SESSION_COOKIE}=${stale}` }, get: () => '' }), false);
+    writeFileSync(join(dir, 'app-sessions.json'), '{');
+    const broken = createAuthService({ dataDir: dir, envPassword: 'secret-value' });
+    assert.equal(broken.login('secret-value').authenticated, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('password change drops other sessions on disk', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'app-auth-sessions-revoke-'));
+  try {
+    const auth = createAuthService({ dataDir: dir, envPassword: 'secret-value' });
+    const kept = auth.login('secret-value');
+    const other = auth.login('secret-value');
+    const keptRequest = { headers: { cookie: `${SESSION_COOKIE}=${kept.token}` }, get: () => '' };
+    const otherRequest = { headers: { cookie: `${SESSION_COOKIE}=${other.token}` }, get: () => '' };
+    auth.setPassword('newer-password', { currentPassword: 'secret-value', keepToken: kept.token });
+    const restarted = createAuthService({ dataDir: dir, envPassword: 'ignored-by-file' });
+    assert.equal(restarted.isAuthorized(keptRequest), true);
+    assert.equal(restarted.isAuthorized(otherRequest), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
