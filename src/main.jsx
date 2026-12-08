@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Activity, ArrowUpRightFromSquare, BookOpenText, Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp,
-  ArrowUpCircle, Copy, DatabaseBackup, Download, Eye, Gauge, Globe2, Heart, Image as ImageIcon, Inbox, Layers3, LoaderCircle, LogOut, Menu,
+  Copy, DatabaseBackup, Download, Eye, Gauge, Globe2, Heart, Image as ImageIcon, Inbox, Layers3, LoaderCircle, LogOut, Menu,
   PanelLeftClose, Pencil, Plug, RefreshCw, RotateCcw, Save, ScrollText, Search, ShieldCheck, Terminal, Trash2, TrendingUp, Upload, X,
 } from 'lucide-react';
 import { marked } from 'marked';
@@ -1538,156 +1538,6 @@ function MediaPage({ notify }) {
   </div>;
 }
 
-function updateProgressPercent(job, capabilityMode) {
-  const status = String(job?.status || '');
-  const phase = String(job?.phase || '');
-  if (status === 'checking') return { percent: 12, indeterminate: true, label: phase || '正在检查远程版本' };
-  if (!['applying', 'restarting'].includes(status) && !phase) return null;
-  const docker = {
-    '准备更新': 8,
-    '拉取代码': 22,
-    '重建 Docker 镜像': 58,
-    '切换到新容器': 82,
-    '容器已切换，服务即将就绪': 96,
-  };
-  const git = {
-    '准备更新': 8,
-    '拉取代码': 24,
-    '安装依赖': 48,
-    '构建前端': 72,
-    '即将重启服务': 92,
-  };
-  const map = capabilityMode === 'docker-compose' ? docker : git;
-  let percent = map[phase];
-  if (percent == null) {
-    if (status === 'restarting') percent = 96;
-    else if (status === 'applying') percent = 30;
-    else percent = 10;
-  }
-  return { percent, indeterminate: false, label: phase || (status === 'restarting' ? '即将就绪' : '更新中') };
-}
-
-function UpdateSection({ notify }) {
-  const [status, setStatus] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [busy, setBusy] = useState('');
-  const [error, setError] = useState('');
-  const refresh = async () => {
-    const data = await api('/update');
-    setStatus(data);
-    return data;
-  };
-  useEffect(() => {
-    let stopped = false;
-    setLoading(true);
-    refresh()
-      .catch(err => { if (!stopped) setError(err.message); })
-      .finally(() => { if (!stopped) setLoading(false); });
-    return () => { stopped = true; };
-  }, []);
-  useEffect(() => {
-    if (!status?.job || !['checking', 'applying', 'restarting'].includes(status.job.status)) return undefined;
-    const timer = window.setInterval(() => {
-      refresh().catch(() => {});
-    }, 1200);
-    return () => window.clearInterval(timer);
-  }, [status?.job?.status]);
-  const runCheck = async () => {
-    setBusy('check'); setError('');
-    try {
-      const data = await api('/update/check', { method: 'POST', body: {} });
-      setStatus(data);
-      notify?.(data.updateAvailable ? `发现新版本 v${data.remote?.version}` : '当前已是最新版本');
-    } catch (err) {
-      setError(err.message);
-      notify?.(err.message, 'error');
-    } finally {
-      setBusy('');
-    }
-  };
-  const runApply = async () => {
-    setBusy('apply'); setError('');
-    try {
-      const data = await api('/update/apply', { method: 'POST', body: {} });
-      setStatus(data);
-      notify?.('已开始后台更新，完成后会自动刷新');
-    } catch (err) {
-      setError(err.message);
-      notify?.(err.message, 'error');
-      refresh().catch(() => {});
-    } finally {
-      setBusy('');
-    }
-  };
-  useEffect(() => {
-    if (status?.job?.status !== 'restarting') return undefined;
-    notify?.('更新完成，即将刷新页面');
-    const timer = window.setTimeout(() => {
-      window.location.reload();
-    }, 2500);
-    return () => window.clearTimeout(timer);
-  }, [status?.job?.status]);
-  useEffect(() => {
-    if (status?.job?.status !== 'error' || !status?.job?.error) return;
-    setError(status.job.error);
-  }, [status?.job?.status, status?.job?.error]);
-  const toggleAuto = async event => {
-    const enabled = event.target.checked;
-    setBusy('auto'); setError('');
-    try {
-      const data = await api('/update/auto', { method: 'PUT', body: { enabled } });
-      setStatus(data);
-      notify?.(enabled ? '已开启自动更新' : '已关闭自动更新');
-    } catch (err) {
-      setError(err.message);
-      notify?.(err.message, 'error');
-    } finally {
-      setBusy('');
-    }
-  };
-  const applying = busy === 'apply' || status?.job?.status === 'applying' || status?.job?.status === 'restarting';
-  const checking = busy === 'check' || status?.job?.status === 'checking';
-  const progress = updateProgressPercent(
-    checking && status?.job?.status !== 'checking' ? { status: 'checking', phase: '正在检查远程版本' } : status?.job,
-    status?.capability?.mode,
-  );
-  const showProgress = Boolean(progress && (applying || checking || status?.job?.phase));
-  const badge = status?.updateAvailable ? '有新版本' : status?.remote ? '已是最新' : '未检查';
-  const canUpdate = Boolean(status?.updateAvailable && status?.capability?.canApply);
-  return <section className="settings-section update-section">
-    <div className="settings-heading">
-      <div><h2>软件更新</h2><p>检查远程版本后一键更新；数据目录不会被覆盖。</p></div>
-      <span className={`account-state ${status?.updateAvailable ? 'is-attention' : status?.remote ? 'is-connected' : 'is-idle'}`}><i />{badge}</span>
-    </div>
-    {loading ? <div className="empty-small"><LoaderCircle size={16} className="spin" />正在读取更新状态…</div> : <>
-      <div className="update-version-row">
-        <div><span className="update-label">当前版本</span><strong>v{status?.localVersion || '—'}</strong></div>
-        <div><span className="update-label">最新版本</span><strong>{status?.remote?.version ? `v${status.remote.version}` : '—'}</strong></div>
-        <div><span className="update-label">来源</span><strong>{status?.repo || '—'}/{status?.branch || 'main'}</strong></div>
-      </div>
-      <label className="update-auto-toggle">
-        <input type="checkbox" checked={Boolean(status?.autoApply)} disabled={Boolean(busy) || !status?.capability?.canApply} onChange={toggleAuto} />
-        <span>有新版本时自动更新（约每 {status?.checkHours ?? 6} 小时检查）</span>
-      </label>
-      {!status?.capability?.canApply && <p className="settings-data-note">{status?.capability?.reason || '当前环境不支持就地更新。'}</p>}
-      {showProgress && <div className={`update-progress ${progress.indeterminate ? 'is-indeterminate' : ''}`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.indeterminate ? undefined : progress.percent} aria-label={progress.label}>
-        <div className="update-progress-copy"><strong>{progress.label}</strong><span>{progress.indeterminate ? '检查中' : `${progress.percent}%`}</span></div>
-        <div className="update-progress-track"><i style={progress.indeterminate ? undefined : { width: `${progress.percent}%` }} /></div>
-      </div>}
-      {error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div>}
-      {status?.job?.error && !error && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{status.job.error}</span></div>}
-      <div className="settings-data-actions update-actions">
-        <button type="button" className="button secondary-button" onClick={runCheck} disabled={Boolean(busy) || applying}><RefreshCw size={14} className={busy === 'check' ? 'spin' : ''} />检查更新</button>
-        <button type="button" className={`button ${canUpdate ? 'primary-button' : 'secondary-button'}`} onClick={runApply} disabled={!canUpdate || Boolean(busy) || applying}>
-          {applying ? <LoaderCircle size={14} className="spin" /> : <ArrowUpCircle size={14} />}
-          {applying ? '更新中…' : '立即更新'}
-        </button>
-      </div>
-      {status?.remote?.htmlUrl && <p className="settings-data-note">发布说明：<a href={status.remote.htmlUrl} target="_blank" rel="noreferrer">{status.remote.htmlUrl}</a></p>}
-    </>}
-  </section>;
-}
-
 function MigrationSection({ notify }) {
   const [file, setFile] = useState(null);
   const [importing, setImporting] = useState(false);
@@ -2341,7 +2191,6 @@ function SettingsPage({ mcpInfo, notify, onOpenLogs, onOpenSkills, onOpenEvoluti
         <SkillGuideSection notify={notify} onOpenSkills={onOpenSkills} onOpenEvolution={onOpenEvolution} />
       )}
       {tab === 'ops' && <>
-        <UpdateSection notify={notify} />
         <MigrationSection notify={notify} />
         <section className="settings-section settings-section-compact">
           <details className="settings-advanced">

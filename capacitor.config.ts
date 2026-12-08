@@ -2,16 +2,18 @@ import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
   appId: 'cn.bangnote.wechatchapter',
-  appName: '稿序数据台',
-  webDir: 'dist',
+  appName: '稿序',
+  webDir: 'dist-app',
   plugins: {
-    SplashScreen: { launchShowDuration: 1800, backgroundColor: '#202d26', showSpinner: false },
+    SplashScreen: { launchShowDuration: 1800, backgroundColor: '#102033', showSpinner: false },
   },
   server: {
+    // 壳只负责打开线上 App 前端。更新按钮替换的是 /app/ 这套页面，不重建服务。
+    url: 'https://bangnote.cn/app/',
     androidScheme: 'https',
-    allowNavigation: ['*'],
+    allowNavigation: ['https://bangnote.cn'],
   },
-  android: { backgroundColor: '#202d26' },
+  android: { backgroundColor: '#102033' },
 };
 
 export default config;
