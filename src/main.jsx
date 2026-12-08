@@ -1716,11 +1716,17 @@ function evolutionRounds(markdown) {
     .map(item => item.part);
 }
 
+const RULE_SOURCE = { human: '人工', rejection: '拒稿', repeated: '连续出现' };
+const RULE_STATUS = { active: '生效', disabled: '停用', proposed: '待确认' };
+
 function EvolutionMemoryPage({ notify }) {
   const [memory, setMemory] = useState(null);
   const [tab, setTab] = useState('published');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [ruleText, setRuleText] = useState('');
+  const [ruleBusy, setRuleBusy] = useState(false);
+  const [rejected, setRejected] = useState([]);
   const bodyRef = useRef(null);
 
   const load = () => {
@@ -1733,9 +1739,18 @@ function EvolutionMemoryPage({ notify }) {
 
   useEffect(() => { load(); }, []);
   useEffect(() => { bodyRef.current?.scrollTo?.(0, 0); }, [tab]);
+  useEffect(() => {
+    if (tab !== 'rules') return undefined;
+    let stopped = false;
+    api('/wechat/submissions?status=rejected&limit=5')
+      .then(data => { if (!stopped) setRejected(data.items || []); })
+      .catch(() => { if (!stopped) setRejected([]); });
+    return () => { stopped = true; };
+  }, [tab]);
 
   const published = memory?.publishedRecent ?? null;
   const items = published?.items ?? [];
+  const rules = memory?.standingRules ?? [];
   const analysisMarkdown = memory?.latestAnalysis || '';
   const logMarkdown = memory?.evolutionLog || '';
   const analysisHtml = useMemo(() => renderMarkdownHtml(analysisMarkdown), [analysisMarkdown]);
@@ -1749,16 +1764,59 @@ function EvolutionMemoryPage({ notify }) {
     try { await navigator.clipboard.writeText(text); notify?.(`${label}已复制`); }
     catch { notify?.('复制失败，请手动选择文本', 'error'); }
   };
-  const emptyAll = !loading && !error && !published && !analysisMarkdown && !logMarkdown;
+  const emptyAll = !loading && !error && !published && !rules.length && !analysisMarkdown && !logMarkdown;
   const tabs = [
     { id: 'published', label: '近作快照', count: items.length || null },
+    { id: 'rules', label: '全局规则', count: rules.filter(rule => rule.status === 'active').length || null },
     { id: 'analysis', label: '本轮复盘' },
-    { id: 'log', label: '进化日志' },
+    { id: 'log', label: '措辞观察' },
   ];
-  const copyLabel = tab === 'published' ? '复制 JSON' : '复制 Markdown';
+  const copyLabel = tab === 'analysis' || tab === 'log' ? '复制 Markdown' : '复制 JSON';
   const copyPayload = tab === 'published'
     ? (published ? JSON.stringify(published, null, 2) : '')
-    : (tab === 'analysis' ? analysisMarkdown : logMarkdown);
+    : tab === 'rules'
+      ? (rules.length ? JSON.stringify(rules, null, 2) : '')
+      : (tab === 'analysis' ? analysisMarkdown : logMarkdown);
+  const applyRules = data => setMemory(current => ({ ...(current || {}), standingRules: data.standingRules || [] }));
+  const addRule = async (text, extra = {}) => {
+    const body = String(text || '').trim();
+    if (!body) return;
+    setRuleBusy(true);
+    try {
+      const data = await api('/wechat/evolution/standing-rules', { method: 'POST', body: { text: body, ...extra } });
+      applyRules(data);
+      if (!extra.source || extra.source === 'human') setRuleText('');
+      notify?.('全局规则已保存');
+    } catch (err) {
+      notify?.(err.message, 'error');
+    } finally {
+      setRuleBusy(false);
+    }
+  };
+  const patchRule = async (id, patch, message) => {
+    setRuleBusy(true);
+    try {
+      const data = await api(`/wechat/evolution/standing-rules/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch });
+      applyRules(data);
+      notify?.(message);
+    } catch (err) {
+      notify?.(err.message, 'error');
+    } finally {
+      setRuleBusy(false);
+    }
+  };
+  const removeRule = async id => {
+    setRuleBusy(true);
+    try {
+      const data = await api(`/wechat/evolution/standing-rules/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      applyRules(data);
+      notify?.('已删除这条规则');
+    } catch (err) {
+      notify?.(err.message, 'error');
+    } finally {
+      setRuleBusy(false);
+    }
+  };
   const canCopy = Boolean(copyPayload);
 
   return <div className="wechat-page evolution-page">
@@ -1806,15 +1864,23 @@ function EvolutionMemoryPage({ notify }) {
               <span>同步 {formatEvolutionTime(published?.syncedAt, '尚未写入')}</span>
             </div>
           ) : null}
+          {tab === 'rules' ? (
+            <div className="agent-panel-meta">
+              <span>生效 {rules.filter(rule => rule.status === 'active').length} 条</span>
+              <span>待确认 {rules.filter(rule => rule.status === 'proposed').length} 条</span>
+              <span>确认后每篇都要遵守</span>
+            </div>
+          ) : null}
           {tab === 'log' && logRounds.length ? (
             <div className="agent-panel-meta">
               <span>只保留最近 {logLimit} 轮</span>
               <span>新的在前</span>
+              <span>只记句子，不记结构</span>
             </div>
           ) : null}
         </div>
         <div className="evolution-body" ref={bodyRef}>
-          {emptyAll ? (
+          {emptyAll && tab !== 'rules' ? (
             <div className="empty-state evolution-empty">
               <div className="empty-icon"><TrendingUp size={22} /></div>
               <strong>还没有进化记忆</strong>
@@ -1871,6 +1937,45 @@ function EvolutionMemoryPage({ notify }) {
               ) : <div className="empty-small">近作快照尚未写入。</div>}
             </section>
           ) : null}
+          {tab === 'rules' ? (
+            <section className="evolution-section" aria-label="全局规则">
+              <form className="evolution-rule-form" onSubmit={event => { event.preventDefault(); addRule(ruleText, { source: 'human' }); }}>
+                <label className="form-field">规则
+                  <textarea value={ruleText} onChange={event => setRuleText(event.target.value)} placeholder="写成可以对照正文检查的句子，例如：少用「这意味着」「不难发现」" maxLength={200} />
+                </label>
+                <button className="button" type="submit" disabled={ruleBusy || !ruleText.trim()}>添加并生效</button>
+              </form>
+              {rules.length ? (
+                <div className="evolution-rule-list">
+                  {rules.map(rule => (
+                    <article className="evolution-rule" key={rule.id}>
+                      <div>
+                        <strong>{rule.text}</strong>
+                        <span>{RULE_STATUS[rule.status] || rule.status} · {RULE_SOURCE[rule.source] || '人工'}{rule.sourceNote ? ` · ${rule.sourceNote}` : ''}</span>
+                      </div>
+                      <div className="evolution-rule-actions">
+                        {rule.status === 'proposed' ? <button type="button" className="button" disabled={ruleBusy} onClick={() => patchRule(rule.id, { status: 'active' }, '这条规则已生效')}>确认生效</button> : null}
+                        {rule.status === 'active' ? <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => patchRule(rule.id, { status: 'disabled' }, '已停用')}>停用</button> : null}
+                        {rule.status === 'disabled' ? <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => patchRule(rule.id, { status: 'active' }, '已重新生效')}>重新启用</button> : null}
+                        <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => removeRule(rule.id)}>删除</button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              ) : <div className="empty-small">还没有全局规则。写在这里的句子会一直留给每一篇。</div>}
+              {rejected.some(item => item.reviewNote) ? (
+                <div className="evolution-reject-list">
+                  <strong>最近拒稿</strong>
+                  {rejected.filter(item => item.reviewNote).map(item => (
+                    <div key={item.id}>
+                      <span>{item.article?.title || '未命名'} · {item.reviewNote}</span>
+                      <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => addRule(item.reviewNote, { source: 'rejection', sourceNote: item.article?.title || '' })}>升格为规则</button>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </section>
+          ) : null}
           {!emptyAll && tab === 'analysis' ? (
             <section className="evolution-section" aria-label="本轮复盘">
               {analysisMarkdown
@@ -1879,10 +1984,10 @@ function EvolutionMemoryPage({ notify }) {
             </section>
           ) : null}
           {!emptyAll && tab === 'log' ? (
-            <section className="evolution-section" aria-label="进化日志">
+            <section className="evolution-section" aria-label="措辞观察">
               {logRounds.length ? logRounds.map((round, index) => (
                 <article key={`${index}:${round.markdown.slice(0, 48)}`} className="skills-markdown evolution-round" dangerouslySetInnerHTML={{ __html: round.html }} />
-              )) : <div className="empty-small">进化日志还是空的。</div>}
+              )) : <div className="empty-small">还没有措辞观察。这里只留近作原句里的新问题，最近 12 轮。</div>}
             </section>
           ) : null}
         </div>
