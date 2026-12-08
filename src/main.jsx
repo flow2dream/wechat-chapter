@@ -434,7 +434,7 @@ function App({ onAuthChange } = {}) {
     </aside>
     {mobileNav && <button className="mobile-scrim" aria-label="关闭导航" onClick={() => setMobileNav(false)} />}
     <main className="main-area">
-      <header className="topbar"><div className="top-left"><button className="icon-button mobile-menu" aria-label="打开导航" onClick={() => setMobileNav(true)}><Menu size={19} /></button><span className="breadcrumb-current">{pageTitles[page]}</span></div><div className="top-actions"><button type="button" className={`wx-connect ${wechatStatus.loggedIn ? 'is-connected' : ''}`} onClick={() => choosePage(wechatStatus.loggedIn ? 'sync' : 'admin')} title={wechatStatus.loggedIn ? '去数据采集' : '去扫码登录'}><span className={`connection-dot ${wechatStatus.loggedIn ? 'connected' : ''}`} />{statusLabel}</button></div></header>
+      <header className="topbar"><div className="top-left"><button className="icon-button mobile-menu" aria-label="打开导航" onClick={() => setMobileNav(true)}><Menu size={19} /></button><span className="breadcrumb-current">{pageTitles[page]}</span></div><div className="top-actions"><button type="button" className={`wx-connect ${wechatStatus.loggedIn ? 'is-connected' : ''}`} onClick={() => choosePage(wechatStatus.loggedIn ? 'sync' : 'admin')} title={statusLabel}><span className={`connection-dot ${wechatStatus.loggedIn ? 'connected' : ''}`} /><span className="wx-connect-label">{statusLabel}</span><span className="wx-connect-short">{wechatStatus.loggedIn ? '已登录' : wechatStatus.status === 'login_required' ? '待扫码' : '未登录'}</span></button></div></header>
       <div className={`content-wrap content-wrap-${page}`}>
         {[...visitedPages].map(id => (
           <div key={id} className="page-cache" hidden={id !== page}>{renderPage(id)}</div>
