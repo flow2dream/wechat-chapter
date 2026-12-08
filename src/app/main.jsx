@@ -6,12 +6,16 @@ import { authHeaders, clearSessionToken, resolveApiUrl, setSessionToken } from '
 
 const FRONTEND_VERSION = String(frontendMeta.version || '0.0.0');
 const TABS = [
-  ['home', '概览'],
-  ['articles', '文章'],
-  ['review', '审核'],
-  ['collect', '采集'],
-  ['update', '更新'],
+  ['home', '概览', 'M4 12h16M4 18h10M4 6h16'],
+  ['articles', '文章', 'M6 4h9l5 5v11H6zM15 4v5h5M8 13h8M8 17h6'],
+  ['review', '审核', 'M5 12l4 4 10-10'],
+  ['collect', '采集', 'M12 4v10M8 10l4 4 4-4M5 19h14'],
+  ['update', '更新', 'M12 5v8M8 9l4-4 4 4M6 19h12'],
 ];
+
+function Icon({ d }) {
+  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
+}
 
 async function api(path, options = {}) {
   const response = await fetch(resolveApiUrl(`/api${path}`), {
@@ -36,6 +40,12 @@ function formatWhen(value) {
   return new Intl.DateTimeFormat('zh-CN', {
     timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
   }).format(date);
+}
+
+function formatCount(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return '—';
+  return number.toLocaleString('zh-CN');
 }
 
 function plainText(value) {
@@ -81,7 +91,7 @@ function LoginScreen({ onSuccess }) {
   };
   return <div className="app-gate"><form className="app-login" onSubmit={submit}>
     <h1>稿序</h1>
-    <p>这是 App 自己的页面。输入访问密码后查看数据，并只更新 App 前端。</p>
+    <p>App 使用自己的页面。输入访问密码后查看数据；更新只替换这套前端，依据 GitHub Release。</p>
     <label className="app-field">访问密码
       <input type="password" value={password} autoFocus onChange={event => setPassword(event.target.value)} />
     </label>
@@ -98,13 +108,17 @@ function HomePage() {
   }, []);
   if (error) return <p className="app-error">{error}</p>;
   if (!data) return <p className="app-empty">正在读取概览…</p>;
-  const reads = data.metrics?.reads?.value;
-  return <div className="app-stats">
-    <div className="app-stat"><span>文章</span><strong>{data.publishedArticles ?? 0}</strong></div>
-    <div className="app-stat"><span>阅读量</span><strong>{reads ?? '—'}</strong></div>
-    <div className="app-stat"><span>近 30 天</span><strong>{data.recent?.articles ?? 0}</strong></div>
-    <div className="app-stat"><span>最近采集</span><strong style={{ fontSize: 16 }}>{formatWhen(data.latestCapturedAt)}</strong></div>
-  </div>;
+  return <>
+    <div className="app-hero">
+      <span>累计阅读</span>
+      <strong>{formatCount(data.metrics?.reads?.value)}</strong>
+    </div>
+    <div className="app-metrics">
+      <div className="app-metric"><span>文章</span><strong>{formatCount(data.publishedArticles ?? 0)}</strong></div>
+      <div className="app-metric"><span>近 30 天</span><strong>{formatCount(data.recent?.articles ?? 0)}</strong></div>
+      <div className="app-metric"><span>最近采集</span><strong style={{ fontSize: 14 }}>{formatWhen(data.latestCapturedAt)}</strong></div>
+    </div>
+  </>;
 }
 
 function ArticlesPage() {
@@ -114,26 +128,30 @@ function ArticlesPage() {
   const [error, setError] = useState('');
   useEffect(() => {
     const handle = setTimeout(() => {
-      api(`/wechat/articles?limit=30&sort=published&q=${encodeURIComponent(query)}`)
+      api(`/wechat/articles?limit=50&sort=published&q=${encodeURIComponent(query)}`)
         .then(data => setItems(data.items || []))
         .catch(err => setError(err.message));
     }, 200);
     return () => clearTimeout(handle);
   }, [query]);
-  return <>
-    <input className="app-search" placeholder="搜索标题" value={query} onChange={event => setQuery(event.target.value)} />
-    {error ? <p className="app-error">{error}</p> : null}
-    {picked ? <article className="app-card" style={{ marginTop: 12 }}>
+  if (picked) {
+    return <article className="app-card">
+      <button className="app-back" type="button" onClick={() => setPicked(null)}>返回列表</button>
       <h2>{picked.title || '无标题'}</h2>
-      <p>{picked.author || '未署名'} · 阅读 {picked.reads ?? '—'} · 点赞 {picked.likes ?? '—'}</p>
+      <p className="app-note">{picked.author || '未署名'} · {formatWhen(picked.publishedAt)} · 阅读 {formatCount(picked.reads)} · 点赞 {formatCount(picked.likes)}</p>
       <p className="app-preview">{picked.summary || '这篇没有摘要。'}</p>
-      <button className="app-btn" type="button" onClick={() => setPicked(null)}>返回列表</button>
-    </article> : <div className="app-list">
+    </article>;
+  }
+  return <>
+    <input className="app-search" aria-label="搜索文章" placeholder="搜索标题" value={query} onChange={event => setQuery(event.target.value)} />
+    {error ? <p className="app-error">{error}</p> : null}
+    <div className="app-list">
       {items.length ? items.map(item => <button className="app-row" type="button" key={item.id} onClick={() => setPicked(item)}>
         <strong>{item.title || '无标题'}</strong>
-        <small>{formatWhen(item.publishedAt)} · 阅读 {item.reads ?? '—'}</small>
+        <small>{item.author || '未署名'} · {formatWhen(item.publishedAt)}</small>
+        <em>{formatCount(item.reads)}</em>
       </button>) : <p className="app-empty">没有文章</p>}
-    </div>}
+    </div>
   </>;
 }
 
@@ -188,20 +206,20 @@ function ReviewPage() {
   return <>
     <div className="app-segment">
       {[['pending', '待审核'], ['uploaded', '已入库'], ['rejected', '已拒绝']].map(([id, label]) => (
-        <button key={id} className={`app-btn ${status === id ? 'primary' : ''}`} type="button" onClick={() => setStatus(id)}>{label} {data.counts?.[id] ?? ''}</button>
+        <button key={id} className={status === id ? 'is-on' : ''} type="button" onClick={() => setStatus(id)}>{label} {data.counts?.[id] ?? ''}</button>
       ))}
     </div>
     {error ? <p className="app-error">{error}</p> : null}
     {(data.items || []).length ? <label className="app-field">文章
-      <select value={selectedId} onChange={event => setSelectedId(event.target.value)}>
+      <select aria-label="选择文章" value={selectedId} onChange={event => setSelectedId(event.target.value)}>
         {data.items.map((item, index) => <option key={item.id} value={item.id}>{`${index + 1}. ${item.article?.title || '无标题'}`}</option>)}
       </select>
     </label> : <p className="app-empty">这个状态下没有投稿</p>}
     {selected ? <article className="app-card">
       <h2>{selected.article?.title || '无标题'}</h2>
-      <p>{selected.article?.author || '未署名'} · {formatWhen(selected.createdAt)}</p>
+      <p className="app-note">{selected.article?.author || '未署名'} · {formatWhen(selected.createdAt)}</p>
       {selected.rationale ? <p className="app-note">选题：{plainText(selected.rationale)}</p> : null}
-      <p className="app-preview">{plainText(selected.article?.content).slice(0, 900) || '没有正文'}</p>
+      <p className="app-preview">{plainText(selected.article?.content).slice(0, 700) || '没有正文'}</p>
       {selected.status === 'pending' ? <>
         <label className="app-field">封面
           <select value={cover} onChange={event => setCover(event.target.value)}>
@@ -252,8 +270,8 @@ function CollectPage() {
   const collection = state?.collection;
   return <section className="app-card">
     <h2>数据采集</h2>
-    <p>{state?.loggedIn ? '公众号后台已登录' : '公众号后台未登录。扫码仍在网页端完成。'}</p>
-    <p className="app-note">状态：{collection?.status || 'idle'} {collection?.phase ? `· ${collection.phase}` : ''} · 已发现 {collection?.items ?? 0}</p>
+    <p className="app-note">{state?.loggedIn ? '公众号后台已登录，可以开始采集。' : '公众号后台未登录。扫码仍在网页端完成。'}</p>
+    <p className="app-note">状态 {collection?.status || 'idle'}{collection?.phase ? ` · ${collection.phase}` : ''} · 已发现 {collection?.items ?? 0}</p>
     {error ? <p className="app-error">{error}</p> : null}
     <button className="app-btn primary" type="button" disabled={busy || collection?.status === 'running'} onClick={start}>{collection?.status === 'running' ? '采集中…' : '开始采集'}</button>
   </section>;
@@ -274,7 +292,7 @@ function UpdatePage({ onLogout, onAuthError }) {
     return () => clearInterval(timer);
   }, [status?.job?.status]);
   const servedIsNewer = status ? compareVersion(FRONTEND_VERSION, status.version) < 0 : false;
-  const remoteIsNewer = Boolean(status?.updateAvailable);
+  const remote = status?.remote;
   const reloadFrontend = () => {
     const version = status?.version || FRONTEND_VERSION;
     window.location.replace(`/app/?v=${encodeURIComponent(version)}`);
@@ -302,21 +320,23 @@ function UpdatePage({ onLogout, onAuthError }) {
   };
   const applying = busy === 'apply' || status?.job?.status === 'applying';
   return <section className="app-card">
-    <h2>更新前端</h2>
-    <p>只替换 App 这一套页面。网页控制台和服务进程保持不动，数据目录也不会被覆盖。</p>
-    <div className="app-stats" style={{ margin: '12px 0' }}>
-      <div className="app-stat"><span>正在使用</span><strong style={{ fontSize: 18 }}>v{FRONTEND_VERSION}</strong></div>
-      <div className="app-stat"><span>服务器上的前端</span><strong style={{ fontSize: 18 }}>{status?.version ? `v${status.version}` : '—'}</strong></div>
-      <div className="app-stat"><span>仓库里的前端</span><strong style={{ fontSize: 18 }}>{status?.remote?.version ? `v${status.remote.version}` : '未检查'}</strong></div>
-      <div className="app-stat"><span>来源</span><strong style={{ fontSize: 16 }}>{status?.source === 'data' ? '已热更新' : status?.source === 'image' ? '镜像自带' : '尚未构建'}</strong></div>
+    <h2>按 Release 更新</h2>
+    <p className="app-note">对照 GitHub 最新正式 Release。有 app-frontend.zip 时只替换 App 页面，不重启服务。</p>
+    <div className="app-metrics" style={{ marginTop: 12 }}>
+      <div className="app-metric"><span>正在使用</span><strong style={{ fontSize: 15 }}>v{FRONTEND_VERSION}</strong></div>
+      <div className="app-metric"><span>服务器</span><strong style={{ fontSize: 15 }}>{status?.version ? `v${status.version}` : '—'}</strong></div>
+      <div className="app-metric"><span>Release</span><strong style={{ fontSize: 15 }}>{remote?.tag || '未检查'}</strong></div>
     </div>
-    {status?.job?.phase ? <p className="app-note">{status.job.phase}</p> : null}
+    {status?.job?.phase ? <p className="app-note" style={{ marginTop: 10 }}>{status.job.phase}</p> : null}
+    {remote?.notes ? <p className="app-release">{remote.notes}</p> : null}
+    {remote?.htmlUrl ? <p className="app-release"><a href={remote.htmlUrl} target="_blank" rel="noreferrer">查看这个 Release</a></p> : null}
+    {remote?.apkUrl && !remote.frontendZipUrl ? <p className="app-release"><a href={remote.apkUrl}>下载安装包</a></p> : null}
     {error ? <p className="app-error">{error}</p> : null}
-    {!status?.canApply ? <p className="app-note">{status?.reason}</p> : null}
+    {status?.reason ? <p className="app-note">{status.reason}</p> : null}
     <div className="app-actions">
-      <button className="app-btn" type="button" disabled={Boolean(busy) || applying} onClick={check}>{busy === 'check' ? '检查中…' : '检查更新'}</button>
+      <button className="app-btn" type="button" disabled={Boolean(busy) || applying} onClick={check}>{busy === 'check' ? '检查中…' : '检查 Release'}</button>
       {servedIsNewer ? <button className="app-btn primary" type="button" onClick={reloadFrontend}>加载新前端</button> : null}
-      <button className="app-btn primary" type="button" disabled={!remoteIsNewer || !status?.canApply || Boolean(busy) || applying} onClick={apply}>{applying ? '更新中…' : '更新前端'}</button>
+      <button className="app-btn primary" type="button" disabled={!status?.canApply || Boolean(busy) || applying} onClick={apply}>{applying ? '更新中…' : '安装前端包'}</button>
       <button className="app-btn quiet" type="button" onClick={onLogout}>退出</button>
     </div>
   </section>;
@@ -328,7 +348,10 @@ function AppShell({ onLogout, onAuthError }) {
   const choose = id => {
     setTab(id);
     window.location.hash = id;
+    const scroller = document.querySelector('.app-body');
+    if (scroller) scroller.scrollTop = 0;
   };
+  const title = TABS.find(([id]) => id === tab)?.[1] || '稿序';
   const page = useMemo(() => {
     if (tab === 'articles') return <ArticlesPage />;
     if (tab === 'review') return <ReviewPage />;
@@ -337,10 +360,13 @@ function AppShell({ onLogout, onAuthError }) {
     return <HomePage />;
   }, [tab, onLogout, onAuthError]);
   return <div className="app-root">
-    <header className="app-top"><strong>稿序</strong><span>App 前端 v{FRONTEND_VERSION}</span></header>
+    <header className="app-top">
+      <div className="app-mark"><strong>稿序</strong><span>{title}</span></div>
+      <small>v{FRONTEND_VERSION}</small>
+    </header>
     <main className="app-body">{page}</main>
-    <nav className="app-tabs">
-      {TABS.map(([id, label]) => <button key={id} type="button" className={tab === id ? 'is-on' : ''} onClick={() => choose(id)}>{label}</button>)}
+    <nav className="app-tabs" aria-label="App 导航">
+      {TABS.map(([id, label, icon]) => <button key={id} type="button" className={tab === id ? 'is-on' : ''} onClick={() => choose(id)}><Icon d={icon} />{label}</button>)}
     </nav>
   </div>;
 }

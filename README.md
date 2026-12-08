@@ -222,8 +222,8 @@ MCP 读取本机数据 API，服务需要先运行。对外部署时把 `PUBLIC_
 | POST | `/api/update/check` | 检查远端服务版本 |
 | POST | `/api/update/apply` | 整包更新（Docker / 部署目录），不会只换前端 |
 | GET | `/api/app-frontend` | App 前端版本。与网页页面分开，由 `/app/` 提供 |
-| POST | `/api/app-frontend/check` | 检查仓库里的 App 前端版本 |
-| POST | `/api/app-frontend/apply` | 只构建并替换 App 前端，不重启服务、不重建镜像 |
+| POST | `/api/app-frontend/check` | 对照 GitHub 最新正式 Release |
+| POST | `/api/app-frontend/apply` | 下载该 Release 的 `app-frontend.zip` 并替换 App 页面，不重启服务 |
 | GET | `/api/wechat/submissions?status=pending` | 待审核投稿列表与计数 |
 | GET | `/api/wechat/submissions/:id` | 单篇投稿完整内容 |
 | POST | `/api/wechat/submissions` | MCP/API 提交投稿 |
@@ -268,7 +268,7 @@ server/
   article-evolution.js 写稿近作记忆与复盘落盘
   skills.js            Skill 列表、按需读取与打包下载
   app-update.js        Docker / 部署目录一键更新（网页不再提供入口）
-  app-frontend.js      只构建并替换 App 前端，页面在 /app/
+  app-frontend.js      按 GitHub Release 替换 App 前端，页面在 /app/
   wechat/              页面解析、导航、CSV、链接规范化、注入脚本
   draft-service.js     草稿校验、外链图片处理与上传
   wechat-data.js       文章/指标/趋势查询与统计口径

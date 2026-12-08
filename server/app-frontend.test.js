@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import {
   readAppFrontendVersion,
   resolveServedAppDir,
-  fetchRemoteAppFrontendVersion,
+  fetchLatestAppRelease,
+  pickReleaseAsset,
   createAppFrontendService,
 } from './app-frontend.js';
 
@@ -14,6 +15,20 @@ function writeFrontend(dir, version) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'version.json'), JSON.stringify({ version }));
   writeFileSync(join(dir, 'index.html'), '<!doctype html><title>app</title>');
+}
+
+function releaseResponse(tag = 'v1.2.0', { zip = true } = {}) {
+  const assets = [];
+  if (zip) assets.push({ name: 'app-frontend.zip', browser_download_url: 'https://example.com/app-frontend.zip' });
+  assets.push({ name: 'wechat-chapter.apk', browser_download_url: 'https://example.com/app.apk' });
+  return new Response(JSON.stringify({
+    tag_name: tag,
+    name: `稿序 ${tag}`,
+    html_url: `https://github.com/flow2dream/wechat-chapter/releases/tag/${tag}`,
+    body: '来自 Release 的前端包',
+    published_at: '2026-12-08T12:00:00Z',
+    assets,
+  }), { status: 200, headers: { 'Content-Type': 'application/json' } });
 }
 
 test('readAppFrontendVersion reads version.json and falls back', () => {
@@ -42,54 +57,61 @@ test('resolveServedAppDir prefers the newer of data copy and image copy', () => 
   }
 });
 
-test('fetchRemoteAppFrontendVersion keeps the highest version across mirrors', async () => {
-  const fetchImpl = async url => {
-    const value = String(url).includes('jsdelivr') ? '1.0.0' : '1.3.0';
-    return new Response(JSON.stringify({ version: value }), { status: 200 });
-  };
-  const remote = await fetchRemoteAppFrontendVersion({
-    repo: 'flow2dream/wechat-chapter',
-    branch: 'main',
-    fetchImpl,
-  });
-  assert.equal(remote.version, '1.3.0');
+test('pickReleaseAsset prefers the frontend zip', () => {
+  const assets = [
+    { name: 'notes.txt' },
+    { name: 'wechat-chapter.apk' },
+    { name: 'app-frontend.zip' },
+  ];
+  assert.equal(pickReleaseAsset(assets, /^app-frontend.*\.zip$/i).name, 'app-frontend.zip');
+  assert.equal(pickReleaseAsset(assets, /\.apk$/i).name, 'wechat-chapter.apk');
 });
 
-test('apply swaps only the app frontend directory and refuses when already current', async () => {
+test('fetchLatestAppRelease reads the latest GitHub release', async () => {
+  const remote = await fetchLatestAppRelease({
+    repo: 'flow2dream/wechat-chapter',
+    fetchImpl: async () => releaseResponse('v2.1.68-android'),
+  });
+  assert.equal(remote.version, '2.1.68-android');
+  assert.equal(remote.frontendZipName, 'app-frontend.zip');
+  assert.equal(remote.apkUrl, 'https://example.com/app.apk');
+  assert.equal(remote.source, 'github-release');
+});
+
+test('apply installs the release zip and refuses when already current', async () => {
   const root = mkdtempSync(join(tmpdir(), 'app-apply-'));
   try {
-    mkdirSync(join(root, '.git'));
     const data = join(root, 'data');
     writeFrontend(join(root, 'dist-app'), '1.0.0');
     const service = createAppFrontendService({
       rootDir: root,
       dataDir: data,
-      sourceDir: root,
-      fetchImpl: async () => new Response(JSON.stringify({ version: '1.1.0' }), { status: 200 }),
-      build: async ({ outDir }) => writeFrontend(outDir, '1.1.0'),
+      fetchImpl: async () => releaseResponse('v1.2.0'),
+      extractZip: async ({ outDir }) => writeFrontend(outDir, '1.2.0'),
     });
     const updated = await service.apply();
-    assert.equal(updated.version, '1.1.0');
+    assert.equal(updated.version, '1.2.0');
     assert.equal(updated.source, 'data');
     assert.equal(updated.updateAvailable, false);
-    assert.equal(readFileSync(join(data, 'app-frontend', 'version.json'), 'utf8').includes('1.1.0'), true);
+    assert.equal(updated.channel, 'github-release');
+    assert.equal(readFileSync(join(data, 'app-frontend', 'version.json'), 'utf8').includes('1.2.0'), true);
     await assert.rejects(service.apply(), error => error.code === 'APP_FRONTEND_UP_TO_DATE');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('apply refuses without a git checkout', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'app-nogit-'));
+test('apply refuses a release that has no frontend zip', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'app-nozip-'));
   try {
+    writeFrontend(join(root, 'dist-app'), '1.0.0');
     const service = createAppFrontendService({
       rootDir: root,
       dataDir: join(root, 'data'),
-      sourceDir: root,
-      fetchImpl: async () => new Response(JSON.stringify({ version: '9.0.0' }), { status: 200 }),
-      build: async () => { throw new Error('should not build'); },
+      fetchImpl: async () => releaseResponse('v9.0.0', { zip: false }),
+      extractZip: async () => { throw new Error('should not extract'); },
     });
-    await assert.rejects(service.apply(), error => error.code === 'APP_FRONTEND_NO_GIT');
+    await assert.rejects(service.apply(), error => error.code === 'APP_FRONTEND_NO_ASSET' && error.apkUrl.endsWith('.apk'));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -102,6 +124,6 @@ test('web console and app frontend do not share page modules', () => {
   assert.equal(web.includes('软件更新'), false);
   assert.equal(web.includes("from './app/"), false);
   assert.equal(app.includes('main.jsx'), false);
-  assert.match(app, /更新前端/);
+  assert.match(app, /GitHub Release/);
   assert.doesNotMatch(app, /styles\.css/);
 });
