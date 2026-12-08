@@ -47,6 +47,60 @@ export function pickReleaseAsset(assets, pattern) {
   return list.find(asset => pattern.test(String(asset?.name ?? ''))) || null;
 }
 
+export function safeApkFilename(name) {
+  const clean = String(name || 'wechat-chapter.apk').replace(/[^\w.\-]+/g, '-').replace(/^-+|-+$/g, '');
+  const base = clean || 'wechat-chapter.apk';
+  return base.toLowerCase().endsWith('.apk') ? base : `${base}.apk`;
+}
+
+function assetMirrors(url) {
+  const raw = String(url || '').trim();
+  if (!raw) return [];
+  const mirrors = [raw];
+  if (/^https:\/\/(github\.com|api\.github\.com|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com)\//i.test(raw)) {
+    mirrors.push(`https://ghproxy.net/${raw}`);
+  }
+  return mirrors;
+}
+
+/** 同时尝试原地址和镜像，返回第一份可读的安装包响应。 */
+export async function openReleaseAsset(urls, fetchImpl = fetch) {
+  const list = [...new Set((urls || []).map(url => String(url || '').trim()).filter(Boolean))];
+  if (!list.length) throw new Error('安装包下载失败');
+  return new Promise((resolve, reject) => {
+    let pending = list.length;
+    const errors = [];
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      if (pending > 0) return;
+      settled = true;
+      reject(new Error(errors.length ? `安装包下载失败（${errors.join('；')}）` : '安装包下载失败'));
+    };
+    for (const url of list) {
+      Promise.resolve()
+        .then(() => fetchImpl(url, { redirect: 'follow', signal: AbortSignal.timeout(60_000) }))
+        .then(response => {
+          if (settled) return;
+          if (response?.ok && response.body) {
+            settled = true;
+            resolve(response);
+            return;
+          }
+          errors.push(`HTTP ${response?.status ?? '无响应'}`);
+          pending -= 1;
+          finish();
+        })
+        .catch(error => {
+          if (settled) return;
+          errors.push(error?.message || '请求失败');
+          pending -= 1;
+          finish();
+        });
+    }
+  });
+}
+
 function describeRelease(release, source) {
   const version = releaseVersion(release?.tag_name);
   if (!version) throw new Error('Release 缺少 tag_name');
@@ -127,6 +181,7 @@ export function createAppFrontendService({
   const bundledDir = join(rootDir, 'dist-app');
   let job = { status: 'idle', phase: '', error: '', checkedAt: null, finishedAt: null, remote: null };
   let running = false;
+  let packageCache = { at: 0, value: null };
 
   const directory = () => resolveServedAppDir({ dataDir, bundledDir });
   const push = line => logger?.info?.('app-frontend', String(line ?? '').slice(0, 300));
@@ -151,6 +206,21 @@ export function createAppFrontendService({
       job: { ...job },
     };
   };
+
+  async function androidPackage() {
+    const freshFor = 10 * 60 * 1000;
+    if (packageCache.value && Date.now() - packageCache.at < freshFor) return packageCache.value;
+    const remote = await fetchLatestAppRelease({ repo, token, fetchImpl });
+    if (!remote.apkUrl) throw fail('最新 Release 没有 Android 安装包', 'APP_DOWNLOAD_MISSING');
+    const value = {
+      url: remote.apkUrl,
+      name: safeApkFilename(remote.apkName),
+      tag: remote.tag,
+      mirrors: assetMirrors(remote.apkUrl),
+    };
+    packageCache = { at: Date.now(), value };
+    return value;
+  }
 
   async function check() {
     job = { ...job, status: 'checking', phase: '正在读取 GitHub Release', error: '' };
@@ -215,5 +285,5 @@ export function createAppFrontendService({
     }
   }
 
-  return { directory, snapshot, check, apply };
+  return { directory, snapshot, check, apply, androidPackage };
 }

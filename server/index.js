@@ -3,6 +3,7 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { Readable } from 'node:stream';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { store } from './store.js';
@@ -25,7 +26,7 @@ import { resolveImageBuffer } from './image-source.js';
 import { parseWechatSpreadsheet } from './wechat/csv.mjs';
 import { hasExistingWechatContent, normalizeCollectionDays, resolveCollectionDays, resolveCollectionLimit } from './wechat/collection.mjs';
 import { createUpdateService } from './app-update.js';
-import { createAppFrontendService } from './app-frontend.js';
+import { createAppFrontendService, openReleaseAsset } from './app-frontend.js';
 import { buildSkillBundleZip, getSkill, getSkillForAgent, isPublicSkillRequest, listSkills, readSkillFile } from './skills.js';
 import {
   createAuthService,
@@ -1245,6 +1246,27 @@ app.post('/api/app-frontend/apply', async (_request, response) => {
 app.post('/mcp', mcpHandler);
 app.get('/mcp', mcpHandler);
 app.delete('/mcp', mcpHandler);
+
+app.get('/download/android', async (_request, response) => {
+  try {
+    const pack = await appFrontend.androidPackage();
+    const upstream = await openReleaseAsset(pack.mirrors);
+    response.status(200);
+    response.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    response.setHeader('Content-Disposition', `attachment; filename="${pack.name}"`);
+    response.setHeader('Cache-Control', 'no-store');
+    const length = upstream.headers.get('content-length');
+    if (length) response.setHeader('Content-Length', length);
+    Readable.fromWeb(upstream.body).pipe(response);
+  } catch (error) {
+    if (response.headersSent) {
+      response.destroy(error);
+      return;
+    }
+    const status = error.code === 'APP_DOWNLOAD_MISSING' ? 404 : 502;
+    response.status(status).type('text/plain').send(error.message || '暂时无法下载安装包');
+  }
+});
 
 app.use('/app', (request, response, next) => {
   const dir = appFrontend.directory();

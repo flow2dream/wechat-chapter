@@ -88,6 +88,9 @@ kbd { flex-shrink: 0; padding: 2px 4px; border: 1px solid #e4e9e5; border-radius
 .notification-button { position: relative; color: #6f7c74; }
 .notification-button i { position: absolute; top: 6px; right: 6px; width: 5px; height: 5px; border: 1px solid white; border-radius: 50%; background: #d87955; }
 .wx-connect { display: flex; align-items: center; gap: 7px; color: #748078; font-size: 13px; white-space: nowrap; }
+.app-download { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: inherit; text-decoration: none; font-size: 13px; white-space: nowrap; }
+.app-download-short { display: none; }
+.app-download:hover { background: var(--canvas); }
 .connection-dot, .model-label i, .account-state i, .article-status i, .live-pulse, .editor-footer > span i { width: 7px; height: 7px; display: inline-block; border-radius: 50%; background: #d79a54; }
 .connection-dot.connected { background: #4a9c68; }
 .content-wrap { width: 100%; max-width: 1470px; min-height: 0; flex: 1 1 auto; margin: 0 auto; padding: 34px 42px 50px; overflow-x: hidden; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain; touch-action: pan-y; scrollbar-gutter: stable; }
@@ -3172,6 +3175,7 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .login-brand strong { display: block; color: #1d2d24; font-size: 20px; font-weight: 700; }
 .login-brand span { display: block; margin-top: 3px; color: #7d8a82; font-size: 13px; }
 .login-submit { width: 100%; justify-content: center; height: 42px; margin-top: 4px; }
+.login-download { width: 100%; justify-content: center; height: 42px; margin-top: 8px; text-decoration: none; }
 .login-footnote { margin: 0; color: #8b968f; font-size: 12px; line-height: 1.6; }
 .login-loading { align-items: center; justify-content: center; min-height: 160px; color: #6f7c74; gap: 10px; }
 .settings-save-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -7519,6 +7523,8 @@ code {
   }
   .wx-connect-label { display: none; }
   .wx-connect-short { display: inline; }
+  .app-download-label { display: none; }
+  .app-download-short { display: inline; }
   .app-shell-wechat .section-title {
     flex-wrap: wrap !important;
     justify-content: flex-start !important;

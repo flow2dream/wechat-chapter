@@ -129,6 +129,7 @@ function LoginPage({ onSuccess }) {
         {busy ? <LoaderCircle size={15} className="spin" /> : <ShieldCheck size={15} />}
         进入数据台
       </button>
+      <a className="button secondary-button login-download" href="/download/android"><Download size={15} />下载 Android 安装包</a>
       <p className="login-footnote">密码可在登录后于「设置与 MCP」中修改。服务只保存密码哈希；MCP 仍使用同一密码的 Basic Auth。</p>
     </form>
   </div>;
@@ -434,7 +435,7 @@ function App({ onAuthChange } = {}) {
     </aside>
     {mobileNav && <button className="mobile-scrim" aria-label="关闭导航" onClick={() => setMobileNav(false)} />}
     <main className="main-area">
-      <header className="topbar"><div className="top-left"><button className="icon-button mobile-menu" aria-label="打开导航" onClick={() => setMobileNav(true)}><Menu size={19} /></button><span className="breadcrumb-current">{pageTitles[page]}</span></div><div className="top-actions"><button type="button" className={`wx-connect ${wechatStatus.loggedIn ? 'is-connected' : ''}`} onClick={() => choosePage(wechatStatus.loggedIn ? 'sync' : 'admin')} title={statusLabel}><span className={`connection-dot ${wechatStatus.loggedIn ? 'connected' : ''}`} /><span className="wx-connect-label">{statusLabel}</span><span className="wx-connect-short">{wechatStatus.loggedIn ? '已登录' : wechatStatus.status === 'login_required' ? '待扫码' : '未登录'}</span></button></div></header>
+      <header className="topbar"><div className="top-left"><button className="icon-button mobile-menu" aria-label="打开导航" onClick={() => setMobileNav(true)}><Menu size={19} /></button><span className="breadcrumb-current">{pageTitles[page]}</span></div><div className="top-actions"><a className="app-download" href="/download/android"><Download size={15} /><span className="app-download-label">下载 App</span><span className="app-download-short">下载</span></a><button type="button" className={`wx-connect ${wechatStatus.loggedIn ? 'is-connected' : ''}`} onClick={() => choosePage(wechatStatus.loggedIn ? 'sync' : 'admin')} title={statusLabel}><span className={`connection-dot ${wechatStatus.loggedIn ? 'connected' : ''}`} /><span className="wx-connect-label">{statusLabel}</span><span className="wx-connect-short">{wechatStatus.loggedIn ? '已登录' : wechatStatus.status === 'login_required' ? '待扫码' : '未登录'}</span></button></div></header>
       <div className={`content-wrap content-wrap-${page}`}>
         {[...visitedPages].map(id => (
           <div key={id} className="page-cache" hidden={id !== page}>{renderPage(id)}</div>
