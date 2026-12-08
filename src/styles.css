@@ -7389,6 +7389,8 @@ code {
 
 /* 手机：整页只有 content-wrap 负责上下滑动，内层不再截获手势 */
 .wx-connect-short { display: none; }
+.review-article-picker { display: none; }
+.review-empty-hint-picker { display: none; }
 @media (max-width: 820px) {
   .app-shell-wechat .content-wrap,
   .app-shell-wechat .content-wrap-review,
@@ -7593,5 +7595,78 @@ code {
   select,
   textarea {
     font-size: 16px;
+  }
+
+  /* 待审核：上方选择文章，下方正文单独滚动，两段不再连成一页 */
+  .app-shell-wechat .content-wrap.content-wrap-review {
+    overflow: hidden !important;
+    padding-bottom: calc(10px + env(safe-area-inset-bottom)) !important;
+  }
+  .app-shell-wechat .content-wrap-review > .page-cache > .wechat-page.review-page {
+    flex: 1 1 auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: hidden !important;
+    display: flex !important;
+    flex-direction: column !important;
+  }
+  .review-page .review-list-panel { display: none !important; }
+  .review-page .review-article-picker {
+    display: flex !important;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto !important;
+    margin: 0;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--line);
+    background: var(--canvas);
+  }
+  .review-page .review-article-picker > span {
+    flex: 0 0 auto;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .review-page .review-article-picker select {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 40px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #fff;
+    color: var(--ink);
+  }
+  .review-page .review-empty-hint-side { display: none; }
+  .review-page .review-empty-hint-picker { display: block; }
+  .review-page .review-layout {
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+    height: auto !important;
+    overflow: hidden !important;
+  }
+  .review-page .review-preview-panel {
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: hidden !important;
+    display: flex !important;
+    flex-direction: column !important;
+  }
+  .review-page .review-preview-head,
+  .review-page .review-actions,
+  .review-page .review-result-block,
+  .review-page .wechat-notice,
+  .review-page .wechat-error {
+    flex: 0 0 auto !important;
+  }
+  .review-page .review-preview-scroll,
+  .review-page .review-editor {
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: auto !important;
+    overscroll-behavior: contain !important;
+    -webkit-overflow-scrolling: touch;
   }
 }

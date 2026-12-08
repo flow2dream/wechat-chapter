@@ -656,6 +656,10 @@ function ReviewPage({ notify, onOpenSettings, active = true }) {
     catch { return ''; }
   }, [selected?.rationale]);
 
+  useEffect(() => {
+    document.querySelectorAll('.review-preview-scroll, .review-editor').forEach(node => { node.scrollTop = 0; });
+  }, [selectedId]);
+
   const choose = item => {
     setSelectedId(item.id); setNote(''); setEditing(false); setError('');
     setForm({
@@ -879,6 +883,12 @@ function ReviewPage({ notify, onOpenSettings, active = true }) {
         {loading ? <div className="empty-small"><LoaderCircle size={17} className="spin" />正在读取投稿…</div> : data.items.length ? <div className="review-items">{data.items.map(item => <button type="button" key={item.id} className={`review-item ${selectedId === item.id ? 'is-selected' : ''}`} onClick={() => choose(item)}><div className="review-item-main"><strong title={item.article?.title || '无标题'}>{item.article?.title || '无标题'}</strong><span>{item.article?.author || '未署名'} · {(item.article?.content?.length ?? 0).toLocaleString('zh-CN')} 字 · {formatDate(item.createdAt)}</span>{item.lastError && <small className="review-item-error">{item.lastError}</small>}</div></button>)}</div> : <div className="empty-state review-empty"><div className="empty-icon"><Inbox size={19} /></div><strong>{filter === 'pending' ? '没有待审核文章' : '这个状态下没有记录'}</strong><span>{filter === 'pending' ? 'Agent 通过 MCP 提交后会先出现在这里。' : '切换上方状态查看其他投稿。'}</span></div>}
       </section>
       <section className="settings-section review-preview-panel">
+        {data.items.length > 0 && <label className="review-article-picker">
+          <span>文章</span>
+          <select aria-label="选择文章" value={selectedId} onChange={event => { const item = data.items.find(entry => entry.id === event.target.value); if (item) choose(item); }}>
+            {data.items.map((item, index) => <option key={item.id} value={item.id}>{`${index + 1}. ${item.article?.title || '无标题'}`}</option>)}
+          </select>
+        </label>}
         {selected ? <>
           <div className="review-preview-head">
             <div className="review-preview-headrow">
@@ -966,7 +976,7 @@ function ReviewPage({ notify, onOpenSettings, active = true }) {
             </div>
             {selected.status === 'pending' ? <div className="review-actions"><label className="review-note-field"><span>退回原因（可选）</span><input value={note} maxLength={500} onChange={event => setNote(event.target.value)} placeholder="例如：标题需要调整、配图不符合要求" disabled={Boolean(busy)} /></label><div><button className="button secondary-button danger-quiet" onClick={() => setConfirmReject(true)} disabled={Boolean(busy)}><X size={14} />拒绝</button><button className="button secondary-button danger-quiet" onClick={() => setConfirmDelete(true)} disabled={Boolean(busy)}><Trash2 size={14} />删除</button><button className="button primary-button" onClick={approve} disabled={!canApprove} title={!hasAssignedCover ? '请先选定封面' : undefined}>{busy === 'approve' ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}通过并写入微信草稿箱</button></div></div> : <div className="review-result-block"><div className="review-result-toolbar"><p className="review-result-line"><ShieldCheck size={15} /><span>{selected.status === 'uploaded' ? '已入微信草稿箱，可退回或删除。' : `已拒绝${selected.reviewNote ? `：${selected.reviewNote}` : '。'}可退回或删除。`}</span></p><div className="review-actions review-actions-secondary"><div><button className="button secondary-button" onClick={() => setConfirmReopen(true)} disabled={Boolean(busy)}>{busy === 'reopen' ? <LoaderCircle size={14} className="spin" /> : <RotateCcw size={14} />}退回待审核</button><button className="button secondary-button danger-quiet" onClick={() => setConfirmDelete(true)} disabled={Boolean(busy)}>{busy === 'delete' ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}删除</button></div></div></div></div>}
           </>}
-        </> : <div className="empty-state review-empty"><div className="empty-icon"><Eye size={19} /></div><strong>选择一篇投稿</strong><span>左侧列表点选后，这里显示完整正文。</span></div>}
+        </> : loading ? <div className="empty-small"><LoaderCircle size={17} className="spin" />正在读取投稿…</div> : <div className="empty-state review-empty"><div className="empty-icon"><Eye size={19} /></div><strong>{data.items.length ? '选择一篇投稿' : (filter === 'pending' ? '没有待审核文章' : '这个状态下没有记录')}</strong><span className="review-empty-hint-side">左侧列表点选后，这里显示完整正文。</span><span className="review-empty-hint-picker">{data.items.length ? '从上方选择一篇，这里显示完整正文。' : (filter === 'pending' ? 'Agent 通过 MCP 提交后会先出现在这里。' : '切换上方状态查看其他投稿。')}</span></div>}
       </section>
     </div>
     {confirmReject && <ConfirmDialog title="拒绝这篇投稿？" description={`「${article.title || '无标题'}」会标记为已拒绝，不会写入微信草稿箱。`} confirmLabel="拒绝投稿" busy={busy === 'reject'} onCancel={() => setConfirmReject(false)} onConfirm={reject} />}
