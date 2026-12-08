@@ -110,10 +110,10 @@ description: >-
 
 | 文件（服务器） | 用途 | MCP |
 | --- | --- | --- |
-| `article-evolution/published-recent.json` | 近作指标快照（覆盖） | `wechat_save_published_memory` |
-| `article-evolution/latest-analysis.md` | 本轮表现分析（覆盖） | `wechat_save_evolution_analysis` |
-| `article-evolution/evolution-log.md` | 累积进化日志（追加） | 同上（`logEntry`） |
-| （读取全部） | 承接历史 | `wechat_get_evolution_memory` |
+| `article-evolution/published-recent.json` | 近作指标快照（覆盖）。对照基准由服务端按这份名单重算 | `wechat_save_published_memory` |
+| `article-evolution/latest-analysis.md` | 本轮完整复盘（覆盖） | `wechat_save_evolution_analysis` 的 `latestAnalysis` |
+| `article-evolution/evolution-log.md` | 最近 **12** 轮要点（超出丢弃最旧的） | 同上的 `points` + `apply` |
+| （读取） | 承接最近 12 轮，不要指望更早的日志还在 | `wechat_get_evolution_memory` |
 
 不要写到本机 workspace 冒充已完成；**必须以 MCP 写入线上**为准。
 
@@ -121,11 +121,11 @@ description: >-
 
 | 步骤 | 动作 |
 | --- | --- |
-| 1 | 调用 `wechat_get_evolution_memory`，先读已有进化日志 |
+| 1 | 调用 `wechat_get_evolution_memory`，读最近 12 轮 `evolutionLog` 和本轮 `latestAnalysis` |
 | 2 | 调用 `wechat_list_articles`：`pageType=published`，`sort=published`，`days=7`（近作取最近 7 天发布，不再固定最近 10 篇；**勿复用上一轮旧结果**） |
 | 3 | 调用 `wechat_top_articles`：`limit=5`（高阅读对照） |
 | 4 | 必要时对低表现篇调用 `wechat_get_article` |
-| 5 | 调用 `wechat_save_published_memory` 写入近作快照（默认 `days=7`，取最近 7 天发布；服务端会用本机最新采集指标覆盖 reads/likes，`note`/`baseline` 仍按你传入的保留；也可 `fromLive=true` 由服务端直接按最近 7 天生成） |
+| 5 | 调用 `wechat_save_published_memory`，`fromLive=true`，`days=7`。`items` 只带 `id`/`title`/`note`。服务端覆盖阅读量，并重算中位数。不要传 `baseline` |
 
 `wechat_save_published_memory` 的 `items[]` 最小字段：
 
@@ -140,11 +140,11 @@ description: >-
 | `items[].likes` / `shares` / `favorites` | 点赞 / 分享 / 收藏（同上） |
 | `items[].note` | 可选：一句话题材标签 |
 
-`wechat_get_evolution_memory` 返回的 `publishedRecent` 也会按本机最新采集刷新指标。可用 `wechat_overview` 补全局均值，放进 `baseline`。
+`wechat_get_evolution_memory` 返回的 `publishedRecent` 会按本机最新采集刷新指标，`baseline` 是服务端按最近 7 天重算的篇数、阅读中位、点赞中位。不要把 `wechat_overview` 的账号总篇数或总阅读量写进快照或日志。
 
 ### 1.3 低阅读 / 低点赞分析（未完成不得写稿）
 
-对近作（最近 7 天发布）相对本号中位/均值偏弱的篇目（或近 7 天整体），**必须**写出原因假设与改进动作，再调用 `wechat_save_evolution_analysis`（`latestAnalysis` + `logEntry`）。
+对近作（最近 7 天发布）相对 `baseline` 阅读中位 / 点赞中位偏弱的篇目（或近 7 天整体），**必须**写出原因假设与改进动作，再调用 `wechat_save_evolution_analysis`。
 
 分析至少包含：
 
@@ -157,7 +157,9 @@ description: >-
 硬规则：
 
 - **未调用** `wechat_save_published_memory` 与 `wechat_save_evolution_analysis`：**不得**进入选题、写正文、上传配图或 `wechat_submit_draft`
-- 开写前必须先 **`wechat_get_evolution_memory`**，避免重复已知失败模式  
+- `wechat_save_evolution_analysis` 传 `latestAnalysis`（完整原因与对照）、`points`（恰好 3 条）、`apply`（本轮如何写进正文）。不要再传自由长文 `logEntry`
+- 日志里的「近 7 天 N 篇、阅读中位、点赞中位」由服务端填写。禁止自己写账号总篇数、总阅读量，或抄上一轮日志里的旧数字
+- 开写前必须先 **`wechat_get_evolution_memory`**。日志只有最近 12 轮，按这 12 轮避重复失败模式
 - `rationale` 必须含「近作表现复盘」小节：引用本轮 3 条进化要点，并注明已写入线上进化记忆  
 - 定时 / Automation / 「写一篇」同样不可跳过  
 
@@ -471,9 +473,9 @@ high detail, natural or soft studio light
 
 - [ ] **已先调用** `wechat_get_skill`，并记录 `revision`（§-1）；失败则未写稿  
 - [ ] **已先调用** `wechat_list_rejected_feedback`，并写下本轮避坑清单（§0）  
-- [ ] **已调用** `wechat_get_evolution_memory` 读取历史  
-- [ ] **已调用** `wechat_save_published_memory` 写入近作指标快照  
-- [ ] **已调用** `wechat_save_evolution_analysis`（含低阅读/低点赞原因 + 3 条进化要点）  
+- [ ] **已调用** `wechat_get_evolution_memory`，并读过最近 12 轮要点  
+- [ ] **已调用** `wechat_save_published_memory`（`fromLive=true`，未自填 baseline）  
+- [ ] **已调用** `wechat_save_evolution_analysis`（`latestAnalysis` + 恰好 3 条 `points` + `apply`）  
 - [ ] `rationale` 含 Skill revision + 拒稿复盘 + 近作表现复盘   
 
 - [ ] `author` = BANG  

@@ -177,15 +177,15 @@ npm start        # http://127.0.0.1:3001
 
 ### `wechat_get_evolution_memory`
 
-无参数。读取线上数据盘 `DATA_DIR/article-evolution` 中的近作快照、本轮复盘与累积进化日志。写稿前先调用以承接历史。
+无参数。读取线上数据盘 `DATA_DIR/article-evolution`：近作快照（指标和对照基准按最近 7 天重算）、本轮复盘，以及最近 12 轮进化日志。写稿前先调用。
 
 ### `wechat_save_published_memory`
 
-参数：`items`（必填）、可选 `syncedAt` / `source` / `baseline`。覆盖写入近作指标快照。
+参数：`fromLive`（建议 `true`）、`days`（默认 7）、`items`（只带 `note`）。覆盖写入近作快照。`baseline` 由服务端重算，传入值会被忽略。
 
 ### `wechat_save_evolution_analysis`
 
-参数：`latestAnalysis`、`logEntry`（均必填）。覆盖本轮复盘 Markdown，并追加一节到进化日志。
+参数：`latestAnalysis`、`points`（恰好 3 条）、`apply`。覆盖本轮复盘，并由服务端生成一节进化日志（含当前近作篇数和中位数）。日志只保留最近 12 轮。`logEntry` 仅兼容旧调用，传入 `points` 时忽略。
 
 ### `wechat_list_drafts`
 

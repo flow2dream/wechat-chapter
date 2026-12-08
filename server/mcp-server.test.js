@@ -168,7 +168,8 @@ test('evolution memory tools read and write published snapshots', async () => {
     }
     if (method === 'PUT' && path === '/api/wechat/evolution/analysis') {
       memory.latestAnalysis = body.latestAnalysis;
-      memory.evolutionLog = `${memory.evolutionLog}\n${body.logEntry}`.trim();
+      memory.evolutionLog = (body.points ?? []).join('\n');
+      memory.apply = body.apply;
       return { ok: true, memory };
     }
     throw new Error(`unexpected ${method} ${path}`);
@@ -194,10 +195,18 @@ test('evolution memory tools read and write published snapshots', async () => {
     jsonrpc: '2.0', id: 32, method: 'tools/call',
     params: {
       name: 'wechat_save_evolution_analysis',
-      arguments: { latestAnalysis: '# 复盘', logEntry: '## day1' },
+      arguments: {
+        latestAnalysis: '# 复盘',
+        points: ['标题带日期', '开篇给数字', '结尾写步骤'],
+        apply: '标题用今天的发布',
+      },
     },
   }, { request });
-  assert.match(JSON.parse(analyzed.result.content[0].text).memory.latestAnalysis, /复盘/);
+  const analyzedPayload = JSON.parse(analyzed.result.content[0].text);
+  assert.match(analyzedPayload.memory.latestAnalysis, /复盘/);
+  assert.match(analyzedPayload.memory.evolutionLog, /标题带日期/);
+  assert.equal(calls.at(-1).body.apply, '标题用今天的发布');
+  assert.equal(calls.at(-1).body.points.length, 3);
   assert.deepEqual(calls.map(call => `${call.method} ${call.path}`), [
     'GET /api/wechat/evolution',
     'PUT /api/wechat/evolution/published-recent',
