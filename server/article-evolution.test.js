@@ -352,7 +352,7 @@ test('不同写法的进化日志会整理成同一结构', () => {
   }
 });
 
-test('全局规则长期保留，重复的措辞观察会被拒绝', () => {
+test('全局记忆长期保留，重复的措辞观察会被拒绝', () => {
   const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-rules-'));
   try {
     const store = createArticleEvolutionStore(dir, { now: () => FIXED_NOW });
@@ -369,7 +369,7 @@ test('全局规则长期保留，重复的措辞观察会被拒绝', () => {
     const human = store.addStandingRule({ text: '开篇第一句写带主体和时间的事实', source: 'human' });
     assert.equal(human.status, 'active');
     assert.equal(human.source, 'human');
-    assert.throws(() => store.addStandingRule({ text: '开篇第一句写带主体和时间的事实', source: 'human' }), /相近的全局规则/);
+    assert.throws(() => store.addStandingRule({ text: '开篇第一句写带主体和时间的事实', source: 'human' }), /相近的全局记忆/);
     assert.throws(() => store.saveAnalysisBundle({
       latestAnalysis: '# 复盘',
       points: [
@@ -378,7 +378,7 @@ test('全局规则长期保留，重复的措辞观察会被拒绝', () => {
         '《样例》「值得注意的是」空转，本篇直接写发布了什么',
       ],
       apply: '开篇换成事实句',
-    }), /全局规则重复/);
+    }), /全局记忆重复/);
     assert.throws(() => store.saveAnalysisBundle({
       latestAnalysis: '# 复盘',
       points: [

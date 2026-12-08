@@ -1204,7 +1204,7 @@ app.get('/api/mcp', (_request, response) => {
     authRequired,
     name: 'wechat-data',
     version: serviceVersion,
-    instructions: '读取已采集的微信公众号文章数据，并可把文章提交到网页待审核队列；用户通过后才写入公众号草稿箱，不发布、不群发。写稿前必须先 wechat_get_skill 拉取最新约定（失败则停写），再 wechat_list_rejected_feedback / wechat_get_evolution_memory。全局规则只遵守 standingRules 里 status=active 的条目，提议用 wechat_propose_standing_rule，不能直接生效。可用 wechat_update_submission / wechat_delete_submission 修改或删除 pending 投稿。',
+    instructions: '读取已采集的微信公众号文章数据，并可把文章提交到网页待审核队列；用户通过后才写入公众号草稿箱，不发布、不群发。写稿前必须先 wechat_get_skill 拉取最新约定（失败则停写），再 wechat_list_rejected_feedback / wechat_get_evolution_memory。全局记忆只遵守 standingRules 里 status=active 的条目，提议用 wechat_propose_standing_rule，不能直接生效。可用 wechat_update_submission / wechat_delete_submission 修改或删除 pending 投稿。',
     recommended: 'http',
     transports: {
       http: { url: httpUrl, type: 'streamable-http' },

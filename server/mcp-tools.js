@@ -527,7 +527,7 @@ export const mcpTools = [
   },
   {
     name: 'wechat_get_evolution_memory',
-    description: '读取线上写稿记忆：publishedRecent（近作指标与对照基准按本机最近 7 天重算）、standingRules（长期生效的全局规则；只遵守 status=active，proposed 还没确认）、latestAnalysis（本轮完整复盘）、evolutionLog（最近 12 轮措辞观察）。写稿前先调用。',
+    description: '读取线上写稿记忆：publishedRecent（近作指标与对照基准按本机最近 7 天重算）、standingRules（长期生效的全局记忆；只遵守 status=active，proposed 还没确认）、latestAnalysis（本轮完整复盘）、evolutionLog（最近 12 轮措辞观察）。写稿前先调用。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     handler: async (_args, { request }) => okText(await request('GET', '/api/wechat/evolution')),
   },
@@ -576,7 +576,7 @@ export const mcpTools = [
   },
   {
     name: 'wechat_save_evolution_analysis',
-    description: '把本轮复盘写入线上数据盘：覆盖 latest-analysis.md，并用 points（恰好 3 条措辞观察）和 apply 生成一节日志。每条 points 必须带《近作标题》和「一句原文」，只写语言文字上的新问题。与已生效全局规则或技能里的六段式重复会被拒绝。日志只保留最近 12 轮，样本摘要里的篇数和中位数由服务端填写。未完成不得开写正文。',
+    description: '把本轮复盘写入线上数据盘：覆盖 latest-analysis.md，并用 points（恰好 3 条措辞观察）和 apply 生成一节日志。每条 points 必须带《近作标题》和「一句原文」，只写语言文字上的新问题。与已生效全局记忆或技能里的六段式重复会被拒绝。日志只保留最近 12 轮，样本摘要里的篇数和中位数由服务端填写。未完成不得开写正文。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -603,7 +603,7 @@ export const mcpTools = [
   },
   {
     name: 'wechat_propose_standing_rule',
-    description: '提议一条长期全局规则，例如少用「这意味着」「不难发现」。每次只新增一条，状态是 proposed，不会立即生效，也不能修改或覆盖已有规则。等人在进化记忆页确认后，以后每篇都要遵守。',
+    description: '提议一条长期全局记忆，例如少用「这意味着」「不难发现」。每次只新增一条，状态是 proposed，不会立即生效，也不能修改或覆盖已有记忆。等人在进化记忆页确认后，以后每篇都要遵守。',
     inputSchema: {
       type: 'object',
       properties: {
