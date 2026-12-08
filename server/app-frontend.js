@@ -1,44 +1,11 @@
-// App 前端自更新：对照 GitHub Release，只下载其中的前端压缩包并替换静态页。
-// 不拉服务端代码、不重建容器、不重启进程。
-import { createWriteStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
+// 手机 App 的安装包发布信息。界面打进 APK，服务器只提供完整安装包，不托管 App 页面。
+import { createWriteStream } from 'node:fs';
 import { mkdir, open, rename, rm, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { promisify } from 'node:util';
-import { execFile as execFileCb } from 'node:child_process';
-import { compareSemver } from './app-update.js';
 
-const execFile = promisify(execFileCb);
 const DEFAULT_FETCH_TIMEOUT_MS = 12_000;
-
-export function readAppFrontendVersion(dir) {
-  try {
-    const parsed = JSON.parse(readFileSync(join(dir, 'version.json'), 'utf8'));
-    const version = String(parsed?.version ?? '').trim();
-    return version || '0.0.0';
-  } catch {
-    return '0.0.0';
-  }
-}
-
-function dirReady(dir) {
-  return Boolean(dir) && existsSync(join(dir, 'index.html')) && existsSync(join(dir, 'version.json'));
-}
-
-/** 数据目录里的已更新前端优先；镜像里带的那份只在版本更高时使用。 */
-export function resolveServedAppDir({ dataDir, bundledDir }) {
-  const live = join(dataDir, 'app-frontend');
-  const liveOk = dirReady(live);
-  const bundledOk = dirReady(bundledDir);
-  if (liveOk && bundledOk) {
-    return compareSemver(readAppFrontendVersion(live), readAppFrontendVersion(bundledDir)) >= 0 ? live : bundledDir;
-  }
-  if (liveOk) return live;
-  if (bundledOk) return bundledDir;
-  return live;
-}
 
 export function releaseVersion(tag) {
   return String(tag ?? '').trim().replace(/^v/i, '');
@@ -166,7 +133,6 @@ function describeRelease(release, source) {
   const version = releaseVersion(release?.tag_name);
   if (!version) throw new Error('Release 缺少 tag_name');
   const assets = Array.isArray(release?.assets) ? release.assets : [];
-  const zip = pickReleaseAsset(assets, /^app-frontend.*\.zip$/i) || pickReleaseAsset(assets, /\.zip$/i);
   const apk = pickReleaseAsset(assets, /\.apk$/i);
   return {
     version,
@@ -175,8 +141,6 @@ function describeRelease(release, source) {
     htmlUrl: String(release.html_url || ''),
     notes: String(release.body || '').slice(0, 1200),
     publishedAt: release.published_at || null,
-    frontendZipUrl: String(zip?.browser_download_url || ''),
-    frontendZipName: String(zip?.name || ''),
     apkUrl: String(apk?.browser_download_url || ''),
     apkName: String(apk?.name || ''),
     source,
@@ -221,50 +185,36 @@ export async function fetchLatestAppRelease({
   throw new Error(`读取 GitHub Release 失败。${errors.join('；')}`);
 }
 
-async function defaultExtractZip({ zipPath, outDir }) {
-  await mkdir(outDir, { recursive: true });
-  await execFile('unzip', ['-o', zipPath, '-d', outDir]);
-}
-
 function fail(message, code, extra = {}) {
   return Object.assign(new Error(message), { code, ...extra });
 }
 
 export function createAppFrontendService({
-  rootDir,
   dataDir,
   repo = process.env.UPDATE_REPO || 'flow2dream/wechat-chapter',
   token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN || '',
   logger = null,
   fetchImpl = fetch,
-  extractZip = null,
 } = {}) {
-  const bundledDir = join(rootDir, 'dist-app');
-  let job = { status: 'idle', phase: '', error: '', checkedAt: null, finishedAt: null, remote: null };
-  let running = false;
+  let job = { error: '', checkedAt: null, remote: null };
   let packageCache = { at: 0, value: null };
-
-  const directory = () => resolveServedAppDir({ dataDir, bundledDir });
-  const push = line => logger?.info?.('app-frontend', String(line ?? '').slice(0, 300));
+  const push = line => logger?.info?.('app-release', String(line ?? '').slice(0, 300));
 
   const snapshot = () => {
-    const servedDir = directory();
-    const version = dirReady(servedDir) ? readAppFrontendVersion(servedDir) : '0.0.0';
     const remote = job.remote;
-    const updateAvailable = Boolean(remote?.version) && compareSemver(version, remote.version) < 0;
-    const canApply = Boolean(updateAvailable && remote?.frontendZipUrl);
     return {
-      version,
-      remote,
-      updateAvailable,
-      source: servedDir === join(dataDir, 'app-frontend') ? 'data' : (dirReady(bundledDir) ? 'image' : 'missing'),
-      canApply,
-      reason: remote && updateAvailable && !remote.frontendZipUrl
-        ? '这个 Release 没有 app-frontend.zip，只能下载安装包。'
-        : '',
+      version: remote?.version || '',
+      tag: remote?.tag || '',
+      name: remote?.name || '',
+      htmlUrl: remote?.htmlUrl || '',
+      notes: remote?.notes || '',
+      publishedAt: remote?.publishedAt || null,
+      hasApk: Boolean(remote?.apkUrl),
+      downloadPath: '/download/android',
       repo,
       channel: 'github-release',
-      job: { ...job },
+      checkedAt: job.checkedAt,
+      error: job.error,
     };
   };
 
@@ -294,67 +244,16 @@ export function createAppFrontendService({
   }
 
   async function check() {
-    job = { ...job, status: 'checking', phase: '正在读取 GitHub Release', error: '' };
     try {
       const remote = await fetchLatestAppRelease({ repo, token, fetchImpl });
-      job = { ...job, status: 'idle', phase: '', remote, checkedAt: new Date().toISOString(), error: '' };
+      job = { remote, checkedAt: new Date().toISOString(), error: '' };
+      push(`已读取 Release ${remote.tag}`);
       return snapshot();
     } catch (error) {
-      job = { ...job, status: 'error', phase: '', error: error.message || '检查失败' };
+      job = { ...job, error: error.message || '检查失败' };
       throw error;
     }
   }
 
-  async function apply() {
-    if (running) throw fail('App 前端正在更新', 'APP_FRONTEND_BUSY');
-    running = true;
-    job = { ...job, status: 'applying', phase: '读取 GitHub Release', error: '', finishedAt: null };
-    const nextDir = join(dataDir, 'app-frontend-next');
-    const zipPath = join(tmpdir(), `app-frontend-${Date.now()}.zip`);
-    try {
-      const remote = await fetchLatestAppRelease({ repo, token, fetchImpl });
-      job = { ...job, remote, phase: '下载 Release 前端包' };
-      const current = snapshot().version;
-      if (compareSemver(current, remote.version) >= 0) {
-        throw fail(`App 前端已是 v${current}`, 'APP_FRONTEND_UP_TO_DATE');
-      }
-      if (!remote.frontendZipUrl) {
-        throw fail('这个 Release 没有 app-frontend.zip', 'APP_FRONTEND_NO_ASSET', { apkUrl: remote.apkUrl });
-      }
-      await rm(nextDir, { recursive: true, force: true });
-      await mkdir(nextDir, { recursive: true });
-      if (extractZip) {
-        await extractZip({ url: remote.frontendZipUrl, outDir: nextDir, remote });
-      } else {
-        const response = await fetchImpl(remote.frontendZipUrl, { signal: AbortSignal.timeout(60_000) });
-        if (!response.ok) throw fail(`下载失败 HTTP ${response.status}`, 'APP_FRONTEND_BUILD');
-        const bytes = Buffer.from(await response.arrayBuffer());
-        writeFileSync(zipPath, bytes);
-        await defaultExtractZip({ zipPath, outDir: nextDir });
-      }
-      if (!dirReady(nextDir)) throw fail('Release 压缩包缺少 index.html 或 version.json', 'APP_FRONTEND_BUILD');
-      const built = readAppFrontendVersion(nextDir);
-      if (compareSemver(built, remote.version) < 0) {
-        throw fail(`压缩包版本 v${built}，低于 Release v${remote.version}`, 'APP_FRONTEND_BUILD');
-      }
-      const live = join(dataDir, 'app-frontend');
-      const prev = join(dataDir, 'app-frontend-prev');
-      await rm(prev, { recursive: true, force: true });
-      if (existsSync(live)) await rename(live, prev);
-      await rename(nextDir, live);
-      await rm(prev, { recursive: true, force: true });
-      job = { ...job, status: 'idle', phase: 'App 前端已更新', error: '', finishedAt: new Date().toISOString() };
-      push(`App 前端已按 Release ${remote.tag} 更新到 v${readAppFrontendVersion(live)}`);
-      return snapshot();
-    } catch (error) {
-      await rm(nextDir, { recursive: true, force: true }).catch(() => {});
-      job = { ...job, status: 'error', phase: '', error: error.message || '更新失败', finishedAt: new Date().toISOString() };
-      throw error;
-    } finally {
-      running = false;
-      await rm(zipPath, { force: true }).catch(() => {});
-    }
-  }
-
-  return { directory, snapshot, check, apply, androidPackage, androidFile };
+  return { snapshot, check, androidPackage, androidFile };
 }

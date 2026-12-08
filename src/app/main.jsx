@@ -328,66 +328,40 @@ function CollectPage() {
 }
 
 function UpdatePage({ onLogout, onAuthError }) {
-  const [status, setStatus] = useState(null);
+  const [release, setRelease] = useState(null);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState('');
-  const load = () => api('/app-frontend').then(setStatus).catch(err => {
+  const [busy, setBusy] = useState(false);
+  const load = () => api('/app-release').then(setRelease).catch(err => {
     if (err.authRequired) onAuthError();
     else setError(err.message);
   });
   useEffect(() => { load(); }, []);
-  useEffect(() => {
-    if (!['checking', 'applying'].includes(status?.job?.status)) return undefined;
-    const timer = setInterval(load, 1200);
-    return () => clearInterval(timer);
-  }, [status?.job?.status]);
-  const servedIsNewer = status ? compareVersion(FRONTEND_VERSION, status.version) < 0 : false;
-  const remote = status?.remote;
-  const reloadFrontend = () => {
-    const version = status?.version || FRONTEND_VERSION;
-    window.location.replace(`/app/?v=${encodeURIComponent(version)}`);
-  };
+  const newer = Boolean(release?.version) && compareVersion(FRONTEND_VERSION, release.version) < 0;
+  const downloadUrl = resolveApiUrl('/download/android');
   const check = async () => {
-    setBusy('check');
+    setBusy(true);
     setError('');
-    try { setStatus(await api('/app-frontend/check', { method: 'POST', body: {} })); }
-    catch (err) { setError(err.message); }
-    finally { setBusy(''); }
-  };
-  const apply = async () => {
-    setBusy('apply');
-    setError('');
-    try {
-      const next = await api('/app-frontend/apply', { method: 'POST', body: {} });
-      setStatus(next);
-      window.setTimeout(() => window.location.replace(`/app/?v=${encodeURIComponent(next.version)}`), 400);
-    } catch (err) {
-      setError(err.message);
-      load();
+    try { setRelease(await api('/app-release/check', { method: 'POST', body: {} })); }
+    catch (err) {
+      if (err.authRequired) onAuthError();
+      else setError(err.message);
     } finally {
-      setBusy('');
+      setBusy(false);
     }
   };
-  const applying = busy === 'apply' || status?.job?.status === 'applying';
   return <Screen dock={<div className="app-dock">
-    <button className="app-btn" type="button" disabled={Boolean(busy) || applying} onClick={check}>{busy === 'check' ? '检查中…' : '检查 Release'}</button>
-    {servedIsNewer ? <button className="app-btn primary" type="button" onClick={reloadFrontend}>加载新前端</button> : null}
-    <button className="app-btn primary" type="button" disabled={!status?.canApply || Boolean(busy) || applying} onClick={apply}>{applying ? '更新中…' : '安装前端包'}</button>
+    <button className="app-btn" type="button" disabled={busy} onClick={check}>{busy ? '检查中…' : '检查 Release'}</button>
+    {newer && release?.hasApk ? <a className="app-btn primary" href={downloadUrl}>下载安装包</a> : null}
   </div>}>
     <p className="app-kicker">GitHub Release</p>
-    <h2>{remote?.tag ? `最新 ${remote.tag}` : '还没检查更新'}</h2>
-    <p className="app-note">有 app-frontend.zip 时只替换这个 App 的页面，不重启服务。</p>
-    <div className="app-metrics">
+    <h2>{release?.tag ? `最新 ${release.tag}` : '界面在这个 App 里'}</h2>
+    <p className="app-note">页面装在安装包里，不从网站打开。有新版本时下载安装包覆盖安装。</p>
+    <div className="app-metrics two">
       <div className="app-metric"><strong>v{FRONTEND_VERSION}</strong><span>正在使用</span></div>
-      <div className="app-metric"><strong>{status?.version ? `v${status.version}` : '—'}</strong><span>服务器</span></div>
-      <div className="app-metric"><strong>{remote?.tag || '未检查'}</strong><span>Release</span></div>
+      <div className="app-metric"><strong>{release?.version ? `v${release.version}` : '未检查'}</strong><span>最新 Release</span></div>
     </div>
-    {status?.job?.phase ? <p className="app-note">{status.job.phase}</p> : null}
-    {remote?.notes ? <p className="app-release">{remote.notes}</p> : null}
-    {remote?.htmlUrl ? <p className="app-release"><a href={remote.htmlUrl} target="_blank" rel="noreferrer">查看这个 Release</a></p> : null}
-    {remote?.apkUrl && !remote.frontendZipUrl ? <p className="app-release"><a href={remote.apkUrl}>下载安装包</a></p> : null}
+    {release?.notes ? <p className="app-release">{release.notes}</p> : null}
     {error ? <p className="app-error">{error}</p> : null}
-    {status?.reason ? <p className="app-note">{status.reason}</p> : null}
     <button className="app-text" type="button" onClick={onLogout}>退出登录</button>
   </Screen>;
 }

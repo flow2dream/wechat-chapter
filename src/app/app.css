@@ -208,7 +208,10 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; }
   border-top: 1px solid var(--line);
 }
 .app-btn {
+  display: inline-flex;
   flex: 1;
+  align-items: center;
+  justify-content: center;
   min-height: 44px;
   border-radius: 12px;
   border: 1px solid transparent;
@@ -216,6 +219,7 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; }
   color: var(--accent);
   font-size: 15px;
   font-weight: 600;
+  text-decoration: none;
 }
 .app-btn.primary {
   background: var(--accent);
