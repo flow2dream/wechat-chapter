@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { Check, ChevronLeft, Download, FileText, LayoutDashboard, RefreshCw, Search } from 'lucide-react';
 import './app.css';
 import frontendMeta from './version.json';
+import { Capacitor } from '@capacitor/core';
+import { installApk } from '@bangnote/apk-install';
 import { renderMarkdownHtml } from './markdown.js';
 import { authHeaders, clearSessionToken, resolveApiUrl, setSessionToken } from '../lib/api-base.js';
 
@@ -332,6 +334,8 @@ function CollectPage() {
 function UpdatePage({ onLogout, onAuthError }) {
   const [release, setRelease] = useState(null);
   const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [progress, setProgress] = useState('');
   const [busy, setBusy] = useState(false);
   const load = () => api('/app-release').then(setRelease).catch(err => {
     if (err.authRequired) onAuthError();
@@ -339,7 +343,6 @@ function UpdatePage({ onLogout, onAuthError }) {
   });
   useEffect(() => { load(); }, []);
   const newer = Boolean(release?.version) && compareVersion(FRONTEND_VERSION, release.version) < 0;
-  const downloadUrl = resolveApiUrl('/download/android');
   const check = async () => {
     setBusy(true);
     setError('');
@@ -351,18 +354,43 @@ function UpdatePage({ onLogout, onAuthError }) {
       setBusy(false);
     }
   };
+  const update = async () => {
+    setBusy(true);
+    setError('');
+    setMessage('');
+    setProgress('');
+    try {
+      if (!Capacitor.isNativePlatform()) {
+        setError('请在手机 App 里点更新');
+        return;
+      }
+      const result = await installApk(resolveApiUrl('/download/android'), ({ received, total }) => {
+        if (total > 0) setProgress(`正在下载 ${Math.min(100, Math.round(received / total * 100))}%`);
+        else setProgress('正在下载…');
+      });
+      setMessage(result?.needsPermission
+        ? '请允许本应用安装更新，然后再次点更新。'
+        : '请在系统窗口里确认更新。覆盖安装会保留登录和数据。');
+    } catch (err) {
+      setError(err?.message || '更新失败');
+    } finally {
+      setBusy(false);
+      setProgress('');
+    }
+  };
   return <Screen dock={<div className="app-dock">
-    <button className="app-btn" type="button" disabled={busy} onClick={check}>{busy ? '检查中…' : '检查 Release'}</button>
-    {newer && release?.hasApk ? <a className="app-btn primary" href={downloadUrl}>下载安装包</a> : null}
+    <button className="app-btn" type="button" disabled={busy} onClick={check}>{busy && !progress ? '检查中…' : '检查 Release'}</button>
+    {newer && release?.hasApk ? <button className="app-btn primary" type="button" disabled={busy} onClick={update}>{progress || (busy ? '正在更新…' : '更新')}</button> : null}
   </div>}>
     <p className="app-kicker">GitHub Release</p>
     <h2>{release?.tag ? `最新 ${release.tag}` : '界面在这个 App 里'}</h2>
-    <p className="app-note">页面装在安装包里，不从网站打开。有新版本时下载安装包覆盖安装。</p>
+    <p className="app-note">有新版本时点更新。系统弹出确认后覆盖安装，登录和数据都还在。</p>
     <div className="app-metrics two">
       <div className="app-metric"><strong>v{FRONTEND_VERSION}</strong><span>正在使用</span></div>
       <div className="app-metric"><strong>{release?.version ? `v${release.version}` : '未检查'}</strong><span>最新 Release</span></div>
     </div>
     {release?.notes ? <p className="app-release">{release.notes}</p> : null}
+    {message ? <p className="app-success">{message}</p> : null}
     {error ? <p className="app-error">{error}</p> : null}
     <button className="app-text" type="button" onClick={onLogout}>退出登录</button>
   </Screen>;
