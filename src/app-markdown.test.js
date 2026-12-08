@@ -1,0 +1,23 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const app = readFileSync(new URL('./app/main.jsx', import.meta.url), 'utf8');
+const css = readFileSync(new URL('./app/app.css', import.meta.url), 'utf8');
+const markdown = readFileSync(new URL('./app/markdown.js', import.meta.url), 'utf8');
+
+test('app article body is rendered as markdown and stays inside the screen', () => {
+  assert.match(app, /renderMarkdownHtml/);
+  assert.match(app, /className="app-markdown"/);
+  assert.match(app, /<Markdown text=\{selected\.article\?\.content\}/);
+  assert.match(app, /<Markdown text=\{picked\.summary\}/);
+  assert.doesNotMatch(app, /plainText/);
+  assert.doesNotMatch(app, /slice\(0,\s*700\)/);
+  assert.match(css, /overflow-wrap:\s*anywhere/);
+  assert.match(css, /grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+  assert.match(css, /table-layout:\s*fixed/);
+  assert.match(css, /\.app-markdown img/);
+  assert.match(markdown, /marked\.parse/);
+  assert.match(markdown, /DOMPurify/);
+  assert.doesNotMatch(app, /styles\.css/);
+});

@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { Check, ChevronLeft, Download, FileText, LayoutDashboard, RefreshCw, Search } from 'lucide-react';
 import './app.css';
 import frontendMeta from './version.json';
+import { renderMarkdownHtml } from './markdown.js';
 import { authHeaders, clearSessionToken, resolveApiUrl, setSessionToken } from '../lib/api-base.js';
 
 const FRONTEND_VERSION = String(frontendMeta.version || '0.0.0');
@@ -45,12 +46,10 @@ function formatCount(value) {
   return number.toLocaleString('zh-CN');
 }
 
-function plainText(value) {
-  return String(value || '')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/[#>*_`]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+function Markdown({ text, empty = '' }) {
+  const html = useMemo(() => renderMarkdownHtml(text), [text]);
+  if (!html) return empty ? <p className="app-note">{empty}</p> : null;
+  return <div className="app-markdown" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 function compareVersion(left, right) {
@@ -161,7 +160,7 @@ function ArticlesPage() {
         <div className="app-metric"><strong>{formatCount(picked.likes)}</strong><span>点赞</span></div>
         <div className="app-metric"><strong>{formatCount(picked.shares)}</strong><span>分享</span></div>
       </div>
-      <p className="app-preview">{picked.summary || '这篇没有摘要。'}</p>
+      <Markdown text={picked.summary} empty="这篇没有摘要。" />
     </Screen>;
   }
   return <Screen>
@@ -262,8 +261,11 @@ function ReviewPage() {
     {selected ? <article className="app-card">
       <h2>{selected.article?.title || '无标题'}</h2>
       <p className="app-note">{selected.article?.author || '未署名'} · {formatWhen(selected.createdAt)}</p>
-      {selected.rationale ? <p className="app-note">选题：{plainText(selected.rationale)}</p> : null}
-      <p className="app-preview">{plainText(selected.article?.content).slice(0, 700) || '没有正文'}</p>
+      {selected.rationale ? <div className="app-markdown-block">
+        <p className="app-kicker">选题</p>
+        <Markdown text={selected.rationale} />
+      </div> : null}
+      <Markdown text={selected.article?.content} empty="没有正文" />
       {selected.status === 'pending' ? <>
         <label className="app-field">封面
           <select value={cover} onChange={event => setCover(event.target.value)}>
