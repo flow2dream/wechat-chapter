@@ -187,7 +187,13 @@ test('web console and app frontend do not share page modules', () => {
   assert.equal(web.includes('href="/download/android"'), true);
   assert.equal(app.includes('main.jsx'), false);
   assert.match(app, /GitHub Release/);
-  assert.match(app, /下载安装包/);
+  assert.match(app, /installApk/);
+  assert.match(app, /'更新'/);
+  const installer = readFileSync(new URL('../plugins/apk-install/android/src/main/java/cn/bangnote/apkinstall/ApkInstallPlugin.java', import.meta.url), 'utf8');
+  assert.match(installer, /bangnote\.cn/);
+  assert.match(installer, /\/download\/android/);
+  assert.match(installer, /ZIP_EOCD/);
+  assert.doesNotMatch(app, /下载安装包/);
   assert.doesNotMatch(app, /styles\.css/);
   assert.doesNotMatch(app, /\/app\//);
   assert.doesNotMatch(app, /app-frontend/);
