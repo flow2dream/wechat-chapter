@@ -151,49 +151,192 @@ function formatStat(value) {
 
 function headingOf(entry) {
   const line = String(entry ?? '').split('\n', 1)[0].trim();
-  const match = line.match(/^##\s+(.+?)\s*$/);
+  const match = line.match(/^##\s+([^#].*?)\s*$/);
   return match ? match[1] : '';
 }
 
-function normalizeLegacyEntry(block) {
-  const text = String(block ?? '').trim();
-  if (!text) return '';
-  if (text.startsWith('## ')) return clipText(text, MAX_LOG_ENTRY);
-  const pipe = text.match(PIPE_LINE);
-  const heading = pipe ? `${pipe[1]} ${pipe[2]}` : '历史记录';
-  return clipText(`## ${heading}\n${text}`, MAX_LOG_ENTRY);
+function unescapeLogNewlines(text) {
+  return String(text ?? '').replace(/\\n/g, '\n');
 }
 
-function splitLooseBlocks(text) {
+function isEntryStart(line) {
+  const trimmed = String(line ?? '').trim();
+  if (/^##\s+\S/.test(trimmed) && !trimmed.startsWith('###')) return true;
+  if (PIPE_LINE.test(trimmed)) return true;
+  return /^\d{4}-\d{2}-\d{2}(?:[ T](?:\d{2}:\d{2}|\d{2}:\d{1,2}x))?\s+\S/.test(trimmed);
+}
+
+function splitRawBlocks(markdown) {
+  const text = unescapeLogNewlines(markdown).replace(/\r\n/g, '\n').trim();
+  if (!text) return [];
   const blocks = [];
   let current = [];
   const flush = () => {
     const block = current.join('\n').trim();
-    if (block) blocks.push(normalizeLegacyEntry(block));
+    if (block) blocks.push(block);
     current = [];
   };
-  for (const line of String(text ?? '').split('\n')) {
-    if (PIPE_LINE.test(line.trim()) && current.some(item => item.trim())) flush();
+  for (const line of text.split('\n')) {
+    if (isEntryStart(line) && current.some(item => item.trim())) flush();
     current.push(line);
   }
   flush();
-  return blocks.filter(Boolean);
+  return blocks;
+}
+
+function joinParts(parts) {
+  return parts
+    .flat()
+    .map(part => String(part ?? '').replace(/\s+/g, ' ').trim())
+    .filter(part => part && part !== '—' && part !== '-')
+    .join('；')
+    .replace(/；{2,}/g, '；')
+    .replace(/。；/g, '。 ');
+}
+
+function clipField(text, max) {
+  const value = joinParts([text]);
+  if (!value) return '';
+  if (value.length <= max) return value;
+  return `${value.slice(0, Math.max(0, max - 1))}…`;
+}
+
+function splitPointText(text) {
+  const cleaned = String(text ?? '').replace(/^.*?进化要点[:：]\s*/, '').trim();
+  if (!cleaned || cleaned === '—') return [];
+  const circled = cleaned.split(/(?=[①②③④⑤⑥])/).map(part => part.replace(/^[①②③④⑤⑥]\s*/, '').replace(/[；;。]\s*$/, '').trim()).filter(Boolean);
+  if (circled.length > 1) return circled;
+  if (cleaned.includes('/') || cleaned.includes('／')) {
+    return cleaned.split(/[/／]/).map(part => part.trim()).filter(Boolean);
+  }
+  const pieces = cleaned.split(/[；;]/).map(part => part.trim()).filter(Boolean);
+  return pieces.length > 1 ? pieces : [cleaned];
+}
+
+function pointsFromLines(lines) {
+  const numbered = [];
+  const rest = [];
+  for (const line of lines) {
+    const match = String(line).match(/^\d+[.、)\]]\s*(.+)$/);
+    if (match) numbered.push(match[1].trim());
+    else rest.push(line);
+  }
+  const points = numbered.length ? numbered : rest.flatMap(splitPointText);
+  return points.map(point => point.replace(/^\d+[.、)\]]\s*/, '').trim()).filter(point => point && point !== '—').slice(0, 6);
+}
+
+function extractStamp(line) {
+  const heading = /^\s*##\s+/.test(line);
+  const cleaned = String(line ?? '').trim().replace(/^##\s+/, '');
+  const match = cleaned.match(/^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}|\d{2}:\d{1,2}x))?/);
+  if (!match) return { stamp: cleaned.slice(0, 80) || '历史记录', label: '', prose: '', pipe: '' };
+  const stamp = match[2] ? `${match[1]} ${match[2]}` : match[1];
+  const rest = cleaned.slice(match[0].length).trim();
+  if (rest.startsWith('|')) return { stamp, label: '', prose: '', pipe: cleaned };
+  if (heading) return { stamp, label: rest, prose: '', pipe: '' };
+  return { stamp, label: '', prose: rest, pipe: '' };
+}
+
+function parsePipe(line) {
+  const parts = String(line).split('|').map(part => part.trim()).filter(Boolean).slice(1);
+  const sample = [];
+  const points = [];
+  const apply = [];
+  for (const part of parts) {
+    const pointMatch = part.match(/^\d+条[:：]\s*(.+)$/);
+    if (pointMatch) {
+      points.push(...splitPointText(pointMatch[1]));
+      continue;
+    }
+    if (/^下一篇/.test(part)) {
+      apply.push(part);
+      continue;
+    }
+    sample.push(part);
+  }
+  return { sample: joinParts(sample), points, apply: joinParts(apply) };
+}
+
+function parseSections(body) {
+  const sections = new Map();
+  let current = '前文';
+  sections.set(current, []);
+  for (const line of String(body).split('\n')) {
+    const heading = line.trim().match(/^###\s+(.+)$/);
+    if (heading) {
+      current = heading[1].trim();
+      if (!sections.has(current)) sections.set(current, []);
+      continue;
+    }
+    const text = line.trim().replace(/^[-*]\s+/, '').trim();
+    if (text) sections.get(current).push(text);
+  }
+  const linesOf = (...names) => names.flatMap(name => sections.get(name) || []);
+  return {
+    sample: joinParts(linesOf('样本摘要', '样本', '前文', '原因')),
+    points: pointsFromLines(linesOf('进化要点')),
+    apply: joinParts(linesOf('本轮将如何落实', '落实')),
+  };
+}
+
+function parseBullets(body) {
+  const sample = [];
+  const apply = [];
+  const points = [];
+  for (const line of String(body).split('\n')) {
+    const text = line.trim().replace(/^[-*]\s+/, '').trim();
+    if (!text) continue;
+    if (/进化要点/.test(text)) {
+      points.push(...splitPointText(text));
+      continue;
+    }
+    if (/^(判断|动作|选题|触发|落实|本轮选题|本轮|今日已提交|已提交)/.test(text)) {
+      apply.push(text);
+      continue;
+    }
+    const numbered = text.match(/^\d+[.、)\]]\s*(.+)$/);
+    if (numbered) {
+      points.push(numbered[1].trim());
+      continue;
+    }
+    sample.push(text);
+  }
+  return { sample: joinParts(sample), points: points.filter(Boolean).slice(0, 6), apply: joinParts(apply) };
+}
+
+function renderCanonical({ stamp, sample, points, apply }) {
+  const cleanPoints = (Array.isArray(points) ? points : [])
+    .map(point => clipField(point, MAX_POINT))
+    .filter(Boolean)
+    .slice(0, 6);
+  return [
+    `## ${stamp || '历史记录'}`,
+    '### 样本摘要',
+    `- ${clipField(sample, 500) || '—'}`,
+    '### 进化要点',
+    ...(cleanPoints.length ? cleanPoints.map((point, index) => `${index + 1}. ${point}`) : ['- —']),
+    '### 本轮将如何落实',
+    `- ${clipField(apply, MAX_APPLY) || '—'}`,
+  ].join('\n');
+}
+
+function canonicalizeEntry(block) {
+  const text = unescapeLogNewlines(block).replace(/\r\n/g, '\n').trim();
+  if (!text) return '';
+  const lines = text.split('\n');
+  const { stamp, label, prose, pipe } = extractStamp(lines[0]);
+  const body = [prose, ...lines.slice(1)].filter(line => String(line ?? '').trim()).join('\n');
+  const parsed = pipe ? parsePipe(pipe) : (/^###\s+/m.test(body) ? parseSections(body) : parseBullets(body));
+  return renderCanonical({
+    stamp,
+    sample: joinParts([label, parsed.sample]),
+    points: parsed.points,
+    apply: parsed.apply,
+  });
 }
 
 function splitLogEntries(markdown) {
-  const text = String(markdown ?? '').replace(/\r\n/g, '\n').trim();
-  if (!text) return [];
-  const matches = [...text.matchAll(/^## .+$/gm)];
-  if (!matches.length) return splitLooseBlocks(text);
-  const entries = [];
-  if (matches[0].index > 0) entries.push(...splitLooseBlocks(text.slice(0, matches[0].index)));
-  for (let index = 0; index < matches.length; index += 1) {
-    const start = matches[index].index;
-    const end = index + 1 < matches.length ? matches[index + 1].index : text.length;
-    const block = text.slice(start, end).trim();
-    if (block) entries.push(clipText(block, MAX_LOG_ENTRY));
-  }
-  return entries.filter(Boolean);
+  return splitRawBlocks(markdown).map(canonicalizeEntry).filter(Boolean);
 }
 
 function renderLog(entries) {
@@ -219,15 +362,12 @@ function formatBaselineLine(baseline, windowDays) {
 }
 
 function renderStructuredEntry({ points, apply, baseline, windowDays, now }) {
-  return [
-    `## ${shanghaiStamp(now)}`,
-    '### 样本摘要',
-    `- ${formatBaselineLine(baseline, windowDays)}`,
-    '### 进化要点',
-    ...points.map((point, index) => `${index + 1}. ${point}`),
-    '### 本轮将如何落实',
-    `- ${apply}`,
-  ].join('\n');
+  return renderCanonical({
+    stamp: shanghaiStamp(now),
+    sample: formatBaselineLine(baseline, windowDays),
+    points,
+    apply,
+  });
 }
 
 /**
@@ -413,7 +553,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, now } = {}
   }
 
   function appendEvolutionLog(markdown) {
-    const entry = clipText(normalizeLegacyEntry(markdown), MAX_LOG_ENTRY).trim();
+    const entry = canonicalizeEntry(markdown);
     if (!entry) throw evolutionError('evolution-log 追加内容不能为空', 'INVALID_EVOLUTION');
     const entries = splitLogEntries(readText(logPath(), ''));
     const heading = headingOf(entry);
