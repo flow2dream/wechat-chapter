@@ -159,6 +159,7 @@ description: >-
 - **未调用** `wechat_save_published_memory` 与 `wechat_save_evolution_analysis`：**不得**进入选题、写正文、上传配图或 `wechat_submit_draft`
 - `wechat_save_evolution_analysis` 传 `latestAnalysis`（完整原因与对照）、`points`（恰好 3 条）、`apply`（本轮如何写进正文）。不要再传自由长文 `logEntry`
 - 日志里的「近 7 天 N 篇、阅读中位、点赞中位」由服务端填写。禁止自己写账号总篇数、总阅读量，或抄上一轮日志里的旧数字
+- 每一轮日志都会被整理成同样三节：`样本摘要`、`进化要点`、`本轮将如何落实`。不要改成单行，也不要把换行写成字面量 `\n`
 - 开写前必须先 **`wechat_get_evolution_memory`**。日志只有最近 12 轮，按这 12 轮避重复失败模式
 - `rationale` 必须含「近作表现复盘」小节：引用本轮 3 条进化要点，并注明已写入线上进化记忆  
 - 定时 / Automation / 「写一篇」同样不可跳过  

@@ -295,3 +295,50 @@ test('points 生成的日志使用当前近作中位数，重复保存不追加'
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('不同写法的进化日志会整理成同一结构', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-format-'));
+  try {
+    const store = createArticleEvolutionStore(dir);
+    const raw = [
+      '## 2026-12-03 22:15',
+      '### 样本摘要',
+      '- 近 10 篇，阅读人数中位 4',
+      '### 原因',
+      '- 标题是名词堆叠',
+      '### 进化要点',
+      '1. 选题带一个动作',
+      '2. 标题动作在前',
+      '3. 给验收标准',
+      '### 本轮将如何落实',
+      '- 选题：用决策模型替换判断',
+      '',
+      '2026-12-05 10:30 | 55篇/2595 | 快讯型停在1-5阅读 | 3条:开篇给今晚能做什么/只走一条路径/主动点出会撞的墙 | 下一篇 抖音CLI',
+      '',
+      '## 2026-12-08 13:05 午后档（第十轮执行）\\n- 近 7 天 20 篇，中位 9.5\\n- 新增进化要点：①对象是读者手上已有的东西；②标题一个动作或一个数字；③三条动作至少两条十分钟内可完成。\\n',
+    ].join('\n');
+    writeFileSync(join(store.root(), 'evolution-log.md'), `${raw}\n`, 'utf8');
+    const memory = store.getMemory();
+    const entries = memory.evolutionLog.trim().split(/\n(?=## )/);
+    assert.equal(entries.length, 3);
+    for (const entry of entries) {
+      assert.match(entry, /### 样本摘要\n- /);
+      assert.match(entry, /### 进化要点\n(?:- —|\d+\. )/);
+      assert.match(entry, /### 本轮将如何落实\n- /);
+      assert.equal(entry.includes('\\n'), false);
+    }
+    assert.match(entries[0], /标题是名词堆叠/);
+    assert.match(entries[0], /1\. 选题带一个动作/);
+    assert.match(entries[1], /1\. 开篇给今晚能做什么/);
+    assert.match(entries[1], /3\. 主动点出会撞的墙/);
+    assert.match(entries[1], /下一篇 抖音CLI/);
+    assert.match(entries[2], /## 2026-12-08 13:05\n/);
+    assert.match(entries[2], /午后档（第十轮执行）/);
+    assert.match(entries[2], /1\. 对象是读者手上已有的东西/);
+    assert.match(entries[2], /3\. 三条动作至少两条十分钟内可完成/);
+    const again = store.getMemory().evolutionLog;
+    assert.equal(again, memory.evolutionLog);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
