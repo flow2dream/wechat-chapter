@@ -1,0 +1,15 @@
+{
+  "name": "@bangnote/apk-install",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.js",
+  "capacitor": {
+    "android": {
+      "src": "android"
+    }
+  },
+  "peerDependencies": {
+    "@capacitor/core": "^9.0.0"
+  }
+}
