@@ -1,9 +1,11 @@
 // App 前端自更新：对照 GitHub Release，只下载其中的前端压缩包并替换静态页。
 // 不拉服务端代码、不重建容器、不重启进程。
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { mkdir, rename, rm } from 'node:fs/promises';
+import { createWriteStream, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, open, rename, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { execFile as execFileCb } from 'node:child_process';
 import { compareSemver } from './app-update.js';
@@ -56,11 +58,70 @@ export function safeApkFilename(name) {
 function assetMirrors(url) {
   const raw = String(url || '').trim();
   if (!raw) return [];
-  const mirrors = [raw];
   if (/^https:\/\/(github\.com|api\.github\.com|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com)\//i.test(raw)) {
-    mirrors.push(`https://ghproxy.net/${raw}`);
+    return [`https://ghproxy.net/${raw}`, raw];
   }
-  return mirrors;
+  return [raw];
+}
+
+const ZIP_LOCAL = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+const ZIP_EOCD = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
+
+export function isCompleteZip(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 22) return false;
+  if (!buffer.subarray(0, 4).equals(ZIP_LOCAL)) return false;
+  const windowStart = Math.max(0, buffer.length - (65535 + 22));
+  return buffer.lastIndexOf(ZIP_EOCD) >= windowStart;
+}
+
+async function fileIsCompleteZip(filePath) {
+  const info = await stat(filePath);
+  if (info.size < 22) return false;
+  const handle = await open(filePath, 'r');
+  try {
+    const head = Buffer.alloc(4);
+    await handle.read(head, 0, 4, 0);
+    if (!head.equals(ZIP_LOCAL)) return false;
+    const tailLen = Math.min(info.size, 65535 + 22);
+    const tail = Buffer.alloc(tailLen);
+    await handle.read(tail, 0, tailLen, info.size - tailLen);
+    return tail.includes(ZIP_EOCD);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** 把安装包完整落到磁盘。半截文件和网页错误页都不算成功。 */
+export async function saveCompleteReleaseAsset({ urls, destPath, fetchImpl = fetch } = {}) {
+  const list = [...new Set((urls || []).map(url => String(url || '').trim()).filter(Boolean))];
+  if (!list.length) throw new Error('安装包下载失败');
+  await mkdir(dirname(destPath), { recursive: true });
+  const errors = [];
+  for (const url of list) {
+    const partial = `${destPath}.partial`;
+    try {
+      const response = await fetchImpl(url, { redirect: 'follow', signal: AbortSignal.timeout(120_000) });
+      if (!response?.ok || !response.body) {
+        errors.push(`HTTP ${response?.status ?? '无响应'}`);
+        continue;
+      }
+      const expected = Number(response.headers.get('content-length') || 0);
+      await pipeline(Readable.fromWeb(response.body), createWriteStream(partial));
+      const info = await stat(partial);
+      if ((expected && info.size !== expected) || !(await fileIsCompleteZip(partial))) {
+        errors.push('文件不完整');
+        await rm(partial, { force: true });
+        continue;
+      }
+      await rm(destPath, { force: true });
+      await rename(partial, destPath);
+      return { path: destPath, size: info.size };
+    } catch (error) {
+      await rm(partial, { force: true }).catch(() => {});
+      errors.push(error?.message || '请求失败');
+    }
+  }
+  throw new Error(errors.length ? `安装包下载失败（${errors.join('；')}）` : '安装包下载失败');
 }
 
 /** 同时尝试原地址和镜像，返回第一份可读的安装包响应。 */
@@ -222,6 +283,16 @@ export function createAppFrontendService({
     return value;
   }
 
+  async function androidFile() {
+    const pack = await androidPackage();
+    const dest = join(dataDir, 'android-download', `${safeApkFilename(pack.tag).replace(/\.apk$/i, '')}-${pack.name}`);
+    try {
+      if (await fileIsCompleteZip(dest)) return { path: dest, name: pack.name, tag: pack.tag };
+    } catch { /* 还没有缓存 */ }
+    await saveCompleteReleaseAsset({ urls: pack.mirrors, destPath: dest, fetchImpl });
+    return { path: dest, name: pack.name, tag: pack.tag };
+  }
+
   async function check() {
     job = { ...job, status: 'checking', phase: '正在读取 GitHub Release', error: '' };
     try {
@@ -285,5 +356,5 @@ export function createAppFrontendService({
     }
   }
 
-  return { directory, snapshot, check, apply, androidPackage };
+  return { directory, snapshot, check, apply, androidPackage, androidFile };
 }

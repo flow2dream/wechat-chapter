@@ -10,6 +10,8 @@ import {
   pickReleaseAsset,
   safeApkFilename,
   openReleaseAsset,
+  isCompleteZip,
+  saveCompleteReleaseAsset,
   createAppFrontendService,
 } from './app-frontend.js';
 
@@ -162,6 +164,59 @@ test('androidPackage refuses a release without an apk', async () => {
       }), { status: 200 }),
     });
     await assert.rejects(service.androidPackage(), error => error.code === 'APP_DOWNLOAD_MISSING');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const TINY_ZIP = Buffer.from('UEsDBBQAAAAAALxpiF2sKpPYAgAAAAIAAAAFAAAAYS50eHRoaVBLAQIUAxQAAAAAALxpiF2sKpPYAgAAAAIAAAAFAAAAAAAAAAAAAACAAQAAAABhLnR4dFBLBQYAAAAAAQABADMAAAAlAAAAAAA=', 'base64');
+
+test('isCompleteZip rejects a truncated apk', () => {
+  assert.equal(isCompleteZip(TINY_ZIP), true);
+  assert.equal(isCompleteZip(TINY_ZIP.subarray(0, 20)), false);
+});
+
+test('saveCompleteReleaseAsset skips a partial file and keeps a complete apk', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'apk-save-'));
+  const dest = join(dir, 'app.apk');
+  try {
+    const saved = await saveCompleteReleaseAsset({
+      urls: ['https://example.com/partial.apk', 'https://example.com/app.apk'],
+      destPath: dest,
+      fetchImpl: async url => {
+        const body = String(url).includes('partial') ? TINY_ZIP.subarray(0, 20) : TINY_ZIP;
+        return new Response(body, { status: 200, headers: { 'content-length': String(body.length) } });
+      },
+    });
+    assert.equal(saved.size, TINY_ZIP.length);
+    assert.equal(isCompleteZip(readFileSync(dest)), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('androidFile serves the cached complete apk', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'apk-file-'));
+  let assetCalls = 0;
+  try {
+    writeFrontend(join(root, 'dist-app'), '1.0.0');
+    const service = createAppFrontendService({
+      rootDir: root,
+      dataDir: join(root, 'data'),
+      fetchImpl: async url => {
+        if (String(url).includes('app.apk')) {
+          assetCalls += 1;
+          return new Response(TINY_ZIP, { status: 200, headers: { 'content-length': String(TINY_ZIP.length) } });
+        }
+        return releaseResponse('v2.1.68');
+      },
+    });
+    const first = await service.androidFile();
+    const second = await service.androidFile();
+    assert.equal(first.name, 'wechat-chapter.apk');
+    assert.equal(second.path, first.path);
+    assert.equal(assetCalls, 1);
+    assert.equal(isCompleteZip(readFileSync(first.path)), true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

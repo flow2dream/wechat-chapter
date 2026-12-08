@@ -221,7 +221,7 @@ MCP 读取本机数据 API，服务需要先运行。对外部署时把 `PUBLIC_
 | GET | `/api/update` | 整包服务更新状态。网页控制台不再提供入口 |
 | POST | `/api/update/check` | 检查远端服务版本 |
 | POST | `/api/update/apply` | 整包更新（Docker / 部署目录），不会只换前端 |
-| GET | `/download/android` | 下载最新正式 Release 里的 Android 安装包。登录页和顶栏都指向这里 |
+| GET | `/download/android` | 下载最新正式 Release 里的完整 Android 安装包。半截文件不会下发。登录页和顶栏都指向这里 |
 | GET | `/api/app-frontend` | 已安装 App 的前端版本。页面文件在 `/app/`，供 App 壳加载，不是给人打开的网页 |
 | POST | `/api/app-frontend/check` | 对照 GitHub 最新正式 Release |
 | POST | `/api/app-frontend/apply` | 下载该 Release 的 `app-frontend.zip` 并替换 App 页面，不重启服务 |
