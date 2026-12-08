@@ -527,20 +527,20 @@ export const mcpTools = [
   },
   {
     name: 'wechat_get_evolution_memory',
-    description: '读取线上写稿近作记忆：publishedRecent（近作指标，读取时会按本机最新采集数刷新）、latestAnalysis、evolutionLog。写稿前先调用。',
+    description: '读取线上写稿近作记忆：publishedRecent（近作指标与对照基准按本机最近 7 天重算）、latestAnalysis（本轮完整复盘）、evolutionLog（只含最近 12 轮要点）。写稿前先调用。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     handler: async (_args, { request }) => okText(await request('GET', '/api/wechat/evolution')),
   },
   {
     name: 'wechat_save_published_memory',
-    description: '写入近作快照到 DATA_DIR/article-evolution/published-recent.json。快照默认取最近 7 天发布的文章（days，默认 7），不再固定最近 10 篇；服务端会用本机已采集的最新指标覆盖 items 里的 reads/likes 等，避免 Agent 写入陈旧数；也可 fromLive=true 直接按本机最近 7 天已发表文章生成。Skill §1：先 list 再带 note/baseline 写入。',
+    description: '写入近作快照到 DATA_DIR/article-evolution/published-recent.json。默认取最近 7 天发布的文章；服务端用本机最新采集覆盖指标，并按这份名单重算阅读/点赞中位数。items 只用于附 note。优先 fromLive=true。不要传账号总篇数或总阅读量。',
     inputSchema: {
       type: 'object',
       properties: {
         syncedAt: { type: 'string', description: '同步时刻，建议带 Asia/Shanghai' },
         source: { type: 'string', description: '数据来源说明，如 wechat_list_articles pageType=published sort=published days=7' },
         days: { type: 'integer', minimum: 1, maximum: 3650, default: 7, description: '近作时间窗：只保留最近 N 天发布的文章，默认 7' },
-        baseline: { type: 'object', description: '对照基准：中位阅读/点赞、高阅读标题等', additionalProperties: true },
+        baseline: { type: 'object', description: '已忽略。对照基准由服务端按最近 days 天的近作重算', additionalProperties: true },
         fromLive: { type: 'boolean', description: 'true 时忽略陈旧指标，直接按本机最近 days 天已发表文章生成快照；items 仅用于附 note' },
         items: {
           type: 'array',
@@ -576,19 +576,29 @@ export const mcpTools = [
   },
   {
     name: 'wechat_save_evolution_analysis',
-    description: '把本轮低阅读/低点赞分析写入线上数据盘：覆盖 latest-analysis.md，并追加一节到 evolution-log.md。未完成不得开写正文。',
+    description: '把本轮低阅读/低点赞分析写入线上数据盘：覆盖 latest-analysis.md，并用 points（恰好 3 条）和 apply 生成一节进化日志。日志只保留最近 12 轮，样本摘要里的篇数和中位数由服务端按当前近作快照填写。未完成不得开写正文。',
     inputSchema: {
       type: 'object',
       properties: {
-        latestAnalysis: { type: 'string', description: '完整的本轮复盘 Markdown（覆盖写入）' },
-        logEntry: { type: 'string', description: '追加到进化日志的一节 Markdown' },
+        latestAnalysis: { type: 'string', description: '完整的本轮复盘 Markdown（覆盖写入，原因和对照写在这里）' },
+        points: {
+          type: 'array',
+          minItems: 3,
+          maxItems: 3,
+          items: { type: 'string' },
+          description: '恰好 3 条可执行进化要点。服务端写入日志，并附上当前近作的篇数与阅读/点赞中位',
+        },
+        apply: { type: 'string', description: '本轮如何把这 3 条写进正文，一句即可' },
+        logEntry: { type: 'string', description: '仅兼容旧调用。传入 points 时忽略，不要再用它写长文或账号总阅读量' },
       },
-      required: ['latestAnalysis', 'logEntry'],
+      required: ['latestAnalysis', 'points', 'apply'],
       additionalProperties: false,
     },
     handler: async (args, { request }) => okText(await request('PUT', '/api/wechat/evolution/analysis', {
       latestAnalysis: String(args.latestAnalysis ?? ''),
-      logEntry: String(args.logEntry ?? ''),
+      points: args.points,
+      apply: args.apply == null ? '' : String(args.apply),
+      logEntry: args.logEntry == null ? '' : String(args.logEntry),
     })),
   },
   {

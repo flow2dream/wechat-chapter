@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createArticleEvolutionStore } from './article-evolution.js';
@@ -26,6 +26,10 @@ test('article evolution store writes published snapshot and analysis on data dis
     });
     assert.equal(published.items.length, 1);
     assert.equal(published.items[0].title, '低阅读样例');
+    assert.equal(published.baseline.publishedCount, 1);
+    assert.equal(published.baseline.medianReads, 2);
+    assert.equal(published.baseline.medianLikes, 0);
+    assert.equal(published.baseline.medianReads === 10, false);
 
     store.saveAnalysisBundle({
       latestAnalysis: '# 近作表现复盘\n- 偏低：《低阅读样例》\n## 本轮进化要点\n1. 标题带时效\n2. 开篇给事实\n3. 结尾 3 步',
@@ -87,6 +91,8 @@ test('save and get refresh metrics from live published list', () => {
     assert.equal(saved.items[0].reads, 120);
     assert.equal(saved.items[0].likes, 3);
     assert.equal(saved.items[0].note, '标题可执行');
+    assert.equal(saved.baseline.medianReads, 80);
+    assert.equal(saved.baseline.publishedCount, 2);
     assert.equal(saved.items[1].id, 'id-old');
     assert.equal(saved.items[1].reads, 40);
     assert.ok(saved.liveRefreshedAt);
@@ -96,13 +102,17 @@ test('save and get refresh metrics from live published list', () => {
     const memory = store.getMemory();
     assert.equal(memory.publishedRecent.items[0].reads, 200);
     assert.equal(memory.publishedRecent.items[0].note, '标题可执行');
+    assert.equal(memory.publishedRecent.baseline.medianReads, 120);
+    assert.equal(memory.publishedRecent.baseline.medianLikes, 2);
     assert.ok(memory.publishedRecent.liveRefreshedAt);
 
     const refreshed = store.refreshPublishedFromLive({ days: 7 });
     assert.equal(refreshed.items.length, 2);
     assert.equal(refreshed.items[0].reads, 200);
     assert.equal(refreshed.items[0].note, '标题可执行');
-    assert.equal(refreshed.baseline.medianReads, 40);
+    assert.equal(refreshed.baseline.publishedCount, 2);
+    assert.equal(refreshed.baseline.medianReads, 120);
+    assert.equal(refreshed.baseline.medianLikes, 2);
     assert.match(refreshed.source, /after-collect|live/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -129,7 +139,10 @@ test('fromLive builds snapshot from current articles and keeps notes', () => {
     assert.equal(saved.items.length, 2);
     assert.equal(saved.items[0].reads, 10);
     assert.equal(saved.items[0].note, '保留点评');
-    assert.equal(saved.baseline.top, 'A');
+    assert.equal(saved.baseline.publishedCount, 2);
+    assert.equal(saved.baseline.medianReads, 8);
+    assert.equal(saved.baseline.medianLikes, 1);
+    assert.equal(saved.baseline.top, undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -154,6 +167,9 @@ test('近作快照只取最近 7 天，窗外旧作会被剔除', () => {
     const fromLive = store.savePublishedRecent({ fromLive: true, baseline: {} });
     assert.equal(fromLive.windowDays, 7);
     assert.equal(fromLive.items.length, 2);
+    assert.equal(fromLive.baseline.publishedCount, 2);
+    assert.equal(fromLive.baseline.medianReads, 80);
+    assert.equal(fromLive.baseline.medianLikes, null);
     assert.deepEqual(fromLive.items.map(item => item.id).sort(), ['in1', 'in6']);
 
     // 显式传入含窗外旧作的 items：写入时锚定到 7 天窗口，窗外旧作被剔除，窗口内全部保留并刷新指标
@@ -175,6 +191,106 @@ test('近作快照只取最近 7 天，窗外旧作会被剔除', () => {
     const memory = store.getMemory();
     assert.equal(memory.publishedRecent.items.length, 2);
     assert.equal(memory.publishedRecent.items.find(item => item.id === 'in1').reads, 150);
+    assert.equal(memory.publishedRecent.baseline.medianReads, 105);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('进化日志只保留最近 12 轮，同一标题重复写入会替换最后一轮', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-log-cap-'));
+  try {
+    const store = createArticleEvolutionStore(dir);
+    for (let index = 1; index <= 13; index += 1) {
+      const day = String(index).padStart(2, '0');
+      store.appendEvolutionLog(`## 2026-11-${day} 10:00\n### 进化要点\n1. 第${index}条`);
+    }
+    const text = store.getMemory().evolutionLog;
+    assert.equal(store.getMemory().evolutionLogLimit, 12);
+    assert.equal((text.match(/^## /gm) || []).length, 12);
+    assert.equal(text.includes('第1条'), false);
+    assert.match(text, /第2条/);
+    assert.match(text, /第13条/);
+
+    store.appendEvolutionLog('## 2026-11-13 10:00\n### 进化要点\n1. 替换后的第13条');
+    const replaced = store.getMemory().evolutionLog;
+    assert.equal((replaced.match(/^## /gm) || []).length, 12);
+    assert.match(replaced, /替换后的第13条/);
+    assert.equal(replaced.includes('1. 第13条'), false);
+    const disk = readFileSync(join(dir, 'article-evolution', 'evolution-log.md'), 'utf8');
+    assert.equal(disk, replaced);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('旧的单行进化日志在读取时收成最近 12 节', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-legacy-log-'));
+  try {
+    const store = createArticleEvolutionStore(dir);
+    const lines = Array.from({ length: 13 }, (_, index) => {
+      const day = String(index + 1).padStart(2, '0');
+      return `2026-11-${day} 10:00 | 55篇/2595 | 3条: 旧${index + 1}`;
+    });
+    writeFileSync(join(store.root(), 'evolution-log.md'), `${lines.join('\n')}\n`, 'utf8');
+    const memory = store.getMemory();
+    assert.equal((memory.evolutionLog.match(/^## /gm) || []).length, 12);
+    assert.match(memory.evolutionLog, /## 2026-11-02 10:00/);
+    assert.equal(/2026-11-01/.test(memory.evolutionLog), false);
+    assert.equal(/旧1(?!\d)/.test(memory.evolutionLog), false);
+    assert.match(memory.evolutionLog, /旧13/);
+    const disk = readFileSync(join(dir, 'article-evolution', 'evolution-log.md'), 'utf8');
+    assert.equal(disk, memory.evolutionLog);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('points 生成的日志使用当前近作中位数，重复保存不追加', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-points-'));
+  try {
+    const store = createArticleEvolutionStore(dir, {
+      now: () => FIXED_NOW,
+      listPublished: () => ({
+        items: [
+          { id: 'id-new', title: '最新一篇', publishedAt: isoDaysAgo(1), reads: 120, likes: 3 },
+          { id: 'id-old', title: '稍早一篇', publishedAt: isoDaysAgo(2), reads: 40, likes: 1 },
+        ],
+      }),
+    });
+    store.savePublishedRecent({ fromLive: true, baseline: { publishedCount: 55, accountReaders: 2595 } });
+    const saved = store.saveAnalysisBundle({
+      latestAnalysis: '# 近作表现复盘\n偏低的是稍早一篇，因为标题没有时间。',
+      points: ['1. 标题带日期', '开篇先给数字', '结尾写三步'],
+      apply: '标题用今天的发布，开篇先写阅读差距',
+      logEntry: '2026-12-06 08:00 | 55篇/2595 | 3条: 不要采用',
+    });
+    assert.equal(saved.log.replaced, false);
+    assert.match(saved.memory.evolutionLog, /## 2026-12-06 08:00/);
+    assert.match(saved.memory.evolutionLog, /近 7 天 2 篇；阅读中位 80；点赞中位 2/);
+    assert.match(saved.memory.evolutionLog, /1\. 标题带日期/);
+    assert.match(saved.memory.evolutionLog, /标题用今天的发布/);
+    assert.equal(saved.memory.evolutionLog.includes('55篇'), false);
+    assert.equal(saved.memory.evolutionLog.includes('2595'), false);
+    assert.equal(saved.memory.evolutionLog.includes('不要采用'), false);
+    assert.equal(saved.memory.publishedRecent.baseline.accountReaders, undefined);
+
+    store.saveAnalysisBundle({
+      latestAnalysis: '# 近作表现复盘\n同一分钟重试。',
+      points: ['标题改成今天', '开篇改成差距', '结尾保留步骤'],
+      apply: '重试后的落实',
+    });
+    const again = store.getMemory().evolutionLog;
+    assert.equal((again.match(/^## /gm) || []).length, 1);
+    assert.match(again, /重试后的落实/);
+    assert.equal(again.includes('标题用今天的发布'), false);
+
+    assert.throws(() => store.saveAnalysisBundle({
+      latestAnalysis: '# 复盘',
+      points: ['只有一条'],
+      apply: '落实',
+    }), /恰好 3 条/);
+    assert.match(store.getMemory().latestAnalysis, /同一分钟重试/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

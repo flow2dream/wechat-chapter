@@ -1826,6 +1826,35 @@ function formatMetric(value) {
   return Number.isFinite(number) ? String(number) : String(value);
 }
 
+function formatEvolutionTime(value, fallback = '—', { compact = false } = {}) {
+  if (!value) return fallback;
+  const text = String(value).trim();
+  const parsed = Date.parse(text);
+  if (!Number.isFinite(parsed)) return text;
+  return new Date(parsed).toLocaleString('zh-CN', compact
+    ? { hour12: false, timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }
+    : { hour12: false, timeZone: 'Asia/Shanghai' });
+}
+
+function evolutionRoundStamp(markdown) {
+  const heading = String(markdown).split('\n', 1)[0].replace(/^##\s+/, '');
+  const match = heading.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/);
+  if (!match) return null;
+  const parsed = Date.parse(`${match[1]}T${match[2]}:00+08:00`);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function evolutionRounds(markdown) {
+  const text = String(markdown || '').trim();
+  if (!text) return [];
+  return text.split(/\n(?=## )/)
+    .map(part => part.trim())
+    .filter(Boolean)
+    .map((part, index) => ({ part, index, stamp: evolutionRoundStamp(part) }))
+    .sort((left, right) => (right.stamp ?? right.index) - (left.stamp ?? left.index))
+    .map(item => item.part);
+}
+
 function EvolutionMemoryPage({ notify }) {
   const [memory, setMemory] = useState(null);
   const [tab, setTab] = useState('published');
@@ -1849,7 +1878,12 @@ function EvolutionMemoryPage({ notify }) {
   const analysisMarkdown = memory?.latestAnalysis || '';
   const logMarkdown = memory?.evolutionLog || '';
   const analysisHtml = useMemo(() => renderMarkdownHtml(analysisMarkdown), [analysisMarkdown]);
-  const logHtml = useMemo(() => renderMarkdownHtml(logMarkdown), [logMarkdown]);
+  const logRounds = useMemo(() => evolutionRounds(logMarkdown).map(markdown => ({
+    markdown,
+    html: renderMarkdownHtml(markdown),
+  })), [logMarkdown]);
+  const logLimit = memory?.evolutionLogLimit || 12;
+  const baseline = published?.baseline ?? {};
   const copy = async (text, label) => {
     try { await navigator.clipboard.writeText(text); notify?.(`${label}已复制`); }
     catch { notify?.('复制失败，请手动选择文本', 'error'); }
@@ -1904,9 +1938,17 @@ function EvolutionMemoryPage({ notify }) {
           </div>
           {tab === 'published' && !emptyAll ? (
             <div className="agent-panel-meta">
-              <span>同步 {published?.syncedAt ? new Date(published.syncedAt).toLocaleString('zh-CN', { hour12: false }) : '尚未写入'}</span>
-              <span>来源 {published?.source || '—'}</span>
-              <span>{items.length} 篇</span>
+              <span>最近 {published?.windowDays || baseline.windowDays || 7} 天</span>
+              <span>{formatMetric(baseline.publishedCount ?? items.length)} 篇</span>
+              <span>阅读中位 {formatMetric(baseline.medianReads)}</span>
+              <span>点赞中位 {formatMetric(baseline.medianLikes)}</span>
+              <span>同步 {formatEvolutionTime(published?.syncedAt, '尚未写入')}</span>
+            </div>
+          ) : null}
+          {tab === 'log' && logRounds.length ? (
+            <div className="agent-panel-meta">
+              <span>只保留最近 {logLimit} 轮</span>
+              <span>新的在前</span>
             </div>
           ) : null}
         </div>
@@ -1921,10 +1963,15 @@ function EvolutionMemoryPage({ notify }) {
           ) : null}
           {!emptyAll && tab === 'published' ? (
             <section className="evolution-section" aria-label="近作快照">
-              {published?.baseline && Object.keys(published.baseline).length ? (
+              {items.length ? (
                 <div className="evolution-baseline">
                   <strong>对照基准</strong>
-                  <pre>{JSON.stringify(published.baseline, null, 2)}</pre>
+                  <div className="evolution-baseline-stats">
+                    <div><span>时间窗</span><strong>近 {published?.windowDays || baseline.windowDays || 7} 天</strong></div>
+                    <div><span>篇数</span><strong>{formatMetric(baseline.publishedCount ?? items.length)}</strong></div>
+                    <div><span>阅读中位</span><strong>{formatMetric(baseline.medianReads)}</strong></div>
+                    <div><span>点赞中位</span><strong>{formatMetric(baseline.medianLikes)}</strong></div>
+                  </div>
                 </div>
               ) : null}
               {items.length ? (
@@ -1950,7 +1997,7 @@ function EvolutionMemoryPage({ notify }) {
                               {item.url ? <a href={item.url} target="_blank" rel="noreferrer">原文</a> : null}
                             </div>
                           </td>
-                          <td>{item.publishedAt ? new Date(item.publishedAt).toLocaleString('zh-CN', { hour12: false }) : '—'}</td>
+                          <td>{formatEvolutionTime(item.publishedAt, '—', { compact: true })}</td>
                           <td>{formatMetric(item.reads ?? item.readers)}</td>
                           <td>{formatMetric(item.likes)}</td>
                           <td>{formatMetric(item.shares)}</td>
@@ -1972,9 +2019,9 @@ function EvolutionMemoryPage({ notify }) {
           ) : null}
           {!emptyAll && tab === 'log' ? (
             <section className="evolution-section" aria-label="进化日志">
-              {logMarkdown
-                ? <article className="skills-markdown" dangerouslySetInnerHTML={{ __html: logHtml }} />
-                : <div className="empty-small">进化日志还是空的。</div>}
+              {logRounds.length ? logRounds.map((round, index) => (
+                <article key={`${index}:${round.markdown.slice(0, 48)}`} className="skills-markdown evolution-round" dangerouslySetInnerHTML={{ __html: round.html }} />
+              )) : <div className="empty-small">进化日志还是空的。</div>}
             </section>
           ) : null}
         </div>

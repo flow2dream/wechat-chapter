@@ -164,9 +164,9 @@ MCP 读取本机数据 API，服务需要先运行。对外部署时把 `PUBLIC_
 | `wechat_upload_image` | 上传正文图片到本机素材库 |
 | `wechat_list_skills` / `wechat_get_skill` | 列出 Skill；按需拉取 `SKILL.md` 或 references（写稿前先调用） |
 | `wechat_list_rejected_feedback` | 最近拒稿原文与理由，供复盘 |
-| `wechat_get_evolution_memory` | 读取数据盘近作记忆与进化日志 |
-| `wechat_save_published_memory` | 近作指标快照写入 `article-evolution` |
-| `wechat_save_evolution_analysis` | 本轮复盘与进化日志写入数据盘 |
+| `wechat_get_evolution_memory` | 读取近作快照、本轮复盘与最近 12 轮进化日志 |
+| `wechat_save_published_memory` | 近作快照写入 `article-evolution`，对照基准由服务端重算 |
+| `wechat_save_evolution_analysis` | 本轮复盘覆盖写入；3 条要点生成日志并只保留最近 12 轮 |
 | `wechat_submit_draft` | 把文章提交到网页「待审核」，不直接写公众号草稿 |
 | `wechat_upload_draft` | 旧工具名，兼容保留；行为改为提交待审核 |
 | `wechat_list_submissions` / `wechat_get_submission` | 查看投稿列表 / 单篇全文 |
@@ -215,7 +215,7 @@ MCP 读取本机数据 API，服务需要先运行。对外部署时把 `PUBLIC_
 | POST | `/api/wechat/cover` / `/api/wechat/covers/import` | 上传 / 导入封面 |
 | GET | `/api/wechat/evolution` | 写稿进化记忆 |
 | PUT | `/api/wechat/evolution/published-recent` | 覆盖近作快照 |
-| PUT | `/api/wechat/evolution/analysis` | 写入本轮复盘并追加日志 |
+| PUT | `/api/wechat/evolution/analysis` | 写入本轮复盘，并生成最近 12 轮内的一节日志 |
 | GET | `/api/skills` | Skill 列表 |
 | GET | `/api/skills/:id` | Skill 元数据与文件列表 |
 | GET | `/api/update` | 应用更新状态 |

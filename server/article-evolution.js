@@ -1,17 +1,21 @@
 // 写稿近作记忆：落在 DATA_DIR/article-evolution/，跨 Agent / 换机可复用。
-// published-recent 的指标以本机 SQLite 已采集文章为准；Agent 写入时会用 live 列表刷新，避免落盘陈旧数。
+// published-recent 的指标和对照基准以本机最近 N 天已采集文章为准。
+// 进化日志只保留最近 MAX_LOG_ENTRIES 轮；传入 points 时由服务端生成短节，避免自由长文越积越长。
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const MAX_ANALYSIS = 80_000;
-const MAX_LOG_ENTRY = 40_000;
-const MAX_LOG_FILE = 1_500_000;
+const MAX_LOG_ENTRY = 1_500;
+const MAX_LOG_ENTRIES = 12;
+const MAX_POINT = 200;
+const MAX_APPLY = 400;
 const MAX_ITEMS = 50;
 // 近作快照按「最近 N 天发布」选取，不再按最近 N 篇；默认 7 天。
 const DEFAULT_LIVE_DAYS = 7;
 const MAX_LIVE_DAYS = 3650;
 // 向 listPublished 多取一些（按发布时间倒序），客户端再按时间窗裁剪，避免高频账号漏篇。
 const LIVE_FETCH_LIMIT = 200;
+const PIPE_LINE = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})\s*\|/;
 
 function evolutionError(message, code = 'INVALID_EVOLUTION') {
   return Object.assign(new Error(message), { code });
@@ -38,17 +42,23 @@ function clipText(value, max) {
   return String(value ?? '').slice(0, max);
 }
 
+function finiteNumber(value) {
+  if (value == null || value === '') return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
 function normalizeItem(raw = {}) {
   return {
     id: String(raw.id ?? '').trim(),
     title: String(raw.title ?? '').trim(),
     publishedAt: raw.publishedAt == null ? null : String(raw.publishedAt),
     url: String(raw.url ?? '').trim(),
-    reads: raw.reads == null || raw.reads === '' ? null : Number(raw.reads),
-    readers: raw.readers == null || raw.readers === '' ? null : Number(raw.readers),
-    likes: raw.likes == null || raw.likes === '' ? null : Number(raw.likes),
-    shares: raw.shares == null || raw.shares === '' ? null : Number(raw.shares),
-    favorites: raw.favorites == null || raw.favorites === '' ? null : Number(raw.favorites),
+    reads: finiteNumber(raw.reads),
+    readers: finiteNumber(raw.readers),
+    likes: finiteNumber(raw.likes),
+    shares: finiteNumber(raw.shares),
+    favorites: finiteNumber(raw.favorites),
     note: String(raw.note ?? '').trim().slice(0, 200),
   };
 }
@@ -66,6 +76,30 @@ function cardToItem(card = {}, note = '') {
     favorites: card.favorites,
     note,
   });
+}
+
+function readCount(item) {
+  const reads = finiteNumber(item?.reads);
+  if (reads != null) return reads;
+  return finiteNumber(item?.readers);
+}
+
+function median(values) {
+  const nums = values.filter(value => Number.isFinite(value)).sort((left, right) => left - right);
+  if (!nums.length) return null;
+  const mid = Math.floor(nums.length / 2);
+  if (nums.length % 2) return nums[mid];
+  return Math.round((nums[mid - 1] + nums[mid]) / 2);
+}
+
+function computeBaseline(items, windowDays) {
+  const list = Array.isArray(items) ? items : [];
+  return {
+    windowDays,
+    publishedCount: list.length,
+    medianReads: median(list.map(readCount)),
+    medianLikes: median(list.map(item => finiteNumber(item?.likes))),
+  };
 }
 
 function writeJsonAtomic(path, value) {
@@ -95,6 +129,105 @@ function clampDays(value) {
 function inWindow(card, cutoffMs) {
   const time = Date.parse(card?.publishedAt);
   return Number.isFinite(time) && time >= cutoffMs;
+}
+
+function shanghaiStamp(ms) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(ms));
+  const pick = type => parts.find(part => part.type === type)?.value ?? '';
+  return `${pick('year')}-${pick('month')}-${pick('day')} ${pick('hour')}:${pick('minute')}`;
+}
+
+function formatStat(value) {
+  return Number.isFinite(value) ? String(value) : '—';
+}
+
+function headingOf(entry) {
+  const line = String(entry ?? '').split('\n', 1)[0].trim();
+  const match = line.match(/^##\s+(.+?)\s*$/);
+  return match ? match[1] : '';
+}
+
+function normalizeLegacyEntry(block) {
+  const text = String(block ?? '').trim();
+  if (!text) return '';
+  if (text.startsWith('## ')) return clipText(text, MAX_LOG_ENTRY);
+  const pipe = text.match(PIPE_LINE);
+  const heading = pipe ? `${pipe[1]} ${pipe[2]}` : '历史记录';
+  return clipText(`## ${heading}\n${text}`, MAX_LOG_ENTRY);
+}
+
+function splitLooseBlocks(text) {
+  const blocks = [];
+  let current = [];
+  const flush = () => {
+    const block = current.join('\n').trim();
+    if (block) blocks.push(normalizeLegacyEntry(block));
+    current = [];
+  };
+  for (const line of String(text ?? '').split('\n')) {
+    if (PIPE_LINE.test(line.trim()) && current.some(item => item.trim())) flush();
+    current.push(line);
+  }
+  flush();
+  return blocks.filter(Boolean);
+}
+
+function splitLogEntries(markdown) {
+  const text = String(markdown ?? '').replace(/\r\n/g, '\n').trim();
+  if (!text) return [];
+  const matches = [...text.matchAll(/^## .+$/gm)];
+  if (!matches.length) return splitLooseBlocks(text);
+  const entries = [];
+  if (matches[0].index > 0) entries.push(...splitLooseBlocks(text.slice(0, matches[0].index)));
+  for (let index = 0; index < matches.length; index += 1) {
+    const start = matches[index].index;
+    const end = index + 1 < matches.length ? matches[index + 1].index : text.length;
+    const block = text.slice(start, end).trim();
+    if (block) entries.push(clipText(block, MAX_LOG_ENTRY));
+  }
+  return entries.filter(Boolean);
+}
+
+function renderLog(entries) {
+  return entries.length ? `${entries.join('\n\n')}\n` : '';
+}
+
+function normalizePoints(points) {
+  if (!Array.isArray(points) || points.length !== 3) return null;
+  const cleaned = points.map(point => String(point ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\d+[.、)\]]\s*/, '')
+    .slice(0, MAX_POINT));
+  if (cleaned.some(point => !point)) return null;
+  return cleaned;
+}
+
+function formatBaselineLine(baseline, windowDays) {
+  const days = clampDays(baseline?.windowDays ?? windowDays);
+  const count = baseline?.publishedCount;
+  const countText = Number.isFinite(count) ? `${count} 篇` : '篇数未知';
+  return `近 ${days} 天 ${countText}；阅读中位 ${formatStat(baseline?.medianReads)}；点赞中位 ${formatStat(baseline?.medianLikes)}`;
+}
+
+function renderStructuredEntry({ points, apply, baseline, windowDays, now }) {
+  return [
+    `## ${shanghaiStamp(now)}`,
+    '### 样本摘要',
+    `- ${formatBaselineLine(baseline, windowDays)}`,
+    '### 进化要点',
+    ...points.map((point, index) => `${index + 1}. ${point}`),
+    '### 本轮将如何落实',
+    `- ${apply}`,
+  ].join('\n');
 }
 
 /**
@@ -148,7 +281,21 @@ export function createArticleEvolutionStore(dataDir, { listPublished, now } = {}
     }).slice(0, MAX_ITEMS);
   }
 
-  function buildFromLive({ days = DEFAULT_LIVE_DAYS, notes = [], baseline = {}, source } = {}) {
+  function snapshotFromItems(items, { days, source, syncedAt, liveRefreshedAt }) {
+    const windowDays = clampDays(days);
+    const list = (Array.isArray(items) ? items : []).slice(0, MAX_ITEMS);
+    const payload = {
+      syncedAt: String(syncedAt ?? new Date(nowMs()).toISOString()),
+      windowDays,
+      baseline: computeBaseline(list, windowDays),
+      items: list,
+    };
+    if (source) payload.source = String(source).slice(0, 200);
+    if (liveRefreshedAt) payload.liveRefreshedAt = liveRefreshedAt;
+    return payload;
+  }
+
+  function buildFromLive({ days = DEFAULT_LIVE_DAYS, notes = [], source } = {}) {
     const windowDays = clampDays(days);
     const cards = liveCards({ days: windowDays });
     if (!cards.length) return null;
@@ -159,18 +306,16 @@ export function createArticleEvolutionStore(dataDir, { listPublished, now } = {}
       if (item.id) noteById.set(item.id, item.note);
       if (item.title) noteByTitle.set(item.title, item.note);
     }
-    return {
-      syncedAt: new Date().toISOString(),
-      source: String(source ?? `live:listWechatArticles pageType=published sort=published days=${windowDays}`).slice(0, 200),
-      windowDays,
-      baseline: baseline && typeof baseline === 'object' ? baseline : {},
-      items: cards.map(card => {
-        const id = String(card?.id ?? '').trim();
-        const title = String(card?.title ?? '').trim();
-        const note = noteById.get(id) || noteByTitle.get(title) || '';
-        return cardToItem(card, note);
-      }),
-    };
+    const items = cards.map(card => {
+      const id = String(card?.id ?? '').trim();
+      const title = String(card?.title ?? '').trim();
+      const note = noteById.get(id) || noteByTitle.get(title) || '';
+      return cardToItem(card, note);
+    });
+    return snapshotFromItems(items, {
+      days: windowDays,
+      source: source ?? `live:listWechatArticles pageType=published sort=published days=${windowDays}`,
+    });
   }
 
   function withLiveRefresh(published) {
@@ -178,17 +323,26 @@ export function createArticleEvolutionStore(dataDir, { listPublished, now } = {}
     if (!published || !Array.isArray(published.items) || !published.items.length) {
       return buildFromLive({
         days: windowDays,
-        baseline: published?.baseline,
+        notes: published?.items,
         source: published?.source,
-      }) ?? published ?? null;
+      }) ?? (published ?? null);
     }
     const items = refreshItemsWithLive(published.items, { days: windowDays });
     return {
-      ...published,
-      windowDays,
-      items,
-      liveRefreshedAt: new Date().toISOString(),
+      ...snapshotFromItems(items, {
+        days: windowDays,
+        source: published.source,
+        syncedAt: published.syncedAt,
+        liveRefreshedAt: new Date(nowMs()).toISOString(),
+      }),
     };
+  }
+
+  function readEvolutionLog() {
+    const raw = readText(logPath(), '');
+    const text = renderLog(splitLogEntries(raw).slice(-MAX_LOG_ENTRIES));
+    if (text !== raw && existsSync(logPath())) writeTextAtomic(logPath(), text);
+    return text;
   }
 
   function getMemory() {
@@ -198,7 +352,8 @@ export function createArticleEvolutionStore(dataDir, { listPublished, now } = {}
       path: 'DATA_DIR/article-evolution',
       publishedRecent: published,
       latestAnalysis: readText(analysisPath(), ''),
-      evolutionLog: readText(logPath(), ''),
+      evolutionLog: readEvolutionLog(),
+      evolutionLogLimit: MAX_LOG_ENTRIES,
       updatedAt: {
         publishedRecent: published?.liveRefreshedAt ?? published?.syncedAt ?? diskPublished?.syncedAt ?? null,
         latestAnalysis: fileMtimeIso(analysisPath()),
@@ -214,40 +369,35 @@ export function createArticleEvolutionStore(dataDir, { listPublished, now } = {}
       throw evolutionError('published-recent 需要 items 数组，或传 fromLive=true 由本机最近文章生成', 'INVALID_EVOLUTION');
     }
     const days = clampDays(input.days);
-    const baseline = input.baseline && typeof input.baseline === 'object' ? input.baseline : {};
     let payload;
     if (fromLive) {
       payload = buildFromLive({
         days,
         notes: hasItems ? input.items : [],
-        baseline,
         source: input.source ?? `live:listWechatArticles pageType=published sort=published days=${days}`,
       });
       if (!payload) throw evolutionError(`本机最近 ${days} 天暂无已发表文章，无法从 live 生成近作快照`, 'INVALID_EVOLUTION');
       if (input.syncedAt) payload.syncedAt = String(input.syncedAt);
     } else {
       const items = refreshItemsWithLive(input.items.slice(0, MAX_ITEMS), { days });
-      payload = {
-        syncedAt: String(input.syncedAt ?? new Date().toISOString()),
-        source: String(input.source ?? 'wechat_list_articles').slice(0, 200),
-        windowDays: days,
-        baseline,
-        items,
-        liveRefreshedAt: new Date().toISOString(),
-      };
+      payload = snapshotFromItems(items, {
+        days,
+        source: input.source ?? 'wechat_list_articles',
+        syncedAt: input.syncedAt,
+        liveRefreshedAt: new Date(nowMs()).toISOString(),
+      });
     }
     writeJsonAtomic(publishedPath(), payload);
     return payload;
   }
 
-  /** 采集完成后调用：用本机最近 days 天的文章覆盖近作快照，保留已有 note / baseline。 */
+  /** 采集完成后调用：用本机最近 days 天的文章覆盖近作快照，保留已有 note，并重算对照基准。 */
   function refreshPublishedFromLive({ days = DEFAULT_LIVE_DAYS } = {}) {
     const windowDays = clampDays(days);
     const existing = readJson(publishedPath(), null) || {};
     const payload = buildFromLive({
       days: windowDays,
       notes: existing.items || [],
-      baseline: existing.baseline || {},
       source: 'live:after-collect',
     });
     if (!payload) return null;
@@ -263,22 +413,49 @@ export function createArticleEvolutionStore(dataDir, { listPublished, now } = {}
   }
 
   function appendEvolutionLog(markdown) {
-    const entry = clipText(markdown, MAX_LOG_ENTRY).trim();
+    const entry = clipText(normalizeLegacyEntry(markdown), MAX_LOG_ENTRY).trim();
     if (!entry) throw evolutionError('evolution-log 追加内容不能为空', 'INVALID_EVOLUTION');
-    const existing = readText(logPath(), '');
-    let next = existing ? `${existing.replace(/\s+$/, '')}\n\n${entry}\n` : `${entry}\n`;
-    if (next.length > MAX_LOG_FILE) {
-      next = next.slice(next.length - MAX_LOG_FILE);
-      const cut = next.indexOf('\n## ');
-      if (cut > 0) next = next.slice(cut + 1);
+    const entries = splitLogEntries(readText(logPath(), ''));
+    const heading = headingOf(entry);
+    let replaced = false;
+    if (heading && heading !== '历史记录' && entries.length && headingOf(entries[entries.length - 1]) === heading) {
+      entries.pop();
+      replaced = true;
     }
-    writeTextAtomic(logPath(), next);
-    return { bytes: Buffer.byteLength(next, 'utf8'), appended: true };
+    entries.push(entry);
+    const kept = entries.slice(-MAX_LOG_ENTRIES);
+    const text = renderLog(kept);
+    writeTextAtomic(logPath(), text);
+    return {
+      bytes: Buffer.byteLength(text, 'utf8'),
+      appended: !replaced,
+      replaced,
+      kept: kept.length,
+      limit: MAX_LOG_ENTRIES,
+    };
   }
 
-  function saveAnalysisBundle({ latestAnalysis, logEntry } = {}) {
+  function saveAnalysisBundle({ latestAnalysis, logEntry, points, apply } = {}) {
+    let entry;
+    if (points != null) {
+      const normalized = normalizePoints(points);
+      if (!normalized) throw evolutionError('points 需要恰好 3 条非空要点', 'INVALID_EVOLUTION');
+      const action = String(apply ?? '').replace(/\s+/g, ' ').trim();
+      if (!action) throw evolutionError('apply 不能为空：写明本轮如何把要点写进正文', 'INVALID_EVOLUTION');
+      const published = withLiveRefresh(readJson(publishedPath(), null));
+      entry = renderStructuredEntry({
+        points: normalized,
+        apply: action.slice(0, MAX_APPLY),
+        baseline: published?.baseline,
+        windowDays: published?.windowDays,
+        now: nowMs(),
+      });
+    } else {
+      entry = String(logEntry ?? '');
+      if (!entry.trim()) throw evolutionError('进化日志需要恰好 3 条 points，或一段 logEntry', 'INVALID_EVOLUTION');
+    }
     const analysis = saveLatestAnalysis(latestAnalysis);
-    const log = appendEvolutionLog(logEntry);
+    const log = appendEvolutionLog(entry);
     return { analysis, log, memory: getMemory() };
   }
 

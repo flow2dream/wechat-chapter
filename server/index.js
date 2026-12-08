@@ -668,6 +668,8 @@ app.put('/api/wechat/evolution/analysis', (request, response) => {
     const result = articleEvolution.saveAnalysisBundle({
       latestAnalysis: request.body?.latestAnalysis ?? request.body?.markdown ?? '',
       logEntry: request.body?.logEntry ?? '',
+      points: request.body?.points,
+      apply: request.body?.apply ?? '',
     });
     return response.json({ ok: true, ...result });
   } catch (error) {

@@ -2525,17 +2525,41 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
   border-radius: var(--radius);
   background: var(--canvas);
 }
-.evolution-baseline strong { display: block; margin-bottom: 8px; color: var(--ink); font-size: 13px; font-weight: 500; }
-.evolution-baseline pre {
+.evolution-baseline > strong { display: block; margin-bottom: 8px; color: var(--ink); font-size: 13px; font-weight: 500; }
+.evolution-baseline-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
   margin: 0;
-  max-height: 180px;
-  overflow: auto;
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1.55;
-  white-space: pre-wrap;
 }
+.evolution-baseline-stats div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 72px;
+}
+.evolution-baseline-stats span {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.evolution-baseline-stats strong {
+  display: block;
+  margin: 0;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+.evolution-round {
+  margin-bottom: 12px;
+  padding: 4px 14px 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--canvas);
+}
+.evolution-round:last-child { margin-bottom: 0; }
+.evolution-round > :first-child { margin-top: 10px; }
 .evolution-table-wrap { margin-bottom: 0; }
 .evolution-table th:first-child { width: 42%; }
 .evolution-table td { height: auto; padding: 12px 14px; vertical-align: top; }
@@ -2585,6 +2609,15 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
   .agent-panel-meta { margin-left: 0; width: 100%; }
   .evolution-table th:nth-child(n+5),
   .evolution-table td:nth-child(n+5) { display: none; }
+}
+@media (max-width: 560px) {
+  .evolution-table th:nth-child(3),
+  .evolution-table td:nth-child(3),
+  .evolution-table th:nth-child(4),
+  .evolution-table td:nth-child(4) { display: table-cell; }
+  .evolution-table th:first-child { width: auto; }
+  .evolution-table td, .evolution-table th { white-space: nowrap; }
+  .evolution-table td:first-child, .evolution-table th:first-child { white-space: normal; }
 }
 .skill-download-block { display: flex; flex-direction: column; gap: 8px; margin: 0 0 14px; padding: 12px; border: 1px solid #e4ebe6; border-radius: 10px; background: #f7faf8; }
 .skill-download-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; }
