@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Check, ChevronLeft, Download, FileText, LayoutDashboard, Search, X } from 'lucide-react';
+import { Check, ChevronLeft, Download, FileText, LayoutDashboard, LoaderCircle, RefreshCw, Search, TrendingUp, X } from 'lucide-react';
 import './app.css';
 import frontendMeta from './version.json';
 import { App as CapApp } from '@capacitor/app';
@@ -16,6 +16,7 @@ const TABS = [
   ['articles', '文章', FileText],
   ['review', '审核', Check],
   ['collect', '采集', Download],
+  ['evolution', '进化', TrendingUp],
 ];
 
 async function api(path, options = {}) {
@@ -188,9 +189,12 @@ function LoginScreen({ onSuccess }) {
     }
   };
   return <form className="app-gate" onSubmit={submit}>
-    <div className="app-gate-copy">
-      <h1>稿序</h1>
-      <p>输入访问密码，查看阅读、文章和待审稿件。</p>
+    <div className="app-gate-top">
+      <div className="app-gate-logo">稿</div>
+      <div className="app-gate-copy">
+        <h1>稿序</h1>
+        <p>输入访问密码，查看阅读、文章和待审稿件。</p>
+      </div>
     </div>
     <div className="app-gate-form">
       <label className="app-field">访问密码
@@ -238,9 +242,9 @@ function LineChart({ caption, ariaLabel, series, valueLabel }) {
   >
     <figcaption className="app-kicker">{active ? `${chartLabel(active.day)} · ${valueLabel} ${formatCount(active.value)}` : caption}</figcaption>
     <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={ariaLabel}>
-      <path d={area} fill="rgba(59, 110, 245, 0.12)" />
-      <path d={line} fill="none" stroke="#3b6ef5" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
-      {active ? <circle cx={x(index)} cy={y(active.value)} r="4" fill="#3b6ef5" /> : null}
+      <path d={area} fill="var(--accent-soft)" />
+      <path d={line} fill="none" stroke="var(--accent)" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
+      {active ? <circle cx={x(index)} cy={y(active.value)} r="4.5" fill="var(--accent)" stroke="var(--card)" strokeWidth="2" /> : null}
     </svg>
     <div className="app-chart-axis"><span>{chartLabel(series[0].day)}</span><span>最高 {formatCount(max)}</span><span>{chartLabel(series.at(-1).day)}</span></div>
   </figure>;
@@ -274,8 +278,10 @@ function HomePage({ active, onOpen, onPending }) {
   return <Screen dock={empty ? <div className="app-dock">
     <button className="app-btn primary" type="button" onClick={() => onOpen('collect')}>去采集</button>
   </div> : null}>
-    <p className="app-kicker">累计阅读</p>
-    <p className="app-hero-value">{formatCount(reads)}</p>
+    <div className="app-hero">
+      <p className="app-kicker">累计阅读</p>
+      <p className="app-hero-value">{formatCount(reads)}</p>
+    </div>
     <div className="app-metrics two">
       <div className="app-metric"><strong>{formatCount(data.publishedArticles ?? 0)}</strong><span>文章</span></div>
       <div className="app-metric"><strong>{formatCount(data.recent?.articles ?? 0)}</strong><span>近 30 天</span></div>
@@ -864,6 +870,109 @@ function UpdatePage({ active, onBack, onLogout, onAuthError }) {
   </Screen>;
 }
 
+const EVOLUTION_TABS = [
+  { id: 'log', label: '措辞观察' },
+  { id: 'analysis', label: '本轮复盘' },
+  { id: 'published', label: '近作快照' },
+  { id: 'rules', label: '全局记忆' },
+];
+const RULE_SOURCE = { human: '人工', rejection: '拒稿', repeated: '连续出现' };
+const RULE_STATUS = { active: '生效', disabled: '停用', proposed: '待确认' };
+
+function evolutionRounds(markdown) {
+  const text = String(markdown || '').trim();
+  if (!text) return [];
+  const stamp = value => {
+    const heading = String(value).split('\n', 1)[0].replace(/^##\s+/, '');
+    const match = heading.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/);
+    return match ? Date.parse(`${match[1]}T${match[2]}:00+08:00`) : 0;
+  };
+  return text.split(/\n(?=## )/)
+    .map(part => part.trim())
+    .filter(Boolean)
+    .sort((left, right) => stamp(right) - stamp(left));
+}
+
+function EvolutionPage({ active, onOpenArticle }) {
+  const viewer = useImageViewer();
+  const [memory, setMemory] = useState(null);
+  const [section, setSection] = useState('log');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const load = () => {
+    setLoading(true);
+    setError('');
+    return api('/wechat/evolution')
+      .then(data => setMemory(data))
+      .catch(err => setError(err.message))
+      .finally(() => setLoading(false));
+  };
+  useEffect(() => { if (active) load(); }, [active]);
+  const published = memory?.publishedRecent ?? null;
+  const items = published?.items ?? [];
+  const rules = memory?.standingRules ?? [];
+  const analysis = memory?.latestAnalysis || '';
+  const logRounds = useMemo(() => evolutionRounds(memory?.evolutionLog || ''), [memory?.evolutionLog]);
+  const baseline = published?.baseline ?? {};
+  const windowDays = published?.windowDays || baseline.windowDays || 7;
+  const emptyAll = !loading && !error && !published && !rules.length && !analysis && !logRounds.length;
+  return <Screen>
+    <div className="app-evo-head">
+      <div>
+        <p className="app-kicker">进化日志</p>
+        <h2>写稿记忆</h2>
+      </div>
+      <button className="app-evo-refresh" type="button" onClick={load} disabled={loading}>
+        <RefreshCw size={14} className={loading ? 'spin' : ''} />刷新
+      </button>
+    </div>
+    <div className="app-segment" role="tablist" aria-label="进化日志分区">
+      {EVOLUTION_TABS.map(tab => (
+        <button key={tab.id} role="tab" aria-selected={section === tab.id} className={section === tab.id ? 'is-on' : ''} type="button" onClick={() => setSection(tab.id)}>{tab.label}</button>
+      ))}
+    </div>
+    {error ? <p className="app-error">{error}</p> : null}
+    {loading && !memory ? <p className="app-empty"><LoaderCircle size={18} className="spin" /> 正在读取进化日志…</p> : null}
+    {!loading && !error ? (emptyAll ? <div className="app-evo-empty">
+      <div className="app-evo-empty-icon"><TrendingUp size={24} /></div>
+      <strong>还没有进化日志</strong>
+      <p>写稿 Agent 完成近作落盘与表现复盘后，内容会出现在这里。</p>
+    </div> : section === 'log' ? (logRounds.length ? logRounds.map((round, index) => (
+      <div className="app-evo-round" key={`${index}:${round.slice(0, 40)}`}><Markdown text={round} onImage={viewer.onImage} /></div>
+    )) : <p className="app-note">还没有措辞观察。这里只留近作原句里的新问题。</p>)
+    : section === 'analysis' ? (analysis ? <div className="app-evo-round"><Markdown text={analysis} onImage={viewer.onImage} /></div> : <p className="app-note">本轮复盘尚未写入。</p>)
+    : section === 'published' ? (items.length ? <>
+      <div className="app-evo-baseline">
+        <div className="app-evo-baseline-title">对照基准</div>
+        <div className="app-evo-baseline-grid">
+          <div><span>时间窗</span><strong>近 {windowDays} 天</strong></div>
+          <div><span>篇数</span><strong>{formatCount(baseline.publishedCount ?? items.length)}</strong></div>
+          <div><span>阅读中位</span><strong>{formatCount(baseline.medianReads)}</strong></div>
+          <div><span>点赞中位</span><strong>{formatCount(baseline.medianLikes)}</strong></div>
+        </div>
+      </div>
+      <div className="app-list">
+        {items.map(item => <button key={item.id || item.title} className="app-row" type="button" onClick={() => item.id && onOpenArticle?.({ id: item.id, title: item.title })}>
+          <strong>{item.title || '无标题'}</strong>
+          <small>{formatWhen(item.publishedAt)}{item.note ? ` · ${item.note}` : ''}</small>
+          <em>{formatCount(item.reads ?? item.readers)}<i>阅读</i></em>
+        </button>)}
+      </div>
+    </> : <p className="app-note">近作快照尚未写入。</p>)
+    : (rules.length ? <div className="app-list">
+      {rules.map(rule => <article key={rule.id} className={`app-evo-rule is-${rule.status}`}>
+        <strong>{rule.text}</strong>
+        <small>
+          <span className={`app-evo-pill ${rule.status}`}>{RULE_STATUS[rule.status] || rule.status}</span>
+          <span>{RULE_SOURCE[rule.source] || '人工'}{rule.sourceNote ? ` · ${rule.sourceNote}` : ''}</span>
+        </small>
+      </article>)}
+    </div> : <p className="app-note">还没有全局记忆。</p>)) : null}
+    {section === 'log' && !loading && logRounds.length ? <p className="app-evo-meta">只保留最近 {memory?.evolutionLogLimit || 12} 轮，新的在前</p> : null}
+    {viewer.node}
+  </Screen>;
+}
+
 function AppShell({ onLogout, onAuthError }) {
   const known = id => TABS.some(([tabId]) => tabId === id) || id === 'update';
   const initial = known(window.location.hash.slice(1)) ? window.location.hash.slice(1) : 'home';
@@ -920,6 +1029,7 @@ function AppShell({ onLogout, onAuthError }) {
       {seen.has('articles') ? <div className={tab === 'articles' ? 'app-page' : 'app-page is-off'}><ArticlesPage active={tab === 'articles'} focus={focus} /></div> : null}
       {seen.has('review') ? <div className={tab === 'review' ? 'app-page' : 'app-page is-off'}><ReviewPage active={tab === 'review'} onPending={setPending} /></div> : null}
       {seen.has('collect') ? <div className={tab === 'collect' ? 'app-page' : 'app-page is-off'}><CollectPage active={tab === 'collect'} onOpenArticle={article => choose('articles', article, 'collect')} /></div> : null}
+      {seen.has('evolution') ? <div className={tab === 'evolution' ? 'app-page' : 'app-page is-off'}><EvolutionPage active={tab === 'evolution'} onOpenArticle={article => choose('articles', article, 'evolution')} /></div> : null}
       {seen.has('update') ? <div className={tab === 'update' ? 'app-page' : 'app-page is-off'}><UpdatePage active={tab === 'update'} onBack={() => choose('home')} onLogout={onLogout} onAuthError={onAuthError} /></div> : null}
     </main>
     <nav className="app-tabs" aria-label="App 导航" hidden={tab === 'update'}>
