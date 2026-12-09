@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Check, ChevronLeft, Download, FileText, LayoutDashboard, RefreshCw, Search } from 'lucide-react';
 import './app.css';
 import frontendMeta from './version.json';
+import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { installApk } from '@bangnote/apk-install';
 import { renderMarkdownHtml } from './markdown.js';
@@ -80,6 +81,23 @@ function ArticleRow({ item, onClick }) {
     <small>{item.author || '未署名'} · {formatWhen(item.publishedAt || item.createdAt)}</small>
     <em>{formatCount(item.reads)}</em>
   </button>;
+}
+
+function closeLayer(fallback) {
+  if (window.history.state?.appLayer) window.history.back();
+  else fallback();
+}
+
+function useLayer(open, close) {
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => {
+    if (!open) return undefined;
+    window.history.pushState({ appLayer: true }, '');
+    const onPop = () => closeRef.current();
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [open]);
 }
 
 function Screen({ children, dock = null }) {
@@ -169,6 +187,7 @@ function ArticlesPage() {
   const [total, setTotal] = useState(0);
   const [picked, setPicked] = useState(null);
   const [error, setError] = useState('');
+  useLayer(Boolean(picked), () => setPicked(null));
   const [ready, setReady] = useState(false);
   const [moreBusy, setMoreBusy] = useState(false);
   useEffect(() => {
@@ -201,7 +220,7 @@ function ArticlesPage() {
   };
   if (picked) {
     return <Screen>
-      <button className="app-back" type="button" onClick={() => setPicked(null)}><ChevronLeft size={18} />返回</button>
+      <button className="app-back" type="button" onClick={() => closeLayer(() => setPicked(null))}><ChevronLeft size={18} />返回</button>
       <h2>{picked.title || '无标题'}</h2>
       <p className="app-note">{picked.author || '未署名'} · {formatWhen(picked.publishedAt)}</p>
       <div className="app-metrics">
@@ -234,6 +253,7 @@ function ReviewPage() {
   const [status, setStatus] = useState('pending');
   const [data, setData] = useState({ items: [], counts: {} });
   const [openedId, setOpenedId] = useState('');
+  useLayer(Boolean(openedId), () => setOpenedId(''));
   const [covers, setCovers] = useState([]);
   const [cover, setCover] = useState('');
   const [note, setNote] = useState('');
@@ -259,7 +279,7 @@ function ReviewPage() {
     try {
       await api(path, { method: 'POST', body });
       if (success) setMessage(success);
-      setOpenedId('');
+      closeLayer(() => setOpenedId(''));
       await load();
     } catch (err) {
       setError(err.message);
@@ -277,7 +297,7 @@ function ReviewPage() {
       }
       await api(`/wechat/submissions/${selected.id}/approve`, { method: 'POST', body: {} });
       setMessage('已通过，写进草稿箱');
-      setOpenedId('');
+      closeLayer(() => setOpenedId(''));
       await load();
     } catch (err) {
       setError(err.message);
@@ -293,7 +313,7 @@ function ReviewPage() {
       <button className="app-btn" type="button" disabled={busy} onClick={() => run(`/wechat/submissions/${selected.id}/reopen`, {}, '已退回待审核')}>退回待审核</button>
     </div>;
     return <Screen dock={dock}>
-      <button className="app-back" type="button" onClick={() => setOpenedId('')}><ChevronLeft size={18} />返回</button>
+      <button className="app-back" type="button" onClick={() => closeLayer(() => setOpenedId(''))}><ChevronLeft size={18} />返回</button>
       <h2>{selected.article?.title || '无标题'}</h2>
       <p className="app-note">{selected.article?.author || '未署名'} · {formatWhen(selected.createdAt)}</p>
       {message ? <p className="app-success">{message}</p> : null}
@@ -498,6 +518,35 @@ function AppShell({ onLogout, onAuthError }) {
     const scroller = document.querySelector('.app-screen-scroll');
     if (scroller) scroller.scrollTop = 0;
   };
+  useEffect(() => {
+    const syncHash = () => {
+      const id = window.location.hash.slice(1);
+      setTab(TABS.some(([tabId]) => tabId === id) ? id : 'home');
+    };
+    window.addEventListener('hashchange', syncHash);
+    let removed = false;
+    let listener;
+    CapApp.addListener('backButton', () => {
+      if (window.history.state?.appLayer) {
+        window.history.back();
+        return;
+      }
+      const id = window.location.hash.slice(1);
+      if (id && id !== 'home') {
+        window.location.hash = 'home';
+        return;
+      }
+      CapApp.exitApp();
+    }).then(handle => {
+      listener = handle;
+      if (removed) handle.remove();
+    });
+    return () => {
+      removed = true;
+      window.removeEventListener('hashchange', syncHash);
+      listener?.remove();
+    };
+  }, []);
   const page = useMemo(() => {
     if (tab === 'articles') return <ArticlesPage />;
     if (tab === 'review') return <ReviewPage />;
