@@ -72,7 +72,7 @@ v3.0.0
 当 CI 不可用或需要本地验证时：
 
 ```bash
-# 1. 安装依赖（需要 Node 22+ 与 JDK 21）
+# 1. 安装依赖（需要 Node 24+ 与 JDK 21；@capacitor/cli@9 要求 Node >=24）
 npm ci
 
 # 2. 构建 App 前端 + 生成 Android 工程 + 同步版本号

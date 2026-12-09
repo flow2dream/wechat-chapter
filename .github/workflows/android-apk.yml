@@ -35,7 +35,8 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          # @capacitor/cli@9 声明 engines node >=24，必须用 Node 24 才能跑 cap add/sync
+          node-version: '24'
           cache: npm
 
       - name: Setup JDK 21
