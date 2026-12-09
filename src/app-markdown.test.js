@@ -10,6 +10,9 @@ test('app article body is rendered as markdown and stays inside the screen', () 
   assert.match(app, /renderMarkdownHtml/);
   assert.match(app, /className="app-markdown"/);
   assert.match(app, /<Markdown text=\{selected\.article\?\.content\}/);
+  assert.match(app, /<details className="app-fold">/);
+  assert.match(app, /写稿理由/);
+  assert.match(css, /text-align:\s*justify/);
   assert.match(app, /<Markdown text=\{picked\.summary\}/);
   assert.doesNotMatch(app, /plainText/);
   assert.doesNotMatch(app, /slice\(0,\s*700\)/);
