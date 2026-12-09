@@ -193,7 +193,7 @@ npm start        # http://127.0.0.1:3001
 
 ### `wechat_save_hypotheses`
 
-参数：`items`（数组）。每条含 `dimension`（`topic` / `framework` / `angle` / `opening` / `ending`）、`claim`（4–240 字）、`status`（`pending` / `supported` / `rejected`，默认 `pending`）、`evidenceArticleIds`、`confidence`、`nextCheckAt`。按 `id` 或同 `dimension` + 同 `claim` 合并，用于跨轮保存选题/框架假设。
+参数：`hypotheses`（数组）。每条含 `dimension`（`topic` / `framework` / `angle` / `opening` / `ending`）、`claim`（4–240 字）、`status`（`pending` / `supported` / `rejected`，默认 `pending`）、`evidenceArticleIds`、`confidence`、`nextCheckAt`。按 `id` 或同 `dimension` + 同 `claim` 合并，用于跨轮保存选题/框架假设。
 
 ### `wechat_propose_standing_rule`
 
