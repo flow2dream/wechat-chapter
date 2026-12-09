@@ -18,9 +18,10 @@
     "browser:install": "playwright install chromium"
   },
   "dependencies": {
+    "@bangnote/apk-install": "file:plugins/apk-install",
+    "@capacitor/app": "^9.0.2",
     "@e965/xlsx": "^0.20.3",
     "csv-parse": "^7.0.3",
-    "@bangnote/apk-install": "file:plugins/apk-install",
     "dompurify": "^3.4.17",
     "express": "^5.1.0",
     "lucide-react": "^0.468.0",
