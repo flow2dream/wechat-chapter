@@ -703,16 +703,23 @@ function CollectPage({ active, onOpenArticle }) {
     try { await saveSchedule(days, value); }
     catch { /* 错误已写在页面上 */ }
   };
+  useEffect(() => {
+    if (!message) return undefined;
+    const timer = setTimeout(() => setMessage(''), 3600);
+    return () => clearTimeout(timer);
+  }, [message]);
   const start = async () => {
     setBusy(true);
     setError('');
     setMessage('');
+    setState(current => current ? { ...current, collection: { ...(current.collection || {}), status: 'running', phase: current.collection?.phase || 'connecting' } } : current);
     try {
       const result = await api('/wechat/collect', { method: 'POST', body: { pageType: 'published', days } });
       setMessage(result.firstCollection ? '已开始采集全部历史' : `已开始采集最近 ${result.days || days} 天`);
       await load();
     } catch (err) {
       setError(err.message);
+      setState(current => current?.collection?.status === 'running' ? { ...current, collection: { ...current.collection, status: 'idle', phase: '' } } : current);
     } finally {
       setBusy(false);
     }
@@ -729,6 +736,9 @@ function CollectPage({ active, onOpenArticle }) {
     <p className="app-kicker">数据采集</p>
     <h2>{heading}</h2>
     <p className="app-note">{running ? `已发现 ${formatCount(collection?.items ?? 0)} 篇` : state?.loggedIn ? '登录会保留，下次不用再扫。' : '打开微信扫一扫。如果就是这部手机，先截图，再从相册识别。'}</p>
+    {message ? <p className="app-success">{message}</p> : null}
+    {error ? <p className="app-error">{error}</p> : null}
+    {collection?.error ? <p className="app-error">{collection.error}</p> : null}
     {state && !state.loggedIn ? <div className="app-qr">
       {qrUrl ? <img src={qrUrl} alt="公众号登录二维码" /> : <span>正在准备二维码…</span>}
       <span>确认登录后，这里会自动变成可以采集。</span>
@@ -754,9 +764,6 @@ function CollectPage({ active, onOpenArticle }) {
       </div>
       {!running ? <button className="app-text" type="button" disabled={busy} onClick={signOut}>退出采集登录</button> : null}
     </> : null}
-    {collection?.error ? <p className="app-error">{collection.error}</p> : null}
-    {message ? <p className="app-success">{message}</p> : null}
-    {error ? <p className="app-error">{error}</p> : null}
     <p className="app-kicker app-section">最近记录</p>
     <div className="app-list">
       {runs.length ? runs.map(run => {
