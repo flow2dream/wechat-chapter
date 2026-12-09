@@ -358,6 +358,38 @@ h3 { font-size: 16px; font-weight: 600; line-height: 1.4; }
   font-weight: 600;
 }
 .app-back:active { background: var(--accent-soft); }
+
+/* ---------- 详情页固定顶栏：长文滚动时不随内容上翻 ---------- */
+.app-detail-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: calc(8px + env(safe-area-inset-top)) 16px 8px;
+  margin: 0 -16px 12px;
+  background: var(--tabbar-bg);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-bottom: 1px solid var(--line);
+}
+.app-detail-bar .app-back {
+  margin: 0;
+  min-height: 34px;
+  padding: 0 8px;
+  flex: 0 0 auto;
+}
+.app-detail-bar-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .app-fold {
   margin-top: 14px;
   background: var(--card);
@@ -401,7 +433,8 @@ h3 { font-size: 16px; font-weight: 600; line-height: 1.4; }
   max-width: 100%;
   color: var(--body);
   font-size: 15px;
-  line-height: 1.75;
+  line-height: 1.85;
+  letter-spacing: 0.01em;
   overflow-wrap: break-word;
 }
 .app-markdown > :first-child { margin-top: 0; }
@@ -415,10 +448,22 @@ h3 { font-size: 16px; font-weight: 600; line-height: 1.4; }
   overflow-wrap: break-word;
   text-align: start;
 }
-.app-markdown h1,
-.app-markdown h2 { font-size: 17px; margin: 22px 0 8px; }
-.app-markdown h3,
-.app-markdown h4 { font-size: 15px; margin: 16px 0 8px; }
+.app-markdown h1 {
+  font-size: 21px;
+  margin: 26px 0 10px;
+  background: var(--brand);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.app-markdown h2 {
+  font-size: 17px;
+  margin: 22px 0 8px;
+  padding-left: 10px;
+  border-left: 3px solid var(--accent);
+}
+.app-markdown h3 { font-size: 15px; margin: 16px 0 8px; color: var(--accent); }
+.app-markdown h4 { font-size: 14px; margin: 14px 0 6px; color: var(--ink); }
 .app-markdown p,
 .app-markdown li,
 .app-markdown blockquote { text-align: justify; text-justify: inter-character; }
@@ -429,18 +474,28 @@ h3 { font-size: 16px; font-weight: 600; line-height: 1.4; }
 .app-markdown pre,
 .app-markdown table { margin: 8px 0 14px; }
 .app-markdown ul,
-.app-markdown ol { padding-left: 1.25em; }
+.app-markdown ol { padding-left: 1.4em; }
 .app-markdown li { margin: 6px 0; min-width: 0; overflow-wrap: break-word; }
-.app-markdown a { color: var(--accent); overflow-wrap: anywhere; font-weight: 500; }
+.app-markdown li::marker { color: var(--accent); }
+.app-markdown a {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+}
 .app-markdown img,
 .app-markdown video {
   display: block;
   width: auto;
   max-width: 100%;
   height: auto;
-  margin: 12px 0;
-  border-radius: var(--radius-xs);
+  margin: 14px 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
   background: var(--fill);
+  box-shadow: var(--shadow-xs);
 }
 .app-markdown img { cursor: pointer; }
 .app-markdown p > em:only-child {
@@ -454,12 +509,15 @@ h3 { font-size: 16px; font-weight: 600; line-height: 1.4; }
   max-width: 100%;
   margin-left: 0;
   margin-right: 0;
-  padding: 12px;
-  overflow: hidden;
-  border-radius: var(--radius-xs);
+  padding: 14px 16px;
+  overflow-x: auto;
+  border-radius: var(--radius-sm);
   background: var(--fill);
   border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
   white-space: pre-wrap;
+  -webkit-overflow-scrolling: touch;
+  tab-size: 2;
 }
 .app-markdown code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -480,17 +538,17 @@ h3 { font-size: 16px; font-weight: 600; line-height: 1.4; }
 .app-markdown td { text-align: start; }
 .app-markdown blockquote {
   margin-left: 0;
-  padding: 6px 0 6px 14px;
-  border-left: 3px solid var(--accent);
+  padding: 10px 14px;
+  border-left: 4px solid var(--accent);
   background: var(--accent-soft);
-  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   color: var(--body);
 }
 .app-markdown table {
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
-  border-radius: var(--radius-xs);
+  border-radius: var(--radius-sm);
   overflow: hidden;
 }
 .app-markdown th,
@@ -505,6 +563,13 @@ h3 { font-size: 16px; font-weight: 600; line-height: 1.4; }
   word-break: break-word;
 }
 .app-markdown th { font-weight: 700; background: var(--fill); color: var(--ink); }
+.app-markdown tbody tr:nth-child(even) { background: var(--fill); }
+.app-markdown hr {
+  border: 0;
+  height: 1px;
+  background: var(--line);
+  margin: 22px 0;
+}
 .app-markdown ul:has(.md-task-box),
 .app-markdown ol:has(.md-task-box) { list-style: none; padding-left: 0; }
 .app-markdown li:has(.md-task-box) { list-style: none; }
