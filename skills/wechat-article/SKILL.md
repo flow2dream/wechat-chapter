@@ -175,7 +175,7 @@ description: >-
 - 正文必须遵守全部 `status=active` 的全局记忆。`proposed` 还没生效，不要当成已经通过
 - Agent **不能**改写、停用或覆盖 `standing-rules.json`。最多 `wechat_propose_standing_rule` 提议一条
 - **选题和框架结论写进 `latestAnalysis` 与 `hypotheses`，不要塞进 `points`**；服务端 `points` 只收措辞观察
-- 每轮复盘后调用 `wechat_save_hypotheses`：`dimension` 用 `topic` 或 `framework`（需要时可用 `angle` / `opening` / `ending`），`claim` 写一句可验证的判断，`evidenceArticleIds` 放支撑文章 id；验证过的标 `supported`，被数据否掉的标 `rejected`。不要只写在 `latestAnalysis` 里
+- 每轮复盘后调用 `wechat_save_hypotheses`：**参数名是 `hypotheses`（数组），不是 `items`**。每条包含 `dimension`（`topic` 或 `framework`，需要时可用 `angle` / `opening` / `ending`）、`claim`（4–240 字可验证判断）、`evidenceArticleIds`、`status`（`pending` / `supported` / `rejected`）；同 `dimension` + 同 `claim` 会自动合并。验证过的标 `supported`，被数据否掉的标 `rejected`。不要只写在 `latestAnalysis` 里
 - `cohorts` 是唯一统计口径。不要用账号总阅读量、总篇数或自己手算的中位数去替代它
 - 只有 `note` 解析不准时才调用 `wechat_save_article_features` 纠正个别字段；正常情况不要整批重写
 - 同一选题或框架规律连续 **≥2 轮**出现时，用 `wechat_propose_standing_rule` 提议一条（`source=repeated`，`sourceNote` 写清规律与出现轮次），等人确认后才生效
