@@ -680,6 +680,7 @@ app.put('/api/wechat/evolution/analysis', (request, response) => {
       logEntry: request.body?.logEntry ?? '',
       points: request.body?.points,
       apply: request.body?.apply ?? '',
+      hypotheses: request.body?.hypotheses,
     });
     return response.json({ ok: true, ...result });
   } catch (error) {

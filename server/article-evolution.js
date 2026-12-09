@@ -38,6 +38,39 @@ const NOTE_FEATURE_KEYS = {
   开篇: 'opening', opening: 'opening',
   结尾: 'ending', ending: 'ending',
 };
+// 选题/框架的受控词表：把自由文本收成稳定分组，避免「工具更新」和「AI 工具更新」被拆开。
+const TOPIC_RULES = [
+  ['工具更新', /工具|产品|模型|插件|版本|功能|更新|升级/],
+  ['行业事件', /行业|公司|厂商|融资|政策|事件|新闻|收购|发布会/],
+  ['方法效率', /方法|效率|流程|技巧|自动化|工作流|提示词|模板/],
+  ['案例复盘', /案例|复盘|实测|经验|踩坑/],
+  ['观点判断', /观点|判断|趋势|预测|看法|评论/],
+];
+const TOPIC_VALUES = [...TOPIC_RULES.map(([name]) => name), '其他'];
+const FRAMEWORKS = ['问题-方案-清单', '时间线-影响-动作', '对比-取舍-建议', '案例-拆解-复用'];
+const FRAMEWORK_VALUES = [...FRAMEWORKS, '其他'];
+
+function canonicalTopic(value) {
+  const text = String(value ?? '').replace(/[—–－~～]/g, '-').replace(/\s+/g, '').trim();
+  if (!text) return '';
+  if (text === '待定') return '待定';
+  const hit = TOPIC_RULES.find(([, pattern]) => pattern.test(text));
+  return hit ? hit[0] : '其他';
+}
+
+function canonicalFramework(value) {
+  const text = String(value ?? '').replace(/[—–－~～]/g, '-').replace(/\s+/g, '').trim();
+  if (!text) return '';
+  if (text === '待定') return '待定';
+  if (FRAMEWORKS.includes(text)) return text;
+  let best = '';
+  let bestScore = 0;
+  for (const name of FRAMEWORKS) {
+    const score = name.split('-').filter(token => text.includes(token)).length;
+    if (score > bestScore) { best = name; bestScore = score; }
+  }
+  return best || '其他';
+}
 const PIPE_LINE = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})\s*\|/;
 
 function evolutionError(message, code = 'INVALID_EVOLUTION') {
@@ -119,6 +152,7 @@ function computeBaseline(items, windowDays) {
   const list = Array.isArray(items) ? items : [];
   return {
     windowDays,
+    basis: 'total',
     publishedCount: list.length,
     medianReads: median(list.map(readCount)),
     medianLikes: median(list.map(item => finiteNumber(item?.likes))),
@@ -459,6 +493,8 @@ function parseNoteFeatures(note) {
   }
   // 兼容旧 note：没有标签时把整句当题材，至少在 cohort 里可见。
   if (!hits) features.topic = text.slice(0, MAX_FEATURE_VALUE);
+  features.topic = canonicalTopic(features.topic);
+  features.framework = canonicalFramework(features.framework);
   return features;
 }
 
@@ -473,6 +509,8 @@ function normalizeFeatureInput(raw = {}) {
   };
   if (!feature.id && !feature.title) throw evolutionError('每条特征至少要有 id 或 title', 'INVALID_EVOLUTION');
   for (const key of FEATURE_DIMENSIONS) feature[key] = normalizeFeatureValue(raw[key]);
+  feature.topic = canonicalTopic(feature.topic);
+  feature.framework = canonicalFramework(feature.framework);
   const filled = FEATURE_DIMENSIONS.filter(key => feature[key]).length;
   const confidence = finiteNumber(raw.confidence);
   feature.confidence = confidence == null
@@ -565,6 +603,7 @@ function buildCohortReport(rows) {
     metric: 'reads@24h > 72h > total',
     basis,
     basisCount: cohortRows.length,
+    taxonomy: { topics: TOPIC_VALUES, frameworks: FRAMEWORK_VALUES },
     coverage: {
       total: rows.length,
       featured: rows.filter(row => row.featureCount > 0).length,
@@ -1052,7 +1091,12 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     };
   }
 
-  function saveAnalysisBundle({ latestAnalysis, logEntry, points, apply } = {}) {
+  function saveAnalysisBundle({ latestAnalysis, logEntry, points, apply, hypotheses } = {}) {
+    const analysisText = clipText(latestAnalysis, MAX_ANALYSIS).trim();
+    if (!analysisText) throw evolutionError('latest-analysis 不能为空', 'INVALID_EVOLUTION');
+    if (hypotheses != null && !Array.isArray(hypotheses)) {
+      throw evolutionError('hypotheses 需要数组', 'INVALID_EVOLUTION');
+    }
     let entry;
     if (points != null) {
       const normalized = normalizePoints(points, readStandingRules());
@@ -1071,9 +1115,19 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
       entry = String(logEntry ?? '');
       if (!entry.trim()) throw evolutionError('进化日志需要恰好 3 条 points，或一段 logEntry', 'INVALID_EVOLUTION');
     }
-    const analysis = saveLatestAnalysis(latestAnalysis);
+    if (points != null && hypotheses == null) {
+      const pending = readHypotheses().filter(hypothesis => hypothesis.status === 'pending');
+      if (pending.length) {
+        throw evolutionError(
+          `本轮有 ${pending.length} 条待验证假设，请把复核结果放进 hypotheses（可继续标 pending）再保存复盘`,
+          'HYPOTHESES_REQUIRED',
+        );
+      }
+    }
+    const savedHypotheses = hypotheses == null ? null : saveHypotheses(hypotheses);
+    const analysis = saveLatestAnalysis(analysisText);
     const log = appendEvolutionLog(entry);
-    return { analysis, log, memory: getMemory() };
+    return { analysis, log, hypotheses: savedHypotheses, memory: getMemory() };
   }
 
   return {

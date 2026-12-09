@@ -185,7 +185,7 @@ npm start        # http://127.0.0.1:3001
 
 ### `wechat_save_evolution_analysis`
 
-参数：`latestAnalysis`、`points`（恰好 3 条）、`apply`。每条 `points` 写成 `《近作标题》「一句原文」这句的问题以及本篇怎么换说法`。覆盖本轮复盘，并由服务端生成一节措辞观察（含当前近作篇数和中位数）。与已生效全局记忆或技能里已经规定的结构重复时会拒绝。日志只保留最近 12 轮。`logEntry` 仅兼容旧调用，传入 `points` 时忽略。
+参数：`latestAnalysis`、`points`（恰好 3 条）、`apply`、可选的 `hypotheses`（已有 pending 假设时必填，可只带 id + 状态）。每条 `points` 写成 `《近作标题》「一句原文」这句的问题以及本篇怎么换说法`。覆盖本轮复盘，并由服务端生成一节措辞观察（含当前近作篇数和中位数）。与已生效全局记忆或技能里已经规定的结构重复时会拒绝。日志只保留最近 12 轮。`logEntry` 仅兼容旧调用，传入 `points` 时忽略。
 
 ### `wechat_save_article_features`
 

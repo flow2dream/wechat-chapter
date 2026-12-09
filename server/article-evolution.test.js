@@ -377,6 +377,7 @@ test('结构化 note 解析成选题/框架，并按 24h 阅读做 cohort 统计
     assert.equal(memory.cohorts.coverage.at24h, 3);
     assert.equal(memory.cohorts.basis, '24h');
     assert.equal(memory.cohorts.basisCount, 3);
+    assert.equal(memory.publishedRecent.baseline.basis, 'total');
     const topic = memory.cohorts.dimensions.topic.groups.find(group => group.value === '工具更新');
     assert.equal(topic.count, 2);
     assert.equal(topic.medianReads, 525);
@@ -522,6 +523,61 @@ test('假设台账按 id 或同 claim 合并，状态可更新也可删除', () 
     store.deleteHypothesis(id);
     assert.equal(store.getMemory().hypotheses.length, 2);
     assert.throws(() => store.saveHypotheses([{ dimension: 'topic', claim: '短' }]), /4 到 240 字/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('选题和框架的自由文本会收成受控词表', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-taxonomy-'));
+  try {
+    const items = [
+      { id: 't1', title: 'A', publishedAt: isoDaysAgo(1), reads: 300, note: '选题:AI 编程工具更新；框架:问题 — 方案 — 清单' },
+      { id: 't2', title: 'B', publishedAt: isoDaysAgo(2), reads: 200, note: '选题:工具升级；框架:问题-方案-清单' },
+      { id: 't3', title: 'C', publishedAt: isoDaysAgo(3), reads: 100, note: '选题:随便写点什么；框架:故事-冲突-转折' },
+    ];
+    const store = createArticleEvolutionStore(dir, {
+      now: () => FIXED_NOW,
+      listPublished: () => ({ items }),
+      listSnapshots: () => [],
+    });
+    store.savePublishedRecent({ fromLive: true, days: 7, items: items.map(({ id, title, note }) => ({ id, title, note })) });
+    const memory = store.getMemory();
+    assert.equal(memory.features.find(feature => feature.id === 't1').topic, '工具更新');
+    assert.equal(memory.features.find(feature => feature.id === 't2').topic, '工具更新');
+    assert.equal(memory.features.find(feature => feature.id === 't3').topic, '其他');
+    assert.equal(memory.features.find(feature => feature.id === 't1').framework, '问题-方案-清单');
+    assert.equal(memory.features.find(feature => feature.id === 't3').framework, '其他');
+    const topic = memory.cohorts.dimensions.topic.groups.find(group => group.value === '工具更新');
+    assert.equal(topic.count, 2);
+    assert.ok(memory.cohorts.taxonomy.topics.includes('工具更新'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('有 pending 假设时，保存复盘必须带回 hypotheses', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-gate-'));
+  try {
+    const store = createArticleEvolutionStore(dir, { now: () => FIXED_NOW });
+    store.saveHypotheses([{ dimension: 'topic', claim: '工具更新比案例复盘阅读更高', status: 'pending' }]);
+    const bundle = {
+      latestAnalysis: '# 近作表现复盘\n- 本轮结论',
+      points: [
+        '《样例 A》「这意味着新阶段」先下判断，本篇改成具体发布事实',
+        '《样例 B》「不难发现」没有主体，本篇写清是谁',
+        '《样例 C》「值得注意的是」转折空，本篇接一个动作',
+      ],
+      apply: '开篇改成发布事实',
+    };
+    assert.throws(() => store.saveAnalysisBundle(bundle), /待验证假设/);
+    const result = store.saveAnalysisBundle({
+      ...bundle,
+      hypotheses: [{ dimension: 'topic', claim: '工具更新比案例复盘阅读更高', status: 'supported' }],
+    });
+    assert.equal(result.hypotheses[0].status, 'supported');
+    assert.match(store.getMemory().latestAnalysis, /本轮结论/);
+    assert.equal(store.getMemory().hypotheses[0].status, 'supported');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

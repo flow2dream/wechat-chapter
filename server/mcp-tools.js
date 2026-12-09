@@ -576,7 +576,7 @@ export const mcpTools = [
   },
   {
     name: 'wechat_save_evolution_analysis',
-    description: '把本轮复盘写入线上数据盘：覆盖 latest-analysis.md，并用 points（恰好 3 条措辞观察）和 apply 生成一节日志。选题归因、框架归因和跨轮假设台账写进 latestAnalysis；points 只写语言文字上的新问题，每条必须带《近作标题》和「一句原文」。与已生效全局记忆或技能里的六段式重复会被拒绝。日志只保留最近 12 轮。未完成不得开写正文。',
+    description: '把本轮复盘写入线上数据盘：覆盖 latest-analysis.md，并用 points（恰好 3 条措辞观察）和 apply 生成一节日志。选题归因、框架归因和跨轮假设台账写进 latestAnalysis；points 只写语言文字上的新问题，每条必须带《近作标题》和「一句原文」。如果已有 pending 假设，必须同时传 hypotheses 写回复核结果（可继续保持 pending）。与已生效全局记忆或技能里的六段式重复会被拒绝。日志只保留最近 12 轮。未完成不得开写正文。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -589,6 +589,23 @@ export const mcpTools = [
           description: '恰好 3 条措辞观察。每条写成：《近作标题》「原文一句」这句的问题以及本篇怎么换说法',
         },
         apply: { type: 'string', description: '本轮如何把这 3 条写进正文，一句即可' },
+        hypotheses: {
+          type: 'array',
+          description: '本轮复核后的假设台账。已有 pending 假设时必填；可只传 id + 要改的字段。新假设需要 dimension + claim',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', description: '已有假设的 id；新假设留空' },
+              dimension: { type: 'string', enum: ['topic', 'framework', 'angle', 'opening', 'ending', 'wording'] },
+              claim: { type: 'string', description: '4-240 字的可验证判断' },
+              status: { type: 'string', enum: ['pending', 'supported', 'rejected'] },
+              evidenceArticleIds: { type: 'array', items: { type: 'string' } },
+              confidence: { type: 'number', description: '0-1' },
+              nextCheckAt: { type: 'string' },
+            },
+            additionalProperties: false,
+          },
+        },
         logEntry: { type: 'string', description: '仅兼容旧调用。传入 points 时忽略，不要再用它写长文或账号总阅读量' },
       },
       required: ['latestAnalysis', 'points', 'apply'],
@@ -598,6 +615,7 @@ export const mcpTools = [
       latestAnalysis: String(args.latestAnalysis ?? ''),
       points: args.points,
       apply: args.apply == null ? '' : String(args.apply),
+      hypotheses: args.hypotheses,
       logEntry: args.logEntry == null ? '' : String(args.logEntry),
     })),
   },
