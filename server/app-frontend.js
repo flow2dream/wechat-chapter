@@ -245,12 +245,56 @@ export function createAppFrontendService({
     return value;
   }
 
-  async function androidFile() {
+  function apkCachePath(pack) {
+    return join(dataDir, 'android-download', `${safeApkFilename(pack.tag).replace(/\.apk$/i, '')}-${pack.name}`);
+  }
+
+  // 只看磁盘缓存，不下载。命中返回文件信息，未命中返回 null。
+  // 路由用它判断能否直接 response.download，避免被全量下载阻塞住首字节。
+  async function androidCachedFile() {
     const pack = await androidPackage();
-    const dest = join(dataDir, 'android-download', `${safeApkFilename(pack.tag).replace(/\.apk$/i, '')}-${pack.name}`);
+    const dest = apkCachePath(pack);
     try {
       if (await fileIsCompleteZip(dest)) return { path: dest, name: pack.name, tag: pack.tag };
     } catch { /* 还没有缓存 */ }
+    return null;
+  }
+
+  // 返回第一份可读的上游响应（不读 body），交给路由直接流式转发，首字节即刻下发。
+  async function openAndroidStream() {
+    const pack = await androidPackage();
+    const response = await openReleaseAsset(pack.mirrors, fetchImpl);
+    return { response, name: pack.name, tag: pack.tag };
+  }
+
+  // 后台并发去重预热：把完整校验过的安装包落盘，下次请求直接命中缓存。
+  // 失败只记日志，不抛错——预热是优化，不该影响当前请求。
+  function ensureCached() {
+    if (cacheJob) return cacheJob;
+    cacheJob = (async () => {
+      try {
+        const pack = await androidPackage();
+        const dest = apkCachePath(pack);
+        try {
+          if (await fileIsCompleteZip(dest)) return { path: dest, cached: true };
+        } catch { /* 需要下载 */ }
+        await saveCompleteReleaseAsset({ urls: pack.mirrors, destPath: dest, fetchImpl });
+        return { path: dest, cached: false };
+      } catch (error) {
+        push(`预热安装包缓存失败：${error.message || error}`);
+        return null;
+      } finally {
+        cacheJob = null;
+      }
+    })();
+    return cacheJob;
+  }
+
+  async function androidFile() {
+    const cached = await androidCachedFile();
+    if (cached) return cached;
+    const pack = await androidPackage();
+    const dest = apkCachePath(pack);
     await saveCompleteReleaseAsset({ urls: pack.mirrors, destPath: dest, fetchImpl });
     return { path: dest, name: pack.name, tag: pack.tag };
   }
@@ -260,6 +304,19 @@ export function createAppFrontendService({
       const remote = await fetchLatestAppRelease({ repo, token, fetchImpl });
       job = { remote, checkedAt: new Date().toISOString(), error: '' };
       push(`已读取 Release ${remote.tag}`);
+      // 顺手把安装包元数据塞进缓存，并后台预热 APK：用户随后点「更新」时尽量命中缓存，秒下。
+      if (remote.apkUrl) {
+        packageCache = {
+          at: Date.now(),
+          value: {
+            url: remote.apkUrl,
+            name: safeApkFilename(remote.apkName),
+            tag: remote.tag,
+            mirrors: assetMirrors(remote.apkUrl),
+          },
+        };
+        ensureCached();
+      }
       return snapshot();
     } catch (error) {
       job = { ...job, error: error.message || '检查失败' };
@@ -267,5 +324,5 @@ export function createAppFrontendService({
     }
   }
 
-  return { snapshot, check, androidPackage, androidFile };
+  return { snapshot, check, androidPackage, androidFile, androidCachedFile, openAndroidStream, ensureCached };
 }

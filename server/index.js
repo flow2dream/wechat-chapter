@@ -4,6 +4,7 @@ import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { store } from './store.js';
 import { createLogger } from './app-logger.js';
@@ -1265,16 +1266,36 @@ app.delete('/mcp', mcpHandler);
 
 app.get('/download/android', async (_request, response) => {
   try {
-    const file = await appFrontend.androidFile();
-    response.download(file.path, file.name, {
-      headers: {
-        'Content-Type': 'application/vnd.android.package-archive',
-        'Cache-Control': 'private, max-age=3600',
-      },
-    }, error => {
-      if (!error || response.headersSent) return;
-      response.status(500).type('text/plain').send(error.message || '暂时无法下载安装包');
+    // 命中本地缓存：直接下发完整校验过的安装包。
+    const cached = await appFrontend.androidCachedFile();
+    if (cached) {
+      response.download(cached.path, cached.name, {
+        headers: {
+          'Content-Type': 'application/vnd.android.package-archive',
+          'Cache-Control': 'private, max-age=3600',
+        },
+      }, error => {
+        if (!error || response.headersSent) return;
+        response.status(500).type('text/plain').send(error.message || '暂时无法下载安装包');
+      });
+      return;
+    }
+    // 缓存未命中：拿到上游响应后立刻流式转发，首字节立即下发，手机端马上能看到下载进度，
+    // 而不是等服务器把整个 APK 下完（之前会卡在「正在更新…」直到超时）。
+    const { response: upstream, name } = await appFrontend.openAndroidStream();
+    const length = upstream.headers.get('content-length');
+    response.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    response.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+    response.setHeader('Cache-Control', 'private, max-age=3600');
+    if (length) response.setHeader('Content-Length', length);
+    const stream = Readable.fromWeb(upstream.body);
+    stream.on('error', () => {
+      if (!response.headersSent) response.status(502).type('text/plain').send('下载中断');
+      else response.end();
     });
+    stream.pipe(response);
+    // 后台并发预热：把完整校验过的安装包落盘，下次请求直接命中本地文件。
+    appFrontend.ensureCached();
   } catch (error) {
     if (response.headersSent) return;
     const status = error.code === 'APP_DOWNLOAD_MISSING' ? 404 : 502;

@@ -188,6 +188,108 @@ test('openReleaseAsset uses the next mirror when the first download fails', asyn
   assert.equal(await response.text(), 'apk-bytes');
 });
 
+test('androidPackage mirrors github apk urls through gh-proxy.com first', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'apk-mirror-'));
+  try {
+    const service = createAppFrontendService({
+      dataDir: join(root, 'data'),
+      fetchImpl: async () => new Response(JSON.stringify({
+        tag_name: 'v2.1.91',
+        name: 'v2.1.91',
+        assets: [{ name: 'wechat-chapter.apk', browser_download_url: 'https://github.com/flow2dream/wechat-chapter/releases/download/v2.1.91/wechat-chapter.apk' }],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    });
+    const pack = await service.androidPackage();
+    assert.ok(pack.mirrors[0].startsWith('https://gh-proxy.com/'));
+    assert.ok(pack.mirrors.some(m => m.startsWith('https://ghproxy.net/')));
+    assert.ok(pack.mirrors.includes('https://github.com/flow2dream/wechat-chapter/releases/download/v2.1.91/wechat-chapter.apk'));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('androidCachedFile is null on a cold cache and resolves after ensureCached', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'apk-cold-'));
+  try {
+    const service = createAppFrontendService({
+      dataDir: join(root, 'data'),
+      fetchImpl: async url => {
+        if (String(url).includes('app.apk')) {
+          return new Response(TINY_ZIP, { status: 200, headers: { 'content-length': String(TINY_ZIP.length) } });
+        }
+        return releaseResponse('v2.1.72');
+      },
+    });
+    assert.equal(await service.androidCachedFile(), null);
+    const warmed = await service.ensureCached();
+    assert.ok(warmed?.path);
+    const cached = await service.androidCachedFile();
+    assert.ok(cached);
+    assert.equal(cached.name, 'wechat-chapter.apk');
+    assert.equal(isCompleteZip(readFileSync(cached.path)), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('ensureCached deduplicates concurrent warm-up downloads', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'apk-dedup-'));
+  let downloads = 0;
+  let gate;
+  const gatePromise = new Promise(resolve => { gate = resolve; });
+  try {
+    const service = createAppFrontendService({
+      dataDir: join(root, 'data'),
+      fetchImpl: async url => {
+        if (String(url).includes('app.apk')) {
+          downloads += 1;
+          await gatePromise;
+          return new Response(TINY_ZIP, { status: 200, headers: { 'content-length': String(TINY_ZIP.length) } });
+        }
+        return releaseResponse('v2.1.72');
+      },
+    });
+    const a = service.ensureCached();
+    const b = service.ensureCached();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    gate();
+    await Promise.all([a, b]);
+    assert.equal(downloads, 1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('openAndroidStream returns the upstream response without buffering the body', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'apk-stream-'));
+  try {
+    const service = createAppFrontendService({
+      dataDir: join(root, 'data'),
+      fetchImpl: async url => {
+        if (String(url).includes('app.apk')) {
+          const body = new ReadableStream({
+            start(controller) {
+              controller.enqueue(TINY_ZIP);
+              controller.close();
+            },
+          });
+          return new Response(body, { status: 200, headers: { 'content-length': String(TINY_ZIP.length) } });
+        }
+        return releaseResponse('v2.1.72');
+      },
+    });
+    const { response, name } = await service.openAndroidStream();
+    assert.equal(name, 'wechat-chapter.apk');
+    assert.equal(response.status, 200);
+    // body 未被消费：路由才能把它原样 pipe 给客户端，首字节立即下发。
+    assert.equal(response.body?.locked, false);
+    const bytes = await response.arrayBuffer();
+    assert.equal(Buffer.from(bytes).equals(TINY_ZIP), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('web console and app frontend do not share page modules', () => {
   const web = readFileSync(new URL('../src/main.jsx', import.meta.url), 'utf8');
   const app = readFileSync(new URL('../src/app/main.jsx', import.meta.url), 'utf8');
