@@ -34,6 +34,15 @@ async function api(path, options = {}) {
   return data;
 }
 
+async function fetchBlobUrl(path) {
+  const response = await fetch(resolveApiUrl(path), {
+    credentials: 'include',
+    headers: { ...authHeaders() },
+  });
+  if (!response.ok) throw new Error('二维码还没准备好');
+  return URL.createObjectURL(await response.blob());
+}
+
 function formatWhen(value) {
   const date = new Date(value || '');
   if (Number.isNaN(date.getTime())) return '暂无';
@@ -226,7 +235,7 @@ function HomePage({ active, onOpen, onPending }) {
     </button> : null}
     {empty ? <div className="app-empty-card">
       <strong>还没有文章</strong>
-      <p>先在网页完成公众号扫码，再回到这里开始采集。文章和阅读数会出现在概览里。</p>
+      <p>到采集页用微信扫码登录，再开始采集。文章和阅读数会出现在概览里。</p>
     </div> : recent.length ? <>
       <p className="app-kicker app-section">最近文章</p>
       <div className="app-list">
@@ -493,16 +502,67 @@ function CollectPage({ active }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [qrUrl, setQrUrl] = useState('');
+  const openedRef = useRef(false);
   const load = () => Promise.all([
     api('/wechat/browser/status').then(setState).catch(err => setError(err.message)),
     api('/wechat/sync-runs?limit=4').then(data => setRuns(Array.isArray(data) ? data : (data.items || []))).catch(() => {}),
   ]);
+  const openLogin = async () => {
+    setBusy(true);
+    setError('');
+    try { setState(await api('/wechat/browser/open', { method: 'POST' })); }
+    catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  };
+  const reloadQr = async () => {
+    setBusy(true);
+    setError('');
+    try { setState(await api('/wechat/browser/reload', { method: 'POST' })); }
+    catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  };
+  const signOut = async () => {
+    setBusy(true);
+    setError('');
+    try { setState(await api('/wechat/browser/signout', { method: 'POST' })); }
+    catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  };
   useEffect(() => { if (active) load(); }, [active]);
   useEffect(() => {
-    if (!active || state?.collection?.status !== 'running') return undefined;
+    if (!active || !state || state.loggedIn || state.open || openedRef.current) return undefined;
+    openedRef.current = true;
+    openLogin();
+    return undefined;
+  }, [active, state?.loggedIn, state?.open]);
+  useEffect(() => {
+    if (!active) return undefined;
+    const shouldPoll = state?.collection?.status === 'running' || (state && !state.loggedIn);
+    if (!shouldPoll) return undefined;
     const timer = setInterval(load, 2000);
     return () => clearInterval(timer);
-  }, [active, state?.collection?.status]);
+  }, [active, state?.loggedIn, state?.collection?.status]);
+  useEffect(() => {
+    if (!active || !state?.qrAvailable) {
+      setQrUrl(previous => {
+        if (previous) URL.revokeObjectURL(previous);
+        return previous ? '' : previous;
+      });
+      return undefined;
+    }
+    let stopped = false;
+    fetchBlobUrl(`/api/wechat/browser/qr?ts=${state.qrVersion || 0}`)
+      .then(url => {
+        if (stopped) { URL.revokeObjectURL(url); return; }
+        setQrUrl(previous => {
+          if (previous) URL.revokeObjectURL(previous);
+          return url;
+        });
+      })
+      .catch(() => {});
+    return () => { stopped = true; };
+  }, [active, state?.qrAvailable, state?.qrVersion]);
   const start = async () => {
     setBusy(true);
     setError('');
@@ -519,25 +579,34 @@ function CollectPage({ active }) {
   };
   const collection = state?.collection;
   const running = collection?.status === 'running';
-  const statusLabel = { idle: '空闲', running: '正在采集', succeeded: '已完成', failed: '失败' }[collection?.status] || '空闲';
   const phase = COLLECT_PHASE[collection?.phase] || (running ? '进行中' : '等待');
+  const heading = running ? phase : !state ? '正在读取' : state.loggedIn ? (collection?.status === 'failed' ? '采集失败' : collection?.status === 'succeeded' ? '采集完成' : '可以采集') : (state.qrAvailable ? '用微信扫码' : '正在准备二维码');
+  const dockLabel = running ? '采集中…' : state?.loggedIn ? '开始采集' : state?.qrAvailable ? '刷新二维码' : '打开登录页';
+  const dockClick = state?.loggedIn ? start : state?.qrAvailable ? reloadQr : openLogin;
   return <Screen dock={<div className="app-dock">
-    <button className="app-btn primary" type="button" disabled={busy || running || !state?.loggedIn} onClick={start}>{running ? '采集中…' : state?.loggedIn ? '开始采集' : '等待扫码'}</button>
+    <button className={state?.loggedIn ? 'app-btn primary' : 'app-btn'} type="button" disabled={busy || running || !state} onClick={dockClick}>{busy && !running ? '请稍候…' : dockLabel}</button>
   </div>}>
     <p className="app-kicker">数据采集</p>
-    <h2>{running ? phase : statusLabel}</h2>
-    <p className="app-note">{running ? `已发现 ${formatCount(collection?.items ?? 0)} 篇` : state?.loggedIn ? '公众号后台已登录。先选最近几天，再开始采集。' : '公众号后台还没登录。请先在网页扫码，完成后再回到这里。'}</p>
-    <div className="app-segment" role="group" aria-label="采集天数">
-      {[3, 7, 30].map(value => (
-        <button key={value} className={days === value ? 'is-on' : ''} type="button" disabled={running} onClick={() => setDays(value)}>
-          <span>最近 {value} 天</span>
-        </button>
-      ))}
-    </div>
-    <div className="app-metrics two">
-      <div className="app-metric"><strong>{formatCount(collection?.saved ?? collection?.items ?? 0)}</strong><span>已保存</span></div>
-      <div className="app-metric"><strong>{days} 天</strong><span>采集范围</span></div>
-    </div>
+    <h2>{heading}</h2>
+    <p className="app-note">{running ? `已发现 ${formatCount(collection?.items ?? 0)} 篇` : state?.loggedIn ? '先选最近几天，再开始采集。登录会保留，下次不用再扫。' : '打开微信扫一扫。如果就是这部手机，先截图，再从相册识别。'}</p>
+    {state && !state.loggedIn ? <div className="app-qr">
+      {qrUrl ? <img src={qrUrl} alt="公众号登录二维码" /> : <span>正在准备二维码…</span>}
+      <span>确认登录后，这里会自动变成可以采集。</span>
+    </div> : null}
+    {state?.loggedIn ? <>
+      <div className="app-segment" role="group" aria-label="采集天数">
+        {[3, 7, 30].map(value => (
+          <button key={value} className={days === value ? 'is-on' : ''} type="button" disabled={running} onClick={() => setDays(value)}>
+            <span>最近 {value} 天</span>
+          </button>
+        ))}
+      </div>
+      <div className="app-metrics two">
+        <div className="app-metric"><strong>{formatCount(collection?.saved ?? collection?.items ?? 0)}</strong><span>已保存</span></div>
+        <div className="app-metric"><strong>{days} 天</strong><span>采集范围</span></div>
+      </div>
+      {!running ? <button className="app-text" type="button" disabled={busy} onClick={signOut}>退出采集登录</button> : null}
+    </> : null}
     {collection?.error ? <p className="app-error">{collection.error}</p> : null}
     {message ? <p className="app-success">{message}</p> : null}
     {error ? <p className="app-error">{error}</p> : null}

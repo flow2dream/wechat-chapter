@@ -468,7 +468,11 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhe
 .app-btn.quiet { background: transparent; color: var(--danger); border-color: rgba(180, 35, 24, 0.16); }
 .app-btn:disabled { opacity: 0.4; box-shadow: none; }
 .app-text {
-  margin-top: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  margin-top: 16px;
   min-height: 44px;
   border: 0;
   background: transparent;
@@ -576,3 +580,22 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhe
 }
 .app-run strong { font-size: 15px; font-weight: 600; }
 .app-run small { color: var(--muted); font-size: 12px; }
+.app-qr {
+  margin-top: 16px;
+  background: var(--card);
+  border-radius: 16px;
+  padding: 16px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.app-qr img {
+  width: 220px;
+  height: 220px;
+  object-fit: contain;
+  background: #fff;
+  border-radius: 12px;
+}
+.app-qr span { color: var(--muted); font-size: 12px; text-align: center; }
