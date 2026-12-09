@@ -10,7 +10,7 @@ import { store } from './store.js';
 import { createLogger } from './app-logger.js';
 import { validateWechatSyncPayload } from './wechat-sync.js';
 import { backupDatabase, exportFilename } from './backup.js';
-import { listWechatArticles, wechatOverview, dailyTrend, wechatArticleDetail, wechatDump } from './wechat-data.js';
+import { listWechatArticles, wechatOverview, dailyTrend, wechatArticleDetail, wechatDump, latestMetricValue } from './wechat-data.js';
 import { createMcpHttpHandler } from './mcp-http.js';
 import { mcpTools } from './mcp-tools.js';
 import { WechatPublisher } from './wechat-publisher.js';
@@ -91,6 +91,12 @@ const articleEvolution = createArticleEvolutionStore(dataDir, {
     days,
     limit,
   }),
+  // 发布后 24h / 72h 归一化阅读：用采集快照里最接近目标时刻的一条。
+  listSnapshots: (id, { limit = 200 } = {}) => store.wechatContentSnapshots(id, { limit }).map(snapshot => ({
+    capturedAt: snapshot.capturedAt,
+    reads: latestMetricValue(snapshot.metrics, 'reads'),
+    readers: latestMetricValue(snapshot.metrics, 'readers'),
+  })),
 });
 const auth = createAuthService({
   dataDir,
@@ -706,6 +712,36 @@ app.delete('/api/wechat/evolution/standing-rules/:id', (request, response) => {
     return response.json({ ok: true, ...result, standingRules: articleEvolution.getMemory().standingRules });
   } catch (error) {
     const status = error.code === 'STANDING_RULE_NOT_FOUND' ? 404 : 400;
+    return response.status(status).json({ error: error.message, code: error.code ?? '' });
+  }
+});
+
+// 结构化特征：手写纠正 note 解析，或由 Agent 批量写入。
+app.put('/api/wechat/evolution/features', (request, response) => {
+  try {
+    const features = articleEvolution.saveArticleFeatures(request.body?.items ?? request.body?.features);
+    return response.json({ ok: true, features, memory: articleEvolution.getMemory() });
+  } catch (error) {
+    return response.status(400).json({ error: error.message, code: error.code ?? '' });
+  }
+});
+
+// 假设台账：按 id 或同维度同 claim 合并。
+app.put('/api/wechat/evolution/hypotheses', (request, response) => {
+  try {
+    const hypotheses = articleEvolution.saveHypotheses(request.body?.hypotheses ?? request.body?.items);
+    return response.json({ ok: true, hypotheses });
+  } catch (error) {
+    return response.status(400).json({ error: error.message, code: error.code ?? '' });
+  }
+});
+
+app.delete('/api/wechat/evolution/hypotheses/:id', (request, response) => {
+  try {
+    const result = articleEvolution.deleteHypothesis(request.params.id);
+    return response.json({ ok: true, ...result });
+  } catch (error) {
+    const status = error.code === 'HYPOTHESIS_NOT_FOUND' ? 404 : 400;
     return response.status(status).json({ error: error.message, code: error.code ?? '' });
   }
 });

@@ -352,6 +352,101 @@ test('不同写法的进化日志会整理成同一结构', () => {
   }
 });
 
+test('结构化 note 解析成选题/框架，并按 24h 阅读做 cohort 统计', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-cohorts-'));
+  try {
+    const items = [
+      { id: 'a1', title: '工具更新 A', publishedAt: isoDaysAgo(3), reads: 900, note: '选题:工具更新；角度:普通用户能用什么；框架:问题-方案-清单；开篇:具体冲突；结尾:3 步动作' },
+      { id: 'a2', title: '工具更新 B', publishedAt: isoDaysAgo(2), reads: 300, note: '选题:工具更新；角度:谁受影响；框架:问题-方案-清单' },
+      { id: 'a3', title: '案例复盘 C', publishedAt: isoDaysAgo(1), reads: 200, note: '选题:案例复盘；框架:案例-拆解-复用' },
+    ];
+    const reads24 = { a1: 800, a2: 250, a3: 180 };
+    const store = createArticleEvolutionStore(dir, {
+      now: () => FIXED_NOW,
+      listPublished: ({ days }) => ({
+        items: items.filter(item => Date.parse(item.publishedAt) >= FIXED_NOW - days * 86400000),
+      }),
+      listSnapshots: id => [{
+        capturedAt: new Date(Date.parse(items.find(item => item.id === id).publishedAt) + 24 * 3600000).toISOString(),
+        reads: reads24[id],
+      }],
+    });
+    store.savePublishedRecent({ fromLive: true, days: 7, items: items.map(({ id, title, note }) => ({ id, title, note })) });
+    const memory = store.getMemory();
+    assert.equal(memory.cohorts.coverage.total, 3);
+    assert.equal(memory.cohorts.coverage.at24h, 3);
+    const topic = memory.cohorts.dimensions.topic.groups.find(group => group.value === '工具更新');
+    assert.equal(topic.count, 2);
+    assert.equal(topic.medianReads, 525);
+    assert.equal(topic.reliable, false);
+    const subjects = memory.cohorts.dimensions.framework.groups.map(group => group.value).sort();
+    assert.deepEqual(subjects, ['案例-拆解-复用', '问题-方案-清单']);
+    assert.equal(memory.features.find(feature => feature.id === 'a1').topic, '工具更新');
+    assert.equal(memory.features.find(feature => feature.id === 'a1').source, 'note');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('手写特征覆盖 note 解析结果', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-features-'));
+  try {
+    const items = [{ id: 'a3', title: '案例复盘 C', publishedAt: isoDaysAgo(1), reads: 200, note: '选题:案例复盘；框架:案例-拆解-复用' }];
+    const store = createArticleEvolutionStore(dir, {
+      now: () => FIXED_NOW,
+      listPublished: () => ({ items }),
+    });
+    store.savePublishedRecent({ fromLive: true, days: 7, items: items.map(({ id, title, note }) => ({ id, title, note })) });
+    store.saveArticleFeatures([{ id: 'a3', topic: '行业事件', framework: '时间线-影响-动作', confidence: 1 }]);
+    const feature = store.getMemory().features.find(item => item.id === 'a3');
+    assert.equal(feature.topic, '行业事件');
+    assert.equal(feature.framework, '时间线-影响-动作');
+    assert.equal(feature.source, 'manual');
+    assert.equal(feature.confidence, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('假设台账按 id 或同 claim 合并，状态可更新也可删除', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-hypotheses-'));
+  try {
+    const store = createArticleEvolutionStore(dir, { now: () => FIXED_NOW });
+    const first = store.saveHypotheses([{
+      dimension: 'topic',
+      claim: '工具更新比案例复盘的阅读中位更高',
+      evidenceArticleIds: ['a1', 'a2'],
+      confidence: 0.6,
+    }]);
+    assert.equal(first.length, 1);
+    assert.equal(first[0].status, 'pending');
+    const id = first[0].id;
+
+    const updated = store.saveHypotheses([{
+      id,
+      dimension: 'topic',
+      claim: '工具更新比案例复盘的阅读中位更高',
+      status: 'supported',
+      evidenceArticleIds: ['a1', 'a2', 'a3'],
+    }]);
+    assert.equal(updated.length, 1);
+    assert.equal(updated[0].status, 'supported');
+    assert.equal(updated[0].evidenceArticleIds.length, 3);
+
+    store.saveHypotheses([{ dimension: 'framework', claim: '问题-方案-清单的结尾动作带来更多收藏' }]);
+    store.saveHypotheses([{ dimension: 'framework', claim: '问题-方案-清单的结尾动作带来更多收藏', status: 'supported' }]);
+    const opening = store.saveHypotheses([{ dimension: 'opening', claim: '具体冲突开篇比事实陈述阅读更高' }]);
+    assert.ok(opening.some(hypothesis => hypothesis.dimension === 'opening'));
+    assert.equal(store.getMemory().hypotheses.length, 3);
+
+    store.deleteHypothesis(id);
+    assert.equal(store.getMemory().hypotheses.length, 2);
+    assert.throws(() => store.saveHypotheses([{ dimension: 'topic', claim: '短' }]), /4 到 240 字/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('全局记忆长期保留，重复的措辞观察会被拒绝', () => {
   const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-rules-'));
   try {

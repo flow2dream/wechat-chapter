@@ -2604,6 +2604,27 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .evolution-rule-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .evolution-reject-list { margin-top: 18px; }
 .evolution-reject-list > strong { display: block; margin-bottom: 2px; }
+.evolution-cohort-block { margin-top: 18px; }
+.evolution-cohort-title { margin: 0 0 8px; color: var(--ink); font-size: 13px; font-weight: 600; }
+.evolution-cohort-table td strong { color: var(--ink); font-size: 13px; font-weight: 500; }
+.evolution-cohort-table td.is-up { color: #15803d; font-variant-numeric: tabular-nums; }
+.evolution-cohort-table td.is-down { color: #b91c1c; font-variant-numeric: tabular-nums; }
+.evolution-hypothesis-list { display: flex; flex-direction: column; gap: 8px; }
+.evolution-hypothesis {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: #fff;
+}
+.evolution-hypothesis-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.evolution-hypothesis-dim, .evolution-hypothesis-meta { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.evolution-hypothesis-meta { margin-left: auto; font-variant-numeric: tabular-nums; }
+.evolution-hypothesis > strong { color: var(--ink); font-size: 13px; font-weight: 500; line-height: 1.55; }
+.evolution-pill {
+  display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; line-height: 1.4;
+}
+.evolution-pill.is-pending { background: #fff4e5; color: #b45309; }
+.evolution-pill.is-supported { background: #e7f6ec; color: #15803d; }
+.evolution-pill.is-rejected { background: #fdecec; color: #b91c1c; }
 .evolution-body:has(.evolution-empty) {
   display: flex;
   align-items: center;

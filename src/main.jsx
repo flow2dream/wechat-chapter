@@ -1728,6 +1728,8 @@ function evolutionRounds(markdown) {
 
 const RULE_SOURCE = { human: '人工', rejection: '拒稿', repeated: '连续出现' };
 const RULE_STATUS = { active: '生效', disabled: '停用', proposed: '待确认' };
+const HYPOTHESIS_DIMENSION = { topic: '选题', framework: '框架', wording: '措辞' };
+const HYPOTHESIS_STATUS = { pending: '待验证', supported: '已验证', rejected: '已否定' };
 
 function EvolutionMemoryPage({ notify }) {
   const [memory, setMemory] = useState(null);
@@ -1761,6 +1763,8 @@ function EvolutionMemoryPage({ notify }) {
   const published = memory?.publishedRecent ?? null;
   const items = published?.items ?? [];
   const rules = memory?.standingRules ?? [];
+  const cohorts = memory?.cohorts ?? null;
+  const hypotheses = memory?.hypotheses ?? [];
   const analysisMarkdown = memory?.latestAnalysis || '';
   const logMarkdown = memory?.evolutionLog || '';
   const analysisHtml = useMemo(() => renderMarkdownHtml(analysisMarkdown), [analysisMarkdown]);
@@ -1777,6 +1781,8 @@ function EvolutionMemoryPage({ notify }) {
   const emptyAll = !loading && !error && !published && !rules.length && !analysisMarkdown && !logMarkdown;
   const tabs = [
     { id: 'published', label: '近作快照', count: items.length || null },
+    { id: 'cohorts', label: '选题框架' },
+    { id: 'hypotheses', label: '假设台账', count: hypotheses.length || null },
     { id: 'rules', label: '全局记忆', count: rules.filter(rule => rule.status === 'active').length || null },
     { id: 'analysis', label: '本轮复盘' },
     { id: 'log', label: '措辞观察' },
@@ -1784,9 +1790,13 @@ function EvolutionMemoryPage({ notify }) {
   const copyLabel = tab === 'analysis' || tab === 'log' ? '复制 Markdown' : '复制 JSON';
   const copyPayload = tab === 'published'
     ? (published ? JSON.stringify(published, null, 2) : '')
-    : tab === 'rules'
-      ? (rules.length ? JSON.stringify(rules, null, 2) : '')
-      : (tab === 'analysis' ? analysisMarkdown : logMarkdown);
+    : tab === 'cohorts'
+      ? (cohorts ? JSON.stringify(cohorts, null, 2) : '')
+      : tab === 'hypotheses'
+        ? (hypotheses.length ? JSON.stringify(hypotheses, null, 2) : '')
+        : tab === 'rules'
+          ? (rules.length ? JSON.stringify(rules, null, 2) : '')
+          : (tab === 'analysis' ? analysisMarkdown : logMarkdown);
   const applyRules = data => setMemory(current => ({ ...(current || {}), standingRules: data.standingRules || [] }));
   const addRule = async (text, extra = {}) => {
     const body = String(text || '').trim();
@@ -1821,6 +1831,21 @@ function EvolutionMemoryPage({ notify }) {
       const data = await api(`/wechat/evolution/standing-rules/${encodeURIComponent(id)}`, { method: 'DELETE' });
       applyRules(data);
       notify?.('已删除这条记忆');
+    } catch (err) {
+      notify?.(err.message, 'error');
+    } finally {
+      setRuleBusy(false);
+    }
+  };
+  const patchHypothesis = async (hypothesis, status) => {
+    setRuleBusy(true);
+    try {
+      const data = await api('/wechat/evolution/hypotheses', {
+        method: 'PUT',
+        body: { hypotheses: [{ ...hypothesis, status }] },
+      });
+      setMemory(current => ({ ...(current || {}), hypotheses: data.hypotheses || [] }));
+      notify?.(`假设已标记为${HYPOTHESIS_STATUS[status] || status}`);
     } catch (err) {
       notify?.(err.message, 'error');
     } finally {
@@ -1872,6 +1897,21 @@ function EvolutionMemoryPage({ notify }) {
               <span>阅读中位 {formatMetric(baseline.medianReads)}</span>
               <span>点赞中位 {formatMetric(baseline.medianLikes)}</span>
               <span>同步 {formatEvolutionTime(published?.syncedAt, '尚未写入')}</span>
+            </div>
+          ) : null}
+          {tab === 'cohorts' ? (
+            <div className="agent-panel-meta">
+              <span>已打标 {cohorts?.coverage?.featured ?? 0} / {cohorts?.coverage?.total ?? items.length} 篇</span>
+              <span>24h 覆盖 {cohorts?.coverage?.at24h ?? 0}</span>
+              <span>72h 覆盖 {cohorts?.coverage?.at72h ?? 0}</span>
+              <span>样本 &lt; {cohorts?.dimensions?.topic?.minCohort ?? 3} 只作参考</span>
+            </div>
+          ) : null}
+          {tab === 'hypotheses' ? (
+            <div className="agent-panel-meta">
+              <span>待验证 {hypotheses.filter(hypothesis => hypothesis.status === 'pending').length}</span>
+              <span>已验证 {hypotheses.filter(hypothesis => hypothesis.status === 'supported').length}</span>
+              <span>已否定 {hypotheses.filter(hypothesis => hypothesis.status === 'rejected').length}</span>
             </div>
           ) : null}
           {tab === 'rules' ? (
@@ -1945,6 +1985,81 @@ function EvolutionMemoryPage({ notify }) {
                   </table>
                 </div>
               ) : <div className="empty-small">近作快照尚未写入。</div>}
+            </section>
+          ) : null}
+          {!emptyAll && tab === 'cohorts' ? (
+            <section className="evolution-section" aria-label="选题与框架">
+              {cohorts && (cohorts.dimensions.topic.groups.length || cohorts.dimensions.framework.groups.length) ? (
+                <>
+                  <div className="evolution-baseline">
+                    <strong>对照说明</strong>
+                    <div className="evolution-baseline-stats">
+                      <div><span>指标</span><strong>24h → 72h → 累计</strong></div>
+                      <div><span>基准阅读</span><strong>{formatMetric(cohorts.dimensions.topic.baseline)}</strong></div>
+                      <div><span>已打标</span><strong>{cohorts.coverage.featured}/{cohorts.coverage.total}</strong></div>
+                      <div><span>可靠样本</span><strong>≥ {cohorts.dimensions.topic.minCohort} 篇</strong></div>
+                    </div>
+                  </div>
+                  {[['topic', '选题'], ['framework', '框架']].map(([dimension, label]) => (
+                    <div key={dimension} className="evolution-cohort-block">
+                      <h3 className="evolution-cohort-title">{label}</h3>
+                      {cohorts.dimensions[dimension].groups.length ? (
+                        <div className="article-table-wrap evolution-table-wrap">
+                          <table className="article-table evolution-table evolution-cohort-table">
+                            <thead>
+                              <tr>
+                                <th>{label}</th>
+                                <th>样本</th>
+                                <th>阅读中位</th>
+                                <th>相对基准</th>
+                                <th>可靠性</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {cohorts.dimensions[dimension].groups.map(group => (
+                                <tr key={group.value}>
+                                  <td><strong>{group.value}</strong></td>
+                                  <td>{group.count}</td>
+                                  <td>{formatMetric(group.medianReads)}</td>
+                                  <td className={group.lift > 0 ? 'is-up' : group.lift < 0 ? 'is-down' : ''}>
+                                    {group.lift == null ? '—' : `${group.lift > 0 ? '+' : ''}${Math.round(group.lift * 100)}%`}
+                                  </td>
+                                  <td>{group.reliable ? '可用' : '样本少'}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : <div className="empty-small">还没有{label}标签。可在 note 里写「选题:…；框架:…」。</div>}
+                    </div>
+                  ))}
+                </>
+              ) : <div className="empty-small">还没有可统计的选题/框架标签。先让近作的 note 带上「选题:…；框架:…」。</div>}
+            </section>
+          ) : null}
+          {!emptyAll && tab === 'hypotheses' ? (
+            <section className="evolution-section" aria-label="假设台账">
+              {hypotheses.length ? (
+                <div className="evolution-hypothesis-list">
+                  {hypotheses.map(hypothesis => (
+                    <article className="evolution-hypothesis" key={hypothesis.id}>
+                      <div className="evolution-hypothesis-head">
+                        <span className={`evolution-pill is-${hypothesis.status}`}>{HYPOTHESIS_STATUS[hypothesis.status] || hypothesis.status}</span>
+                        <span className="evolution-hypothesis-dim">{HYPOTHESIS_DIMENSION[hypothesis.dimension] || hypothesis.dimension}</span>
+                        <span className="evolution-hypothesis-meta">
+                          证据 {hypothesis.evidenceArticleIds?.length || 0} 篇 · 置信 {Math.round((hypothesis.confidence ?? 0) * 100)}%
+                        </span>
+                      </div>
+                      <strong>{hypothesis.claim}</strong>
+                      <div className="evolution-rule-actions">
+                        {hypothesis.status !== 'supported' ? <button type="button" className="button" disabled={ruleBusy} onClick={() => patchHypothesis(hypothesis, 'supported')}>标记已验证</button> : null}
+                        {hypothesis.status !== 'rejected' ? <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => patchHypothesis(hypothesis, 'rejected')}>标记已否定</button> : null}
+                        {hypothesis.status !== 'pending' ? <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => patchHypothesis(hypothesis, 'pending')}>退回待验证</button> : null}
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              ) : <div className="empty-small">还没有假设。写稿 Agent 会按选题/框架归因写入台账。</div>}
             </section>
           ) : null}
           {tab === 'rules' ? (
