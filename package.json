@@ -20,6 +20,7 @@
   "dependencies": {
     "@bangnote/apk-install": "file:plugins/apk-install",
     "@capacitor/app": "^9.0.2",
+    "@capacitor/browser": "^9.0.2",
     "@e965/xlsx": "^0.20.3",
     "csv-parse": "^7.0.3",
     "dompurify": "^3.4.17",
