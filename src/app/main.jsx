@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Check, ChevronLeft, Download, FileText, LayoutDashboard, RefreshCw, Search } from 'lucide-react';
+import { Check, ChevronLeft, Download, FileText, LayoutDashboard, Search, X } from 'lucide-react';
 import './app.css';
 import frontendMeta from './version.json';
 import { App as CapApp } from '@capacitor/app';
@@ -15,7 +15,6 @@ const TABS = [
   ['articles', '文章', FileText],
   ['review', '审核', Check],
   ['collect', '采集', Download],
-  ['update', '更新', RefreshCw],
 ];
 
 async function api(path, options = {}) {
@@ -79,7 +78,7 @@ function ArticleRow({ item, onClick }) {
   return <button className="app-row" type="button" onClick={onClick}>
     <strong>{item.title || '无标题'}</strong>
     <small>{item.author || '未署名'} · {formatWhen(item.publishedAt || item.createdAt)}</small>
-    <em>{formatCount(item.reads)}</em>
+    <em>{formatCount(item.reads)}<i>阅读</i></em>
   </button>;
 }
 
@@ -127,13 +126,12 @@ function LoginScreen({ onSuccess }) {
   };
   return <form className="app-gate" onSubmit={submit}>
     <div className="app-gate-copy">
-      <p className="app-kicker">稿序</p>
-      <h1>先看数据，再处理稿件</h1>
-      <p>输入访问密码。页面只属于这个 App。</p>
+      <h1>稿序</h1>
+      <p>输入访问密码，查看阅读、文章和待审稿件。</p>
     </div>
     <div className="app-gate-form">
       <label className="app-field">访问密码
-        <input type="password" value={password} autoFocus onChange={event => setPassword(event.target.value)} placeholder="至少 8 位" />
+        <input type="password" value={password} autoComplete="current-password" autoFocus onChange={event => setPassword(event.target.value)} placeholder="访问密码" />
       </label>
       {error ? <p className="app-error">{error}</p> : null}
       <button className="app-btn primary" type="submit" disabled={busy || !password}>{busy ? '正在进入…' : '进入'}</button>
@@ -141,58 +139,87 @@ function LoginScreen({ onSuccess }) {
   </form>;
 }
 
-function ReadTrend({ points }) {
-  const series = (Array.isArray(points) ? points : [])
-    .map(point => ({ day: String(point.day || ''), value: Number(point.daily?.reads?.value) || 0 }))
-    .filter(point => point.day);
-  if (series.length < 2) return null;
+function chartLabel(day) {
+  const text = String(day || '');
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    const [, month, date] = text.split('-');
+    return `${Number(month)}/${Number(date)}`;
+  }
+  const date = new Date(text);
+  if (Number.isNaN(date.getTime())) return text;
+  return new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric' }).format(date);
+}
+
+function LineChart({ caption, ariaLabel, series, valueLabel }) {
+  const [index, setIndex] = useState(null);
+  if (!Array.isArray(series) || series.length < 2) return null;
   const width = 320;
   const height = 128;
-  const padX = 4;
+  const padX = 8;
   const padY = 12;
   const max = Math.max(...series.map(point => point.value), 1);
-  const x = index => padX + (series.length === 1 ? 0 : index / (series.length - 1)) * (width - padX * 2);
+  const x = pointIndex => padX + (pointIndex / (series.length - 1)) * (width - padX * 2);
   const y = value => height - padY - (value / max) * (height - padY * 2);
-  const line = series.map((point, index) => `${index ? 'L' : 'M'}${x(index).toFixed(1)},${y(point.value).toFixed(1)}`).join(' ');
+  const line = series.map((point, pointIndex) => `${pointIndex ? 'L' : 'M'}${x(pointIndex).toFixed(1)},${y(point.value).toFixed(1)}`).join(' ');
   const area = `${line} L${x(series.length - 1).toFixed(1)},${height - padY} L${x(0).toFixed(1)},${height - padY} Z`;
-  const label = day => day.slice(5).replace('-', '/');
-  return <figure className="app-chart">
-    <figcaption className="app-kicker">近 30 天新增阅读</figcaption>
-    <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="近 30 天新增阅读折线">
+  const active = Number.isInteger(index) && series[index] ? series[index] : null;
+  const pick = event => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const ratio = (event.clientX - rect.left) / Math.max(1, rect.width);
+    setIndex(Math.round(Math.min(1, Math.max(0, ratio)) * (series.length - 1)));
+  };
+  return <figure
+    className="app-chart"
+    onPointerDown={event => { event.currentTarget.setPointerCapture?.(event.pointerId); pick(event); }}
+    onPointerMove={event => { if (event.currentTarget.hasPointerCapture?.(event.pointerId)) pick(event); }}
+  >
+    <figcaption className="app-kicker">{active ? `${chartLabel(active.day)} · ${valueLabel} ${formatCount(active.value)}` : caption}</figcaption>
+    <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={ariaLabel}>
       <path d={area} fill="rgba(59, 110, 245, 0.12)" />
       <path d={line} fill="none" stroke="#3b6ef5" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+      {active ? <circle cx={x(index)} cy={y(active.value)} r="4" fill="#3b6ef5" /> : null}
     </svg>
-    <div className="app-chart-axis"><span>{label(series[0].day)}</span><span>最高 {formatCount(max)}</span><span>{label(series.at(-1).day)}</span></div>
+    <div className="app-chart-axis"><span>{chartLabel(series[0].day)}</span><span>最高 {formatCount(max)}</span><span>{chartLabel(series.at(-1).day)}</span></div>
   </figure>;
 }
 
-function HomePage({ onOpen }) {
+function HomePage({ active, onOpen, onPending }) {
   const [data, setData] = useState(null);
   const [trend, setTrend] = useState([]);
   const [pending, setPending] = useState(0);
   const [recent, setRecent] = useState([]);
   const [error, setError] = useState('');
   useEffect(() => {
-    api('/overview?days=30').then(setData).catch(err => setError(err.message));
-    api('/wechat/trend?days=30').then(next => setTrend(next.points || [])).catch(() => {});
-    api('/wechat/submissions?status=pending&limit=1').then(next => setPending(next.counts?.pending || 0)).catch(() => {});
-    api('/wechat/articles?limit=3&sort=published').then(next => setRecent(next.items || [])).catch(() => {});
-  }, []);
-  if (error) return <Screen><p className="app-error">{error}</p></Screen>;
+    if (!active) return undefined;
+    let stopped = false;
+    api('/overview?days=30').then(next => { if (!stopped) { setData(next); setError(''); } }).catch(err => { if (!stopped) setError(err.message); });
+    api('/wechat/trend?days=30').then(next => { if (!stopped) setTrend(next.points || []); }).catch(() => {});
+    api('/wechat/submissions?status=pending&limit=1').then(next => {
+      if (stopped) return;
+      const count = next.counts?.pending || 0;
+      setPending(count);
+      onPending?.(count);
+    }).catch(() => {});
+    api('/wechat/articles?limit=3&sort=published').then(next => { if (!stopped) setRecent(next.items || []); }).catch(() => {});
+    return () => { stopped = true; };
+  }, [active]);
+  if (!data && error) return <Screen><p className="app-error">{error}</p></Screen>;
   if (!data) return <Screen><p className="app-empty">正在读取概览…</p></Screen>;
   const reads = data.metrics?.reads?.value;
   const empty = !(data.publishedArticles || data.totalArticles);
-  return <Screen dock={<div className="app-dock">
-    <button className="app-btn primary" type="button" onClick={() => onOpen(empty ? 'collect' : 'articles')}>{empty ? '去采集' : '看文章'}</button>
-  </div>}>
+  const series = trend.map(point => ({ day: String(point.day || ''), value: Number(point.daily?.reads?.value) || 0 })).filter(point => point.day);
+  return <Screen dock={empty ? <div className="app-dock">
+    <button className="app-btn primary" type="button" onClick={() => onOpen('collect')}>去采集</button>
+  </div> : null}>
     <p className="app-kicker">累计阅读</p>
     <p className="app-hero-value">{formatCount(reads)}</p>
     <div className="app-metrics two">
       <div className="app-metric"><strong>{formatCount(data.publishedArticles ?? 0)}</strong><span>文章</span></div>
       <div className="app-metric"><strong>{formatCount(data.recent?.articles ?? 0)}</strong><span>近 30 天</span></div>
     </div>
-    <ReadTrend points={trend} />
-    <p className="app-note">最近采集 {formatWhen(data.latestCapturedAt)}。折线是每天新增的阅读，微信后台的统计会有延迟。</p>
+    <LineChart caption="近 30 天新增阅读" ariaLabel="近 30 天新增阅读折线" series={series} valueLabel="新增" />
+    <p className="app-note">最近采集 {formatWhen(data.latestCapturedAt)}。按住折线可看某一天的新增阅读。</p>
+    {error ? <p className="app-error">{error}</p> : null}
     {pending ? <button className="app-banner" type="button" onClick={() => onOpen('review')}>
       <strong>{pending} 篇待审核</strong>
       <span>去处理</span>
@@ -203,41 +230,68 @@ function HomePage({ onOpen }) {
     </div> : recent.length ? <>
       <p className="app-kicker app-section">最近文章</p>
       <div className="app-list">
-        {recent.map(item => <ArticleRow key={item.id} item={item} onClick={() => onOpen('articles')} />)}
+        {recent.map(item => <ArticleRow key={item.id} item={item} onClick={() => onOpen('articles', item)} />)}
       </div>
     </> : null}
+    <button className="app-banner" type="button" onClick={() => onOpen('update')}>
+      <strong>版本 {FRONTEND_VERSION}</strong>
+      <span>检查更新</span>
+    </button>
   </Screen>;
 }
 
-function ArticlesPage() {
+function ArticlesPage({ active, focus }) {
   const [query, setQuery] = useState('');
+  const [sort, setSort] = useState('published');
   const [items, setItems] = useState([]);
   const [total, setTotal] = useState(0);
   const [picked, setPicked] = useState(null);
+  const [detail, setDetail] = useState(null);
   const [error, setError] = useState('');
   useLayer(Boolean(picked), () => setPicked(null));
   const [ready, setReady] = useState(false);
   const [moreBusy, setMoreBusy] = useState(false);
+  const itemsRef = useRef([]);
+  const loadedKey = useRef('');
+  itemsRef.current = items;
   useEffect(() => {
+    if (!focus?.article) return;
+    setPicked(focus.article);
+  }, [focus?.token]);
+  useEffect(() => {
+    if (!picked?.id) { setDetail(null); return undefined; }
     let stopped = false;
+    setDetail(null);
+    api(`/wechat/articles/${encodeURIComponent(picked.id)}?historyLimit=60`)
+      .then(next => { if (!stopped) setDetail(next); })
+      .catch(() => {});
+    return () => { stopped = true; };
+  }, [picked?.id]);
+  useEffect(() => {
+    if (!active) return undefined;
+    let stopped = false;
+    const key = `${sort}\n${query}`;
+    const changed = loadedKey.current !== key;
     const handle = setTimeout(() => {
-      setReady(false);
-      api(`/wechat/articles?limit=20&offset=0&sort=published&q=${encodeURIComponent(query)}`)
+      const limit = changed ? 20 : Math.max(20, itemsRef.current.length);
+      api(`/wechat/articles?limit=${limit}&offset=0&sort=${sort}&q=${encodeURIComponent(query)}`)
         .then(data => {
           if (stopped) return;
+          loadedKey.current = key;
           setItems(data.items || []);
           setTotal(data.total || 0);
+          setError('');
         })
         .catch(err => { if (!stopped) setError(err.message); })
         .finally(() => { if (!stopped) setReady(true); });
-    }, 200);
+    }, changed && query ? 200 : 0);
     return () => { stopped = true; clearTimeout(handle); };
-  }, [query]);
+  }, [active, query, sort]);
   const more = async () => {
     setMoreBusy(true);
     setError('');
     try {
-      const data = await api(`/wechat/articles?limit=20&offset=${items.length}&sort=published&q=${encodeURIComponent(query)}`);
+      const data = await api(`/wechat/articles?limit=20&offset=${items.length}&sort=${sort}&q=${encodeURIComponent(query)}`);
       setItems(current => [...current, ...(data.items || [])]);
       setTotal(data.total || 0);
     } catch (err) {
@@ -246,38 +300,51 @@ function ArticlesPage() {
       setMoreBusy(false);
     }
   };
+  const article = detail?.article ? { ...picked, ...detail.article } : picked;
+  const history = (detail?.history || []).map(point => ({
+    day: point.capturedAt,
+    value: Number(point.reads ?? point.readers) || 0,
+  })).filter(point => point.day);
   return <div className="app-screen">
     <div className="app-screen-scroll" hidden={Boolean(picked)}>
     <label className="app-search">
       <Search size={16} />
       <input aria-label="搜索文章" placeholder="搜索标题" value={query} onChange={event => setQuery(event.target.value)} />
+      {query ? <button className="app-search-clear" type="button" aria-label="清空搜索" onClick={() => setQuery('')}><X size={16} /></button> : null}
     </label>
+    <div className="app-segment" role="group" aria-label="文章排序">
+      {[['published', '最新发布'], ['reads', '阅读最多']].map(([id, label]) => (
+        <button key={id} className={sort === id ? 'is-on' : ''} type="button" onClick={() => setSort(id)}>{label}</button>
+      ))}
+    </div>
     {error ? <p className="app-error">{error}</p> : null}
-    {!query && items.length ? <p className="app-kicker">最近文章</p> : null}
+    {ready && items.length ? <p className="app-kicker">{query ? `找到 ${total} 篇` : `共 ${total} 篇`}</p> : null}
     <div className="app-list">
       {items.length ? items.map(item => <ArticleRow key={item.id} item={item} onClick={() => setPicked(item)} />) : <div className="app-empty-card">
         <strong>{query ? '没有匹配的标题' : '还没有文章'}</strong>
-        <p>{ready ? (query ? '换一个词，或清空搜索看最近文章。' : '采集完成后，最近的文章会列在这里。') : '正在读取文章…'}</p>
+        <p>{ready ? (query ? '换一个词，或清空搜索看全部文章。' : '采集完成后，文章会列在这里。') : '正在读取文章…'}</p>
       </div>}
     </div>
     {items.length && items.length < total ? <button className="app-btn app-more" type="button" disabled={moreBusy} onClick={more}>{moreBusy ? '正在读取…' : `再看 20 篇 · 共 ${total}`}</button> : null}
     </div>
-    {picked ? <div className="app-screen-scroll">
+    {article ? <div className="app-screen-scroll">
       <button className="app-back" type="button" onClick={() => closeLayer(() => setPicked(null))}><ChevronLeft size={18} />返回</button>
-      <h2>{picked.title || '无标题'}</h2>
-      <p className="app-note">{picked.author || '未署名'} · {formatWhen(picked.publishedAt)}</p>
-      <div className="app-metrics">
-        <div className="app-metric"><strong>{formatCount(picked.reads)}</strong><span>阅读</span></div>
-        <div className="app-metric"><strong>{formatCount(picked.likes)}</strong><span>点赞</span></div>
-        <div className="app-metric"><strong>{formatCount(picked.favorites)}</strong><span>收藏</span></div>
+      <h2>{article.title || '无标题'}</h2>
+      <p className="app-note">{article.author || '未署名'} · {formatWhen(article.publishedAt)}</p>
+      <div className="app-metrics two">
+        <div className="app-metric"><strong>{formatCount(article.reads)}</strong><span>阅读</span></div>
+        <div className="app-metric"><strong>{formatCount(article.likes)}</strong><span>点赞</span></div>
+        <div className="app-metric"><strong>{formatCount(article.shares)}</strong><span>分享</span></div>
+        <div className="app-metric"><strong>{formatCount(article.favorites)}</strong><span>收藏</span></div>
       </div>
-      <Markdown text={picked.summary} empty="这篇没有摘要。采集到的是阅读数据，正文在公众号原文里。" />
-      {picked.url ? <a className="app-btn app-link" href={picked.url} target="_blank" rel="noreferrer">打开原文</a> : null}
+      <LineChart caption="历次采集的阅读" ariaLabel="历次采集的阅读折线" series={history} valueLabel="阅读" />
+      <Markdown text={article.summary} empty="这篇没有摘要。采集到的是阅读数据，正文在公众号原文里。" />
+      {article.url ? <a className="app-btn app-link" href={article.url} target="_blank" rel="noreferrer">打开原文</a> : null}
     </div> : null}
   </div>;
 }
 
-function ReviewPage() {
+function ReviewPage({ active, onPending }) {
   const [status, setStatus] = useState('pending');
   const [data, setData] = useState({ items: [], counts: {} });
   const [openedId, setOpenedId] = useState('');
@@ -285,21 +352,31 @@ function ReviewPage() {
   const [covers, setCovers] = useState([]);
   const [cover, setCover] = useState('');
   const [note, setNote] = useState('');
+  const [rejecting, setRejecting] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
-  const load = () => api(`/wechat/submissions?status=${status}`)
-    .then(next => {
-      setData(next);
-      setOpenedId(current => (next.items || []).some(item => item.id === current) ? current : '');
-    })
-    .catch(err => setError(err.message));
-  useEffect(() => { setOpenedId(''); load(); }, [status]);
+  const requestRef = useRef(0);
+  const load = () => {
+    const requestId = ++requestRef.current;
+    return api(`/wechat/submissions?status=${status}`)
+      .then(next => {
+        if (requestId !== requestRef.current) return;
+        setData(next);
+        onPending?.(next.counts?.pending || 0);
+        setOpenedId(current => (next.items || []).some(item => item.id === current) ? current : '');
+      })
+      .catch(err => { if (requestId === requestRef.current) setError(err.message); });
+  };
+  useEffect(() => { if (active) load(); }, [active, status]);
   useEffect(() => {
-    api('/wechat/covers').then(next => setCovers(next.items || [])).catch(() => {});
-  }, []);
+    if (!active) return undefined;
+    let stopped = false;
+    api('/wechat/covers').then(next => { if (!stopped) setCovers(next.items || []); }).catch(() => {});
+    return () => { stopped = true; };
+  }, [active]);
   const selected = (data.items || []).find(item => item.id === openedId) || null;
-  useEffect(() => { setCover(selected?.article?.cover || ''); setNote(''); }, [openedId]);
+  useEffect(() => { setCover(selected?.article?.cover || ''); setNote(''); setRejecting(false); }, [openedId]);
   const run = async (path, body, success) => {
     setBusy(true);
     setError('');
@@ -333,11 +410,14 @@ function ReviewPage() {
       setBusy(false);
     }
   };
-  const dock = !selected ? null : selected.status === 'pending' ? <div className="app-dock">
-    <button className="app-btn quiet" type="button" disabled={busy} onClick={() => run(`/wechat/submissions/${selected.id}/reject`, { note }, '已拒绝')}>拒绝</button>
-    <button className="app-btn primary" type="button" disabled={busy || !cover} onClick={approve}>通过</button>
-  </div> : <div className="app-dock">
+  const dock = !selected ? null : selected.status !== 'pending' ? <div className="app-dock">
     <button className="app-btn" type="button" disabled={busy} onClick={() => run(`/wechat/submissions/${selected.id}/reopen`, {}, '已退回待审核')}>退回待审核</button>
+  </div> : rejecting ? <div className="app-dock">
+    <button className="app-btn" type="button" disabled={busy} onClick={() => setRejecting(false)}>取消</button>
+    <button className="app-btn quiet" type="button" disabled={busy} onClick={() => run(`/wechat/submissions/${selected.id}/reject`, { note }, '已拒绝')}>确认拒绝</button>
+  </div> : <div className="app-dock">
+    <button className="app-btn quiet" type="button" disabled={busy} onClick={() => setRejecting(true)}>拒绝</button>
+    <button className="app-btn primary" type="button" disabled={busy || !cover} onClick={approve}>通过</button>
   </div>;
   return <div className="app-screen">
     <div className="app-screen-scroll" hidden={Boolean(selected)}>
@@ -387,10 +467,10 @@ function ReviewPage() {
           })}
         </div>
         {!covers.length ? <p className="app-note">还没有封面。先在网页的图片素材里上传，再回到这里选用。</p> : null}
-        {!cover ? <p className="app-note">选好封面后才能通过。</p> : null}
-        <label className="app-field">拒绝时的说明
-          <input value={note} maxLength={500} onChange={event => setNote(event.target.value)} placeholder="可选，会写进拒稿记录" />
-        </label>
+        {!cover && !rejecting ? <p className="app-note">选好封面后才能通过。</p> : null}
+        {rejecting ? <label className="app-field">拒绝说明
+          <input value={note} maxLength={500} onChange={event => setNote(event.target.value)} placeholder="可选。写给下次写稿时看" />
+        </label> : null}
       </> : selected.reviewNote ? <p className="app-note">拒绝说明：{selected.reviewNote}</p> : null}
     </div> : null}
     {dock}
@@ -406,7 +486,7 @@ const COLLECT_PHASE = {
   complete: '完成',
 };
 
-function CollectPage() {
+function CollectPage({ active }) {
   const [state, setState] = useState(null);
   const [runs, setRuns] = useState([]);
   const [days, setDays] = useState(3);
@@ -417,12 +497,12 @@ function CollectPage() {
     api('/wechat/browser/status').then(setState).catch(err => setError(err.message)),
     api('/wechat/sync-runs?limit=4').then(data => setRuns(Array.isArray(data) ? data : (data.items || []))).catch(() => {}),
   ]);
-  useEffect(() => { load(); }, []);
+  useEffect(() => { if (active) load(); }, [active]);
   useEffect(() => {
-    if (state?.collection?.status !== 'running') return undefined;
+    if (!active || state?.collection?.status !== 'running') return undefined;
     const timer = setInterval(load, 2000);
     return () => clearInterval(timer);
-  }, [state?.collection?.status]);
+  }, [active, state?.collection?.status]);
   const start = async () => {
     setBusy(true);
     setError('');
@@ -442,11 +522,11 @@ function CollectPage() {
   const statusLabel = { idle: '空闲', running: '正在采集', succeeded: '已完成', failed: '失败' }[collection?.status] || '空闲';
   const phase = COLLECT_PHASE[collection?.phase] || (running ? '进行中' : '等待');
   return <Screen dock={<div className="app-dock">
-    <button className="app-btn primary" type="button" disabled={busy || running || !state?.loggedIn} onClick={start}>{running ? '采集中…' : '开始采集'}</button>
+    <button className="app-btn primary" type="button" disabled={busy || running || !state?.loggedIn} onClick={start}>{running ? '采集中…' : state?.loggedIn ? '开始采集' : '等待扫码'}</button>
   </div>}>
     <p className="app-kicker">数据采集</p>
-    <h2>{statusLabel}</h2>
-    <p className="app-note">{state?.loggedIn ? '公众号后台已登录。选最近几天，再开始采集。' : '公众号后台未登录。扫码仍在网页端完成，完成后再回到这里。'}</p>
+    <h2>{running ? phase : statusLabel}</h2>
+    <p className="app-note">{running ? `已发现 ${formatCount(collection?.items ?? 0)} 篇` : state?.loggedIn ? '公众号后台已登录。先选最近几天，再开始采集。' : '公众号后台还没登录。请先在网页扫码，完成后再回到这里。'}</p>
     <div className="app-segment" role="group" aria-label="采集天数">
       {[3, 7, 30].map(value => (
         <button key={value} className={days === value ? 'is-on' : ''} type="button" disabled={running} onClick={() => setDays(value)}>
@@ -456,7 +536,7 @@ function CollectPage() {
     </div>
     <div className="app-metrics two">
       <div className="app-metric"><strong>{formatCount(collection?.saved ?? collection?.items ?? 0)}</strong><span>已保存</span></div>
-      <div className="app-metric"><strong>{phase}</strong><span>阶段</span></div>
+      <div className="app-metric"><strong>{days} 天</strong><span>采集范围</span></div>
     </div>
     {collection?.error ? <p className="app-error">{collection.error}</p> : null}
     {message ? <p className="app-success">{message}</p> : null}
@@ -473,7 +553,8 @@ function CollectPage() {
   </Screen>;
 }
 
-function UpdatePage({ onLogout, onAuthError }) {
+function UpdatePage({ active, onBack, onLogout, onAuthError }) {
+  // 安装包来自 GitHub Release，由更新按钮下载后交给系统覆盖安装。
   const [release, setRelease] = useState(null);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -483,7 +564,7 @@ function UpdatePage({ onLogout, onAuthError }) {
     if (err.authRequired) onAuthError();
     else setError(err.message);
   });
-  useEffect(() => { load(); }, []);
+  useEffect(() => { if (active) load(); }, [active]);
   const newer = Boolean(release?.version) && compareVersion(FRONTEND_VERSION, release.version) < 0;
   const check = async () => {
     setBusy(true);
@@ -524,9 +605,10 @@ function UpdatePage({ onLogout, onAuthError }) {
     <button className="app-btn" type="button" disabled={busy} onClick={check}>{busy && !progress ? '检查中…' : '检查更新'}</button>
     {newer && release?.hasApk ? <button className="app-btn primary" type="button" disabled={busy} onClick={update}>{progress || (busy ? '正在更新…' : '更新')}</button> : null}
   </div>}>
-    <p className="app-kicker">GitHub Release</p>
-    <h2>{release?.tag ? `最新 ${release.tag}` : '界面在这个 App 里'}</h2>
-    <p className="app-note">有新版本时点更新。系统弹出确认后覆盖安装，登录和数据都还在。</p>
+    <button className="app-back" type="button" onClick={onBack}><ChevronLeft size={18} />返回</button>
+    <p className="app-kicker">版本</p>
+    <h2>{newer ? `可以更新到 ${release.version}` : release?.version ? '已是最新' : '正在检查版本'}</h2>
+    <p className="app-note">{newer ? '点更新后，系统会请你确认安装。登录和数据都会保留。' : '点检查更新，确认手机上是不是最新版本。'}</p>
     <div className="app-metrics two">
       <div className="app-metric"><strong>v{FRONTEND_VERSION}</strong><span>正在使用</span></div>
       <div className="app-metric"><strong>{release?.version ? `v${release.version}` : '未检查'}</strong><span>最新 Release</span></div>
@@ -539,10 +621,14 @@ function UpdatePage({ onLogout, onAuthError }) {
 }
 
 function AppShell({ onLogout, onAuthError }) {
-  const initial = TABS.some(([id]) => id === window.location.hash.slice(1)) ? window.location.hash.slice(1) : 'home';
+  const known = id => TABS.some(([tabId]) => tabId === id) || id === 'update';
+  const initial = known(window.location.hash.slice(1)) ? window.location.hash.slice(1) : 'home';
   const [tab, setTab] = useState(initial);
   const [seen, setSeen] = useState(() => new Set([initial]));
-  const choose = id => {
+  const [pending, setPending] = useState(0);
+  const [focus, setFocus] = useState(null);
+  const choose = (id, article) => {
+    if (article) setFocus({ token: Date.now(), article });
     setTab(id);
     if (window.location.hash !== `#${id}`) window.location.hash = id;
   };
@@ -557,7 +643,7 @@ function AppShell({ onLogout, onAuthError }) {
   useEffect(() => {
     const syncHash = () => {
       const id = window.location.hash.slice(1);
-      setTab(TABS.some(([tabId]) => tabId === id) ? id : 'home');
+      setTab(known(id) ? id : 'home');
     };
     window.addEventListener('hashchange', syncHash);
     let removed = false;
@@ -585,14 +671,18 @@ function AppShell({ onLogout, onAuthError }) {
   }, []);
   return <div className="app-root">
     <main className="app-body">
-      {seen.has('home') ? <div className={tab === 'home' ? 'app-page' : 'app-page is-off'}><HomePage onOpen={choose} /></div> : null}
-      {seen.has('articles') ? <div className={tab === 'articles' ? 'app-page' : 'app-page is-off'}><ArticlesPage /></div> : null}
-      {seen.has('review') ? <div className={tab === 'review' ? 'app-page' : 'app-page is-off'}><ReviewPage /></div> : null}
-      {seen.has('collect') ? <div className={tab === 'collect' ? 'app-page' : 'app-page is-off'}><CollectPage /></div> : null}
-      {seen.has('update') ? <div className={tab === 'update' ? 'app-page' : 'app-page is-off'}><UpdatePage onLogout={onLogout} onAuthError={onAuthError} /></div> : null}
+      {seen.has('home') ? <div className={tab === 'home' ? 'app-page' : 'app-page is-off'}><HomePage active={tab === 'home'} onOpen={choose} onPending={setPending} /></div> : null}
+      {seen.has('articles') ? <div className={tab === 'articles' ? 'app-page' : 'app-page is-off'}><ArticlesPage active={tab === 'articles'} focus={focus} /></div> : null}
+      {seen.has('review') ? <div className={tab === 'review' ? 'app-page' : 'app-page is-off'}><ReviewPage active={tab === 'review'} onPending={setPending} /></div> : null}
+      {seen.has('collect') ? <div className={tab === 'collect' ? 'app-page' : 'app-page is-off'}><CollectPage active={tab === 'collect'} /></div> : null}
+      {seen.has('update') ? <div className={tab === 'update' ? 'app-page' : 'app-page is-off'}><UpdatePage active={tab === 'update'} onBack={() => choose('home')} onLogout={onLogout} onAuthError={onAuthError} /></div> : null}
     </main>
-    <nav className="app-tabs" aria-label="App 导航">
-      {TABS.map(([id, label, Icon]) => <button key={id} type="button" className={tab === id ? 'is-on' : ''} onClick={() => choose(id)}><Icon size={20} strokeWidth={1.8} />{label}</button>)}
+    <nav className="app-tabs" aria-label="App 导航" hidden={tab === 'update'}>
+      {TABS.map(([id, label, Icon]) => <button key={id} type="button" className={tab === id ? 'is-on' : ''} onClick={() => choose(id)}>
+        <Icon size={20} strokeWidth={1.8} />
+        {label}
+        {id === 'review' && pending > 0 ? <i className="app-tab-badge">{pending > 99 ? '99+' : pending}</i> : null}
+      </button>)}
     </nav>
   </div>;
 }
