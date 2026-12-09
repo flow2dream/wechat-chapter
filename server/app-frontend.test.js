@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import {
   fetchLatestAppRelease,
   pickReleaseAsset,
+  releaseVersion,
   safeApkFilename,
   openReleaseAsset,
   isCompleteZip,
@@ -26,6 +27,15 @@ function releaseResponse(tag = 'v1.2.0', { zip = true } = {}) {
     assets,
   }), { status: 200, headers: { 'Content-Type': 'application/json' } });
 }
+
+test('releaseVersion strips channel suffixes for clean comparison', () => {
+  assert.equal(releaseVersion('v2.1.72'), '2.1.72');
+  assert.equal(releaseVersion('2.1.72'), '2.1.72');
+  assert.equal(releaseVersion('v2.1.91-android-debug'), '2.1.91');
+  assert.equal(releaseVersion('v2.1.62-android-debug.2'), '2.1.62');
+  assert.equal(releaseVersion('android-debug'), 'android-debug');
+  assert.equal(releaseVersion(''), '');
+});
 
 test('pickReleaseAsset selects the android package', () => {
   const assets = [

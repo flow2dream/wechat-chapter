@@ -7,8 +7,12 @@ import { pipeline } from 'node:stream/promises';
 
 const DEFAULT_FETCH_TIMEOUT_MS = 12_000;
 
+// 从 Release tag 提取用于比较和展示的 semver 主版本号。
+// tag 常带渠道后缀（如 v2.1.91-android-debug），只取开头的数字段，避免后缀干扰版本比较，也让 App 里的「可以更新到 2.1.91」展示更干净。
 export function releaseVersion(tag) {
-  return String(tag ?? '').trim().replace(/^v/i, '');
+  const raw = String(tag ?? '').trim().replace(/^v/i, '');
+  const match = raw.match(/^(\d+(?:\.\d+){0,3})/);
+  return match ? match[1] : raw;
 }
 
 export function pickReleaseAsset(assets, pattern) {

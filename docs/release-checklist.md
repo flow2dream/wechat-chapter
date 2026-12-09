@@ -1,5 +1,13 @@
 # 发布清单（macOS 本地单用户 MVP）
 
+> ⚠️ **本文档已过时，仅作历史留存。** 它描述的是旧版 **Electron 桌面版**打包流程（appId `cn.api.relaycore.wechat-publisher`、electron-builder、DMG 签名/公证）。当前 main 已不包含 Electron 桌面端代码与相关依赖，本文档里的命令、脚本（`build:desktop`、`dist:mac` 等）在当前仓库中不存在，**不要照此执行**。
+>
+> 当前实际在维护的移动端发布流程见 **[`android-release.md`](./android-release.md)**（Capacitor Android App：版本号、tag 规范、自动构建、自更新链路）。
+>
+> 本文件保留是因为其中记录的 Electron 经验（签名、公证、沙箱限制）在未来恢复桌面版时仍有参考价值；若确认不再做桌面版，可整体删除。
+
+---
+
 本文件记录「稿序」桌面版的打包、签名、公证与自动更新现状与待办。范围限定为 macOS 本地单用户 MVP：**不做** Windows / Linux 打包、**不做**多租户、插件沙箱与插件市场。
 
 版本：`1.5.0`（`package.json` 的 `version` 与 `build.directories.output` 两处同步）。
