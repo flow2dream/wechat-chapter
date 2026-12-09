@@ -298,10 +298,10 @@ function ReviewPage() {
       <p className="app-note">{selected.article?.author || '未署名'} · {formatWhen(selected.createdAt)}</p>
       {message ? <p className="app-success">{message}</p> : null}
       {error ? <p className="app-error">{error}</p> : null}
-      {selected.rationale ? <div className="app-markdown-block">
-        <p className="app-kicker">选题</p>
+      {selected.rationale ? <details className="app-fold">
+        <summary>写稿理由</summary>
         <Markdown text={selected.rationale} />
-      </div> : null}
+      </details> : null}
       <Markdown text={selected.article?.content} empty="没有正文" />
       {selected.status === 'pending' ? <>
         <p className="app-kicker app-section">封面</p>

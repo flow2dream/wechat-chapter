@@ -183,8 +183,39 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhe
   padding: 0;
   font-size: 15px;
 }
-.app-markdown-block { margin-top: 16px; min-width: 0; }
-.app-markdown-block .app-kicker { margin-bottom: 0; }
+.app-fold {
+  margin-top: 16px;
+  background: var(--card);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  padding: 0 16px;
+}
+.app-fold summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+.app-fold summary::-webkit-details-marker { display: none; }
+.app-fold summary::after {
+  content: '';
+  width: 8px;
+  height: 8px;
+  margin-right: 4px;
+  border-right: 2px solid var(--muted);
+  border-bottom: 2px solid var(--muted);
+  transform: rotate(45deg);
+}
+.app-fold[open] summary::after {
+  margin-top: 6px;
+  transform: rotate(-135deg);
+}
+.app-fold .app-markdown { margin-top: 0; padding-bottom: 8px; }
 .app-markdown {
   margin-top: 16px;
   min-width: 0;
@@ -203,11 +234,18 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhe
   font-weight: 600;
   line-height: 1.35;
   overflow-wrap: break-word;
+  text-align: start;
 }
 .app-markdown h1,
 .app-markdown h2 { font-size: 17px; margin: 24px 0 8px; }
 .app-markdown h3,
 .app-markdown h4 { font-size: 15px; margin: 16px 0 8px; }
+.app-markdown p,
+.app-markdown li,
+.app-markdown blockquote {
+  text-align: justify;
+  text-justify: inter-character;
+}
 .app-markdown p,
 .app-markdown ul,
 .app-markdown ol,
@@ -256,6 +294,11 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhe
   border-radius: 4px;
   background: rgba(22, 24, 29, 0.06);
 }
+.app-markdown pre,
+.app-markdown pre code,
+.app-markdown table,
+.app-markdown th,
+.app-markdown td { text-align: start; }
 .app-markdown pre code {
   padding: 0;
   background: transparent;
