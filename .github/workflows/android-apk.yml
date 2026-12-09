@@ -1,7 +1,9 @@
 name: Android APK Build
 
 # 打 v* tag 时自动构建 Android 安装包并发布到 GitHub Release；也可手动触发（workflow_dispatch）。
-# 产物名：wechat-chapter-<tag>-debug.apk，debug 签名，可直接覆盖安装。
+# 产物名：wechat-chapter-<tag>-debug.apk，debug 签名。CI 复用仓库内固定的 debug keystore
+# （keystore/debug.keystore，构建前复制到 ~/.android/debug.keystore），保证每次发版签名
+# 一致、新旧版本可互相覆盖安装。换 keystore 后已安装用户需先卸载旧版再装新版一次。
 # 发布前请先更新 src/app/version.json 的版本号，并确保 tag 是干净 semver（如 v2.1.91），
 # 否则 App 内的版本比较与展示会失真。详见 docs/android-release.md。
 on:
@@ -64,6 +66,17 @@ jobs:
           npx cap add android
           npx cap sync android
           npm run android:version
+
+      - name: Install pinned debug keystore
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ -f keystore/debug.keystore ]; then
+            cp keystore/debug.keystore "$HOME/.android/debug.keystore"
+            chmod 600 "$HOME/.android/debug.keystore"
+            echo "Pinned debug keystore installed ($(stat -c%s "$HOME/.android/debug.keystore") bytes); all releases share one signature"
+          else
+            echo "::warning::keystore/debug.keystore not found; AGP will auto-generate a fresh debug key (signature won't match prior releases)"
+          fi
 
       - name: Build debug APK
         working-directory: android

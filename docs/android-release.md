@@ -59,13 +59,16 @@ v3.0.0
 
 ### Release 签名说明
 
-当前构建的是 **debug 签名 APK**（用 Android SDK 自带的 debug keystore），可以直接覆盖安装已有的 debug 包，但**不能上架应用商店**，且换设备/换签名后无法覆盖安装。正式对外分发需要 release 签名：
+当前构建的是 **debug 签名 APK**。为了让不同版本之间能互相覆盖安装，CI 复用一份**固定的 debug keystore**（仓库内 [`keystore/debug.keystore`](../keystore/debug.keystore)）：工作流在 `./gradlew assembleDebug` 之前把它复制到 `~/.android/debug.keystore`，AGP 检测到该文件已存在就不再自动生成新的调试签名，因此每次发版的签名证书都相同，包管理器才允许覆盖安装。
+
+> ⚠️ 固定 keystore 之后，**第一次需要先在手机上卸载旧版再装新版**（旧版是另一把随机签名，无法覆盖）；这之后所有新版本都能正常覆盖更新。以后若更换 keystore，已安装用户同样需要卸载重装一次。
+> ⚠️ debug 签名**不能上架应用商店**。正式对外分发请改用 release 签名（keystore 放到 GitHub Secrets，不要提交到仓库）：
 
 1. 生成 keystore：`keytool -genkey -v -keystore bangnote.jks -keyalg RSA -keysize 2048 -validity 10000 -alias bangnote`
 2. 把 keystore 与密码以 GitHub Secrets 注入：`ANDROID_KEYSTORE`（base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`
 3. 在 workflow 里加一步把 keystore 解码写入 `android/app/bangnote.jks`，并在 `build.gradle` 的 `signingConfigs.release` 引用，任务改成 `assembleRelease`
 
-在没有 release 签名之前，保持 debug 构建即可（个人使用、覆盖安装不受影响）。
+在没有 release 签名之前，保持 debug 构建 + 固定 debug keystore 即可（个人使用，覆盖安装正常）。不要删除或更换 `keystore/debug.keystore`，否则已安装用户需要卸载重装。
 
 ## 4. 手动本地构建（备用）
 
