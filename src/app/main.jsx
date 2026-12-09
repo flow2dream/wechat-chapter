@@ -62,9 +62,27 @@ function Markdown({ text, empty = '', onImage }) {
   const html = useMemo(() => renderMarkdownHtml(text), [text]);
   if (!html) return empty ? <p className="app-note">{empty}</p> : null;
   return <div className="app-markdown" onClick={event => {
-    const image = event.target instanceof Element ? event.target.closest('img') : null;
-    if (image?.currentSrc || image?.src) onImage?.(image.currentSrc || image.src);
+    const target = event.target instanceof Element ? event.target : null;
+    const image = target?.closest('img');
+    if (image?.currentSrc || image?.src) {
+      onImage?.(image.currentSrc || image.src);
+      return;
+    }
+    const link = target?.closest('a');
+    if (!link) return;
+    event.preventDefault();
+    if (/^https?:/i.test(link.href)) openExternal(link.href);
   }} dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
+function formatInterval(minutes) {
+  const value = Number(minutes);
+  if (!Number.isFinite(value) || value <= 0) return '';
+  if (value === 60) return '每小时';
+  if (value === 1440) return '每天';
+  if (value % 1440 === 0) return `每 ${value / 1440} 天`;
+  if (value % 60 === 0) return `每 ${value / 60} 小时`;
+  return `每 ${value} 分钟`;
 }
 
 async function openExternal(url) {
@@ -587,7 +605,10 @@ function CollectPage({ active }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [qrUrl, setQrUrl] = useState('');
+  const [scheduleBusy, setScheduleBusy] = useState(false);
   const openedRef = useRef(false);
+  const daysTouched = useRef(false);
+  const scheduleRequest = useRef(0);
   const load = () => Promise.all([
     api('/wechat/browser/status').then(setState).catch(err => setError(err.message)),
     api('/wechat/sync-runs?limit=4').then(data => setRuns(Array.isArray(data) ? data : (data.items || []))).catch(() => {}),
@@ -647,6 +668,38 @@ function CollectPage({ active }) {
       .catch(() => {});
     return () => { stopped = true; };
   }, [active, state?.qrAvailable, state?.qrVersion]);
+  useEffect(() => {
+    const remoteDays = Number(state?.automation?.days);
+    if (!daysTouched.current && [3, 7, 30].includes(remoteDays)) setDays(remoteDays);
+  }, [state?.automation?.days]);
+  const saveSchedule = async (nextDays, nextMinutes) => {
+    const requestId = ++scheduleRequest.current;
+    setScheduleBusy(true);
+    setError('');
+    try {
+      const saved = await api('/wechat/collect/schedule', { method: 'PUT', body: { intervalMinutes: nextMinutes, days: nextDays } });
+      if (requestId !== scheduleRequest.current) return;
+      setState(current => (current ? { ...current, automation: saved } : current));
+      setMessage(`已改为最近 ${saved.days} 天，${formatInterval(saved.intervalMinutes)}自动采集`);
+    } catch (err) {
+      if (requestId !== scheduleRequest.current) return;
+      setError(err.message);
+      throw err;
+    } finally {
+      if (requestId === scheduleRequest.current) setScheduleBusy(false);
+    }
+  };
+  const chooseDays = async value => {
+    daysTouched.current = true;
+    const previous = days;
+    setDays(value);
+    try { await saveSchedule(value, Number(state?.automation?.intervalMinutes) || 60); }
+    catch { setDays(previous); }
+  };
+  const chooseInterval = async value => {
+    try { await saveSchedule(days, value); }
+    catch { /* 错误已写在页面上 */ }
+  };
   const start = async () => {
     setBusy(true);
     setError('');
@@ -672,15 +725,22 @@ function CollectPage({ active }) {
   </div>}>
     <p className="app-kicker">数据采集</p>
     <h2>{heading}</h2>
-    <p className="app-note">{running ? `已发现 ${formatCount(collection?.items ?? 0)} 篇` : state?.loggedIn ? '先选最近几天，再开始采集。登录会保留，下次不用再扫。' : '打开微信扫一扫。如果就是这部手机，先截图，再从相册识别。'}</p>
+    <p className="app-note">{running ? `已发现 ${formatCount(collection?.items ?? 0)} 篇` : state?.loggedIn ? '登录会保留，下次不用再扫。' : '打开微信扫一扫。如果就是这部手机，先截图，再从相册识别。'}</p>
     {state && !state.loggedIn ? <div className="app-qr">
       {qrUrl ? <img src={qrUrl} alt="公众号登录二维码" /> : <span>正在准备二维码…</span>}
       <span>确认登录后，这里会自动变成可以采集。</span>
     </div> : null}
     {state?.loggedIn ? <>
+      <p className="app-kicker app-section">自动采集</p>
+      <div className="app-segment" role="group" aria-label="自动采集间隔">
+        {[[60, '每小时'], [360, '每 6 小时'], [1440, '每天']].map(([value, label]) => (
+          <button key={value} className={Number(state.automation?.intervalMinutes) === value ? 'is-on' : ''} type="button" disabled={running || scheduleBusy} onClick={() => chooseInterval(value)}>{label}</button>
+        ))}
+      </div>
+      <p className="app-note">{state.automation?.nextRunAt ? `下次 ${formatWhen(state.automation.nextRunAt)}。点开始采集会立刻再抓一次。` : '点开始采集会立刻抓一次。自动采集按上面的间隔运行。'}</p>
       <div className="app-segment" role="group" aria-label="采集天数">
         {[3, 7, 30].map(value => (
-          <button key={value} className={days === value ? 'is-on' : ''} type="button" disabled={running} onClick={() => setDays(value)}>
+          <button key={value} className={days === value ? 'is-on' : ''} type="button" disabled={running || scheduleBusy} onClick={() => chooseDays(value)}>
             <span>最近 {value} 天</span>
           </button>
         ))}
