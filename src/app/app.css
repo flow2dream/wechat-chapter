@@ -637,6 +637,18 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhe
 }
 .app-run-changes strong,
 .app-run-changes small { display: block; }
+.app-run-change {
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
 .app-qr {
   margin-top: 16px;
   background: var(--card);
