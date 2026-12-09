@@ -8,7 +8,7 @@ import { Browser } from '@capacitor/browser';
 import { Capacitor } from '@capacitor/core';
 import { installApk } from '@bangnote/apk-install';
 import { renderMarkdownHtml } from './markdown.js';
-import { authHeaders, clearSessionToken, resolveApiUrl, setSessionToken } from '../lib/api-base.js';
+import { authHeaders, clearSessionToken, getSessionToken, resolveApiUrl, setSessionToken } from '../lib/api-base.js';
 
 const FRONTEND_VERSION = String(frontendMeta.version || '0.0.0');
 const TABS = [
@@ -1055,20 +1055,33 @@ function App() {
   const [bootAttempt, setBootAttempt] = useState(0);
   useEffect(() => {
     let stopped = false;
+    // 已登录过（本地有令牌）就直接进入，首页立刻开始加载，不再先等一次会话校验；
+    // 会话校验放到后台并行跑，失效再退回登录页。
+    const hasToken = Boolean(getSessionToken());
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
-    setReady(false);
     setBootError('');
+    if (hasToken) { setAuthed(true); setReady(true); }
+    else { setAuthed(false); setReady(false); }
     api('/auth/session', { signal: controller.signal })
-      .then(data => { if (!stopped) setAuthed(!data.authRequired || data.authenticated); })
+      .then(data => {
+        if (stopped) return;
+        const ok = !data.authRequired || data.authenticated;
+        setAuthed(ok);
+        if (!ok) clearSessionToken();
+        setReady(true);
+      })
       .catch(err => {
         if (stopped) return;
+        // 已有令牌时，网络抖动不打断已进入的界面；否则给出重试提示。
+        if (hasToken) { setAuthed(true); return; }
         setAuthed(false);
+        setReady(true);
         if (!err.authRequired) {
           setBootError(err.name === 'AbortError' ? '连接服务器超时，请检查网络后重试' : '无法连接服务，请检查网络后重试');
         }
       })
-      .finally(() => { clearTimeout(timer); if (!stopped) setReady(true); });
+      .finally(() => clearTimeout(timer));
     return () => { stopped = true; clearTimeout(timer); controller.abort(); };
   }, [bootAttempt]);
   const logout = async () => {
