@@ -400,7 +400,10 @@ function ArticlesPage({ active, focus }) {
     {items.length && items.length < total ? <button className="app-btn app-more" type="button" disabled={moreBusy} onClick={more}>{moreBusy ? '正在读取…' : `再看 20 篇 · 共 ${total}`}</button> : null}
     </div>
     {article ? <div className="app-screen-scroll">
-      <button className="app-back" type="button" onClick={() => closeLayer(() => setPicked(null))}><ChevronLeft size={18} />返回</button>
+      <div className="app-detail-bar">
+        <button className="app-back" type="button" onClick={() => closeLayer(() => setPicked(null))}><ChevronLeft size={18} />返回</button>
+        <span className="app-detail-bar-title">{article.title || '无标题'}</span>
+      </div>
       <h2>{article.title || '无标题'}</h2>
       <p className="app-note">{article.author || '未署名'} · {formatWhen(article.publishedAt)}</p>
       <div className="app-metrics two">
@@ -559,7 +562,10 @@ function ReviewPage({ active, onPending }) {
     </div>
     </div>
     {selected ? <div className="app-screen-scroll">
-      <button className="app-back" type="button" onClick={() => closeLayer(() => setOpenedId(''))}><ChevronLeft size={18} />返回</button>
+      <div className="app-detail-bar">
+        <button className="app-back" type="button" onClick={() => closeLayer(() => setOpenedId(''))}><ChevronLeft size={18} />返回</button>
+        <span className="app-detail-bar-title">{selected.article?.title || '无标题'}</span>
+      </div>
       <h2>{selected.article?.title || '无标题'}</h2>
       <p className="app-note">{selected.article?.author || '未署名'} · {formatWhen(selected.createdAt)}</p>
       {message ? <p className="app-success">{message}</p> : null}
