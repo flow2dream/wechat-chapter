@@ -524,7 +524,7 @@ function buildCohort(rows, dimension) {
   const groups = new Map();
   for (const row of rows) {
     const value = String(row.features?.[dimension] ?? '').trim();
-    if (!value || value === '待定') continue;
+    if (!value || value === '待定' || !Number.isFinite(row.metric)) continue;
     if (!groups.has(value)) groups.set(value, []);
     groups.get(value).push(row.metric);
   }
@@ -545,11 +545,26 @@ function buildCohort(rows, dimension) {
   return { dimension, baseline, minCohort: MIN_COHORT_SIZE, groups: groupsList };
 }
 
+/** 同一轮 cohort 只用一个指标口径：优先全员 24h，其次 72h，不足再用累计。 */
+function pickCohortBasis(rows) {
+  const candidates = ['24h', '72h', 'total'].map(basis => ({
+    basis,
+    rows: rows.filter(row => row.basis === basis && Number.isFinite(row.metric)),
+  }));
+  const ready = candidates.find(candidate => candidate.rows.length >= MIN_COHORT_SIZE);
+  if (ready) return ready;
+  return candidates.reduce((best, candidate) =>
+    candidate.rows.length > best.rows.length ? candidate : best);
+}
+
 function buildCohortReport(rows) {
+  const { basis, rows: cohortRows } = pickCohortBasis(rows);
   const dimensions = {};
-  for (const dimension of FEATURE_DIMENSIONS) dimensions[dimension] = buildCohort(rows, dimension);
+  for (const dimension of FEATURE_DIMENSIONS) dimensions[dimension] = buildCohort(cohortRows, dimension);
   return {
     metric: 'reads@24h > 72h > total',
+    basis,
+    basisCount: cohortRows.length,
     coverage: {
       total: rows.length,
       featured: rows.filter(row => row.featureCount > 0).length,
@@ -785,14 +800,38 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     return Array.isArray(stored?.items) ? stored.items : [];
   }
 
-  /** 手写/纠正结构化特征，覆盖 note 解析结果。 */
+  /** 手写/纠正结构化特征：按 id 或 title 合并，未传的维度保留已有值。 */
   function saveArticleFeatures(items) {
     if (!Array.isArray(items)) throw evolutionError('features 需要 items 数组', 'INVALID_EVOLUTION');
     const stamp = new Date(nowMs()).toISOString();
-    const normalized = items
-      .map(normalizeFeatureInput)
-      .slice(0, MAX_FEATURES)
-      .map(feature => ({ ...feature, updatedAt: stamp }));
+    const existing = readFeatureOverrides()
+      .map(raw => {
+        try { return normalizeFeatureInput(raw); } catch { return null; }
+      })
+      .filter(Boolean);
+    const merged = [...existing];
+    for (const raw of items) {
+      const feature = normalizeFeatureInput(raw);
+      const index = merged.findIndex(item =>
+        (feature.id && item.id === feature.id) || (feature.title && item.title === feature.title));
+      if (index < 0) {
+        merged.push({ ...feature, updatedAt: stamp });
+        continue;
+      }
+      const current = merged[index];
+      const next = { ...current };
+      for (const key of FEATURE_DIMENSIONS) {
+        if (feature[key]) next[key] = feature[key];
+      }
+      next.id = feature.id || current.id;
+      next.title = feature.title || current.title;
+      const confidence = finiteNumber(raw.confidence);
+      if (confidence != null) next.confidence = Math.min(1, Math.max(0, confidence));
+      next.source = 'manual';
+      next.updatedAt = stamp;
+      merged[index] = next;
+    }
+    const normalized = merged.slice(0, MAX_FEATURES);
     writeJsonAtomic(featuresPath(), { items: normalized, updatedAt: stamp });
     return normalized;
   }
@@ -868,23 +907,35 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     const map = new Map(readHypotheses().map(hypothesis => [hypothesis.id, hypothesis]));
     const stamp = new Date(nowMs()).toISOString();
     for (const raw of items) {
-      const normalized = normalizeHypothesis(raw);
-      const byId = normalized.id ? map.get(normalized.id) : null;
-      const byClaim = [...map.values()].find(hypothesis =>
-        hypothesis.dimension === normalized.dimension
-        && compactComparable(hypothesis.claim) === compactComparable(normalized.claim));
-      const target = byId || byClaim;
-      if (target) {
-        map.set(target.id, {
-          ...target,
-          ...normalized,
-          id: target.id,
-          createdAt: target.createdAt || stamp,
-          updatedAt: stamp,
-        });
-      } else {
-        map.set(normalized.id, { ...normalized, createdAt: stamp, updatedAt: stamp });
+      const rawId = String(raw?.id ?? '').trim();
+      let target = rawId ? map.get(rawId) : null;
+      let normalized = null;
+      if (!target) {
+        const claimText = String(raw?.claim ?? raw?.text ?? '').trim();
+        if (!claimText) throw evolutionError('更新假设需要 id，或提供 dimension + claim', 'INVALID_EVOLUTION');
+        normalized = normalizeHypothesis(raw);
+        target = [...map.values()].find(hypothesis =>
+          hypothesis.dimension === normalized.dimension
+          && compactComparable(hypothesis.claim) === compactComparable(normalized.claim)) || null;
       }
+      if (!target) {
+        map.set(normalized.id, { ...normalized, createdAt: stamp, updatedAt: stamp });
+        continue;
+      }
+      const patch = {};
+      for (const [key, value] of Object.entries(raw ?? {})) {
+        if (value !== undefined) patch[key] = value;
+      }
+      const mergedRaw = { ...target, ...patch, id: target.id };
+      if (raw?.text !== undefined && raw?.claim === undefined) mergedRaw.claim = raw.text;
+      const merged = normalizeHypothesis(mergedRaw);
+      map.set(target.id, {
+        ...target,
+        ...merged,
+        id: target.id,
+        createdAt: target.createdAt || stamp,
+        updatedAt: stamp,
+      });
     }
     const next = [...map.values()]
       .sort((left, right) => String(right.updatedAt || '').localeCompare(String(left.updatedAt || '')))

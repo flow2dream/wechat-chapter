@@ -375,6 +375,8 @@ test('结构化 note 解析成选题/框架，并按 24h 阅读做 cohort 统计
     const memory = store.getMemory();
     assert.equal(memory.cohorts.coverage.total, 3);
     assert.equal(memory.cohorts.coverage.at24h, 3);
+    assert.equal(memory.cohorts.basis, '24h');
+    assert.equal(memory.cohorts.basisCount, 3);
     const topic = memory.cohorts.dimensions.topic.groups.find(group => group.value === '工具更新');
     assert.equal(topic.count, 2);
     assert.equal(topic.medianReads, 525);
@@ -388,21 +390,88 @@ test('结构化 note 解析成选题/框架，并按 24h 阅读做 cohort 统计
   }
 });
 
-test('手写特征覆盖 note 解析结果', () => {
+test('手写特征按 id 合并，不会覆盖其他文章的纠正', () => {
   const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-features-'));
   try {
-    const items = [{ id: 'a3', title: '案例复盘 C', publishedAt: isoDaysAgo(1), reads: 200, note: '选题:案例复盘；框架:案例-拆解-复用' }];
+    const items = [
+      { id: 'a1', title: '工具更新 A', publishedAt: isoDaysAgo(2), reads: 300, note: '选题:工具更新；框架:问题-方案-清单' },
+      { id: 'a3', title: '案例复盘 C', publishedAt: isoDaysAgo(1), reads: 200, note: '选题:案例复盘；框架:案例-拆解-复用' },
+    ];
     const store = createArticleEvolutionStore(dir, {
       now: () => FIXED_NOW,
       listPublished: () => ({ items }),
     });
     store.savePublishedRecent({ fromLive: true, days: 7, items: items.map(({ id, title, note }) => ({ id, title, note })) });
     store.saveArticleFeatures([{ id: 'a3', topic: '行业事件', framework: '时间线-影响-动作', confidence: 1 }]);
-    const feature = store.getMemory().features.find(item => item.id === 'a3');
-    assert.equal(feature.topic, '行业事件');
-    assert.equal(feature.framework, '时间线-影响-动作');
-    assert.equal(feature.source, 'manual');
-    assert.equal(feature.confidence, 1);
+    store.saveArticleFeatures([{ id: 'a1', topic: '方法效率' }]);
+    store.saveArticleFeatures([{ id: 'a3', angle: '谁受影响' }]);
+    const memory = store.getMemory();
+    const a3 = memory.features.find(item => item.id === 'a3');
+    const a1 = memory.features.find(item => item.id === 'a1');
+    assert.equal(a3.topic, '行业事件');
+    assert.equal(a3.framework, '时间线-影响-动作');
+    assert.equal(a3.angle, '谁受影响');
+    assert.equal(a3.confidence, 1);
+    assert.equal(a1.topic, '方法效率');
+    assert.equal(a1.source, 'manual');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('cohort 只用一个指标口径，不用旧文累计阅读和新文 24h 混算', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-basis-'));
+  try {
+    const items = [
+      { id: 'n1', title: '新文 1', publishedAt: isoDaysAgo(1), reads: 120, note: '选题:工具更新' },
+      { id: 'n2', title: '新文 2', publishedAt: isoDaysAgo(2), reads: 100, note: '选题:工具更新' },
+      { id: 'o1', title: '旧文 1', publishedAt: isoDaysAgo(5), reads: 900, note: '选题:工具更新' },
+      { id: 'o2', title: '旧文 2', publishedAt: isoDaysAgo(6), reads: 700, note: '选题:工具更新' },
+      { id: 'o3', title: '旧文 3', publishedAt: isoDaysAgo(7), reads: 500, note: '选题:工具更新' },
+    ];
+    const snapshotReads = { n1: 80, n2: 60 };
+    const store = createArticleEvolutionStore(dir, {
+      now: () => FIXED_NOW,
+      listPublished: () => ({ items }),
+      listSnapshots: id => snapshotReads[id] == null ? [] : [{
+        capturedAt: new Date(Date.parse(items.find(item => item.id === id).publishedAt) + 24 * 3600000).toISOString(),
+        reads: snapshotReads[id],
+      }],
+    });
+    store.savePublishedRecent({ fromLive: true, days: 7, items: items.map(({ id, title, note }) => ({ id, title, note })) });
+    const memory = store.getMemory();
+    assert.equal(memory.cohorts.basis, 'total');
+    assert.equal(memory.cohorts.basisCount, 3);
+    const topic = memory.cohorts.dimensions.topic.groups[0];
+    assert.equal(topic.count, 3);
+    // 只按累计口径算中位：900 / 700 / 500 → 700；新文的 24h 80 / 60 不混进来
+    assert.equal(topic.medianReads, 700);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('cohort 忽略没有阅读数的文章，不抬高样本可靠性', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-null-'));
+  try {
+    const items = [
+      { id: 'a1', title: '有数据 1', publishedAt: isoDaysAgo(1), reads: 900, note: '选题:工具更新' },
+      { id: 'a2', title: '有数据 2', publishedAt: isoDaysAgo(2), reads: 300, note: '选题:工具更新' },
+      { id: 'a3', title: '无数据', publishedAt: isoDaysAgo(3), reads: null, note: '选题:工具更新' },
+    ];
+    const store = createArticleEvolutionStore(dir, {
+      now: () => FIXED_NOW,
+      listPublished: () => ({ items }),
+      listSnapshots: () => [],
+    });
+    store.savePublishedRecent({ fromLive: true, days: 7, items: items.map(({ id, title, note }) => ({ id, title, note })) });
+    const memory = store.getMemory();
+    assert.equal(memory.cohorts.basis, 'total');
+    assert.equal(memory.cohorts.coverage.unknown, 1);
+    const topic = memory.cohorts.dimensions.topic.groups[0];
+    assert.equal(topic.count, 2);
+    assert.equal(topic.reliable, false);
+    assert.equal(topic.medianReads, 600);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -421,6 +490,17 @@ test('假设台账按 id 或同 claim 合并，状态可更新也可删除', () 
     assert.equal(first.length, 1);
     assert.equal(first[0].status, 'pending');
     const id = first[0].id;
+
+    const partial = store.saveHypotheses([{
+      id,
+      dimension: 'topic',
+      claim: '工具更新比案例复盘的阅读中位更高',
+      status: 'supported',
+    }]);
+    const partialOne = partial.find(hypothesis => hypothesis.id === id);
+    assert.equal(partialOne.status, 'supported');
+    assert.deepEqual(partialOne.evidenceArticleIds, ['a1', 'a2']);
+    assert.equal(partialOne.confidence, 0.6);
 
     const updated = store.saveHypotheses([{
       id,

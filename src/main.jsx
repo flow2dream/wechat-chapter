@@ -1994,8 +1994,9 @@ function EvolutionMemoryPage({ notify }) {
                   <div className="evolution-baseline">
                     <strong>对照说明</strong>
                     <div className="evolution-baseline-stats">
-                      <div><span>指标</span><strong>24h → 72h → 累计</strong></div>
+                      <div><span>指标口径</span><strong>{cohorts.basis ? `${cohorts.basis}（统一）` : '24h → 72h → 累计'}</strong></div>
                       <div><span>基准阅读</span><strong>{formatMetric(cohorts.dimensions.topic.baseline)}</strong></div>
+                      <div><span>纳入篇数</span><strong>{cohorts.basisCount ?? 0}/{cohorts.coverage.total}</strong></div>
                       <div><span>已打标</span><strong>{cohorts.coverage.featured}/{cohorts.coverage.total}</strong></div>
                       <div><span>可靠样本</span><strong>≥ {cohorts.dimensions.topic.minCohort} 篇</strong></div>
                     </div>

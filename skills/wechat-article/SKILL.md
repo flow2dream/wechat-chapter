@@ -162,7 +162,7 @@ description: >-
 分析必须包含（顺序不要打乱）：
 
 1. **基准**：近作阅读/点赞中位数或均值；点出明显偏低的 2～5 篇  
-2. **选题归因（第一优先级）**：直接读 `wechat_get_evolution_memory` 返回的 `cohorts.dimensions.topic.groups`，对比各组样本数、阅读中位和 lift，回答「哪类选题有效、哪类偏弱、为什么」；`样本 < 3` 只当线索，不下结论。给出本篇要选的方向和要避开的选题  
+2. **选题归因（第一优先级）**：直接读 `wechat_get_evolution_memory` 返回的 `cohorts.dimensions.topic.groups`，对比各组样本数、阅读中位和 lift，回答「哪类选题有效、哪类偏弱、为什么」；`cohorts.basis` 是本轮统一口径（24h/72h/累计），不要跨口径比较；`样本 < 3` 只当线索，不下结论。给出本篇要选的方向和要避开的选题  
 3. **框架归因（第二优先级）**：读 `cohorts.dimensions.framework.groups`（必要时看 `opening` / `ending`），对比结构模板与表现的关系；写明本篇采用哪个框架，以及为什么  
 4. **对照高阅读**：`wechat_top_articles` 里做得好的 2～3 点，优先拆它的选题和框架，而不是句子  
 5. **假设台账（跨轮保留）**：先读 `hypotheses` 里 `pending` 的假设，再结合本轮数据标 `supported` / `rejected`，用 `wechat_save_hypotheses` 写回（同 `dimension` + 同 `claim` 会自动合并）；只新增本轮新假设。禁止每轮从零重写，禁止丢掉上一轮还没验证的假设。`latestAnalysis` 与 `hypotheses` 各保留一份台账  
