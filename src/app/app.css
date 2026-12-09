@@ -142,15 +142,16 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhe
   min-height: 44px;
   outline: none;
 }
-.app-list { display: flex; flex-direction: column; }
+.app-list { display: flex; flex-direction: column; gap: 8px; }
 .app-row {
   width: 100%;
   min-width: 0;
   text-align: left;
   border: 0;
-  background: transparent;
-  padding: 16px 0;
-  border-bottom: 1px solid var(--line);
+  background: var(--card);
+  border-radius: 16px;
+  padding: 16px;
+  box-shadow: var(--shadow);
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 4px 12px;
@@ -254,8 +255,17 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhe
   border-radius: 8px;
   color: var(--muted);
   font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  line-height: 1.2;
+  padding: 6px 4px;
 }
+.app-segment button small { font-size: 12px; font-weight: 400; color: var(--muted); }
 .app-segment button.is-on { background: var(--card); color: var(--ink); font-weight: 600; box-shadow: var(--shadow); }
+.app-segment button.is-on small { color: var(--ink); }
 .app-field { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; min-width: 0; color: var(--muted); font-size: 12px; }
 .app-field input, .app-field select {
   width: 100%;
@@ -332,3 +342,75 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhe
 .app-gate-copy p:last-child { color: var(--body); }
 .app-gate-form { display: flex; flex-direction: column; gap: 12px; }
 .app-gate .app-btn { width: 100%; }
+.app-section { margin: 24px 0 8px; }
+.app-banner {
+  width: 100%;
+  margin-top: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 16px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+  text-align: left;
+}
+.app-banner strong { font-size: 15px; font-weight: 600; }
+.app-banner span { color: var(--accent); font-size: 15px; font-weight: 600; }
+.app-link, .app-more, .app-logout { width: 100%; margin-top: 16px; flex: none; }
+.app-logout { margin-top: 24px; }
+.app-covers {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+.app-cover {
+  flex: 0 0 112px;
+  width: 112px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  text-align: left;
+}
+.app-cover.is-on { border-color: var(--accent); }
+.app-cover img, .app-cover-fallback {
+  display: block;
+  width: 100%;
+  height: 72px;
+  object-fit: cover;
+  background: var(--accent-soft);
+}
+.app-cover-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+.app-cover > span:last-child {
+  display: block;
+  padding: 8px;
+  color: var(--ink);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.app-run {
+  background: var(--card);
+  border-radius: 16px;
+  padding: 16px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.app-run strong { font-size: 15px; font-weight: 600; }
+.app-run small { color: var(--muted); font-size: 12px; }
