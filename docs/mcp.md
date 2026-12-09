@@ -177,15 +177,23 @@ npm start        # http://127.0.0.1:3001
 
 ### `wechat_get_evolution_memory`
 
-无参数。读取线上数据盘 `DATA_DIR/article-evolution`：近作快照（指标和对照基准按最近 7 天重算）、`standingRules`（长期全局记忆，只遵守 `status=active`）、本轮复盘，以及最近 12 轮措辞观察。写稿前先调用。
+无参数。读取线上数据盘 `DATA_DIR/article-evolution`：近作快照（指标和对照基准按最近 7 天重算）、`standingRules`（长期全局记忆，只遵守 `status=active`）、本轮复盘、最近 12 轮措辞观察，以及 `features`（逐篇结构化标签）、`cohorts`（选题/框架等维度的样本数、阅读中位、lift）和 `hypotheses`（假设台账）。写稿前先调用。
 
 ### `wechat_save_published_memory`
 
-参数：`fromLive`（建议 `true`）、`days`（默认 7）、`items`（只带 `note`）。覆盖写入近作快照。`baseline` 由服务端重算，传入值会被忽略。
+参数：`fromLive`（建议 `true`）、`days`（默认 7）、`items`（只带 `id`/`title`/`note`）。覆盖写入近作快照。`baseline` 由服务端重算，传入值会被忽略；`note` 里的结构化标签会被解析成 `features` 并生成 `cohorts`。
 
 ### `wechat_save_evolution_analysis`
 
 参数：`latestAnalysis`、`points`（恰好 3 条）、`apply`。每条 `points` 写成 `《近作标题》「一句原文」这句的问题以及本篇怎么换说法`。覆盖本轮复盘，并由服务端生成一节措辞观察（含当前近作篇数和中位数）。与已生效全局记忆或技能里已经规定的结构重复时会拒绝。日志只保留最近 12 轮。`logEntry` 仅兼容旧调用，传入 `points` 时忽略。
+
+### `wechat_save_article_features`
+
+参数：`items`（数组）。按 `id` 或 `title` 写入或覆盖单篇结构化特征：`topic` / `angle` / `framework` / `opening` / `ending`，可选 `confidence`。用于纠正 `note` 解析不准的情况；不传的字段保留 `note` 解析结果。
+
+### `wechat_save_hypotheses`
+
+参数：`items`（数组）。每条含 `dimension`（`topic` / `framework` / `angle` / `opening` / `ending`）、`claim`（4–240 字）、`status`（`pending` / `supported` / `rejected`，默认 `pending`）、`evidenceArticleIds`、`confidence`、`nextCheckAt`。按 `id` 或同 `dimension` + 同 `claim` 合并，用于跨轮保存选题/框架假设。
 
 ### `wechat_propose_standing_rule`
 
@@ -205,14 +213,16 @@ npm start        # http://127.0.0.1:3001
 1. wechat_get_skill                        → 拉取线上最新写稿约定（失败则停写；不必本机装 skills）
 2. wechat_overview                         → 账号整体是否已有数据、最近采集时间
 3. wechat_list_rejected_feedback           → 复盘最近拒稿原文与理由（写稿前）
-4. wechat_get_evolution_memory             → 读取线上近作记忆与进化日志
+4. wechat_get_evolution_memory             → 读取近作记忆、features、cohorts、hypotheses 与日志
 5. wechat_list_articles sort=published     → 拉近作指标
-6. wechat_save_published_memory            → 近作快照写入数据盘
+6. wechat_save_published_memory            → 近作快照写入数据盘（自动解析 note → features/cohorts）
 7. wechat_save_evolution_analysis          → 低阅读/低点赞复盘写入数据盘
-8. wechat_publisher_status                 → 提交前确认接口与封面
-9. wechat_submit_draft                     → 提交到网页待审核，不写公众号
-10. wechat_update_submission / delete      → 用户要求改稿或撤稿时就地处理
-11. 用户在网页「待审核」预览并点通过      → 才写入公众号草稿箱
+8. wechat_save_hypotheses                  → 选题/框架假设写回台账（同 claim 合并）
+9. wechat_save_article_features            → 仅在 note 解析不准时纠正个别篇
+10. wechat_publisher_status                → 提交前确认接口与封面
+11. wechat_submit_draft                    → 提交到网页待审核，不写公众号
+12. wechat_update_submission / delete      → 用户要求改稿或撤稿时就地处理
+13. 用户在网页「待审核」预览并点通过        → 才写入公众号草稿箱
 ```
 
 ### `wechat_list_skills` / `wechat_get_skill`

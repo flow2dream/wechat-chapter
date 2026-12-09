@@ -61,15 +61,18 @@
 
 ## 基准
 - 阅读中位 / 点赞中位：抄 baseline
+- 指标口径：优先 24h / 72h。`cohorts.coverage` 里看有多少篇有归一化数据；不足时用累计，并注明
 - 明显偏低：《…》《…》
 
 ## 选题归因（第一优先级）
-- 按 note 标签分组，对比各组阅读/点赞中位
-- 有效选题：…（证据：…）
-- 偏弱选题：…（证据：…）
+- 直接引用 `cohorts.dimensions.topic.groups`：取值 / 样本数 / 阅读中位 / lift
+- 有效选题：…（样本 N，lift +…，证据：…）
+- 偏弱选题：…（样本 N，lift −…，证据：…）
+- 样本 < 3 的只当线索，不下结论
 - 本篇要选：…；本篇要避：…
 
 ## 框架归因（第二优先级）
+- 直接引用 `cohorts.dimensions.framework.groups`，必要时看 `opening` / `ending`
 - 标题句式 / 开篇方式 / 分节结构 / 结尾动作 与表现的关系
 - 本篇采用框架：问题-方案-清单 / 时间线-影响-动作 / 对比-取舍-建议 / 案例-拆解-复用
 - 选它的理由：…
@@ -88,7 +91,7 @@
 3. …
 ```
 
-写台账时先读上一轮 `latestAnalysis`，逐条更新状态，只新增本轮假设；不要把上一轮还没验证的假设删掉。
+写台账时先读 `hypotheses` 里 `pending` 的条目，逐条更新状态，只新增本轮假设；不要把上一轮还没验证的假设删掉。同一轮用 `wechat_save_hypotheses` 写回：`dimension` 用 `topic` / `framework`，`claim` 一句可验证判断，`evidenceArticleIds` 放证据文章 id，状态用 `pending` / `supported` / `rejected`。`latestAnalysis` 里保留这份人可读版本。
 
 ### `points` 与 `apply`
 

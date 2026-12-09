@@ -29,7 +29,7 @@ const MAX_HYPOTHESES = 60;
 const MAX_HYPOTHESIS_CLAIM = 240;
 const MIN_COHORT_SIZE = 3;
 const FEATURE_DIMENSIONS = ['topic', 'angle', 'framework', 'opening', 'ending'];
-const HYPOTHESIS_DIMENSIONS = new Set(['topic', 'framework', 'wording']);
+const HYPOTHESIS_DIMENSIONS = new Set([...FEATURE_DIMENSIONS, 'wording']);
 const HYPOTHESIS_STATUSES = new Set(['pending', 'supported', 'rejected']);
 const NOTE_FEATURE_KEYS = {
   选题: 'topic', 题材: 'topic', topic: 'topic',

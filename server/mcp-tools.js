@@ -653,7 +653,7 @@ export const mcpTools = [
   },
   {
     name: 'wechat_save_hypotheses',
-    description: '写入跨轮假设台账。每条包含 dimension（topic / framework / wording）、claim（4-240 字可验证判断）、status（pending / supported / rejected）、evidenceArticleIds、confidence、nextCheckAt。按 id 或同维度同 claim 合并；同一假设只更新状态与证据，不要重复新增。',
+    description: '写入跨轮假设台账。每条包含 dimension（topic / framework / angle / opening / ending / wording）、claim（4-240 字可验证判断）、status（pending / supported / rejected）、evidenceArticleIds、confidence、nextCheckAt。按 id 或同维度同 claim 合并；同一假设只更新状态与证据，不要重复新增。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -663,7 +663,7 @@ export const mcpTools = [
             type: 'object',
             properties: {
               id: { type: 'string', description: '已有假设的 id；新假设留空' },
-              dimension: { type: 'string', enum: ['topic', 'framework', 'wording'] },
+              dimension: { type: 'string', enum: ['topic', 'framework', 'angle', 'opening', 'ending', 'wording'] },
               claim: { type: 'string', description: '4-240 字的可验证判断' },
               status: { type: 'string', enum: ['pending', 'supported', 'rejected'] },
               evidenceArticleIds: { type: 'array', items: { type: 'string' } },

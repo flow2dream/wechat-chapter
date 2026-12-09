@@ -116,7 +116,9 @@ description: >-
 | `article-evolution/standing-rules.json` | 全局记忆。人确认后长期生效，不跟 12 轮丢掉 | 人在进化记忆页维护；Agent 只能 `wechat_propose_standing_rule` 提议一条 |
 | `article-evolution/latest-analysis.md` | 本轮完整复盘（覆盖） | `wechat_save_evolution_analysis` 的 `latestAnalysis` |
 | `article-evolution/evolution-log.md` | 最近 **12** 轮措辞观察（超出丢弃最旧的） | 同上的 `points` + `apply` |
-| （读取） | 一次拿回全局记忆、本轮复盘和最近 12 轮措辞观察 | `wechat_get_evolution_memory` |
+| `article-evolution/article-features.json` | 结构化特征纠正。`note` 解析不准时手写覆盖 | `wechat_save_article_features` |
+| `article-evolution/hypotheses.json` | 选题/框架假设台账，跨轮保留，不跟 12 轮丢掉 | `wechat_save_hypotheses` |
+| （读取） | 一次拿回全局记忆、本轮复盘、最近 12 轮措辞观察、`features`、`cohorts`、`hypotheses` | `wechat_get_evolution_memory` |
 
 不要写到本机 workspace 冒充已完成；**必须以 MCP 写入线上**为准。
 
@@ -124,11 +126,11 @@ description: >-
 
 | 步骤 | 动作 |
 | --- | --- |
-| 1 | 调用 `wechat_get_evolution_memory`。`standingRules` 里 `status=active` 的每一条，本篇都要遵守。`evolutionLog` 只是最近 12 轮的措辞观察 |
+| 1 | 调用 `wechat_get_evolution_memory`。`standingRules` 里 `status=active` 的每一条，本篇都要遵守。`evolutionLog` 只是最近 12 轮的措辞观察；选题/框架直接看返回的 `cohorts` 与 `hypotheses`，不要自己重算中位 |
 | 2 | 调用 `wechat_list_articles`：`pageType=published`，`sort=published`，`days=7`（近作取最近 7 天发布，不再固定最近 10 篇；**勿复用上一轮旧结果**） |
 | 3 | 调用 `wechat_top_articles`：`limit=5`（高阅读对照） |
 | 4 | 必要时对低表现篇调用 `wechat_get_article` |
-| 5 | 调用 `wechat_save_published_memory`，`fromLive=true`，`days=7`。`items` 只带 `id`/`title`/`note`。服务端覆盖阅读量，并重算中位数。不要传 `baseline` |
+| 5 | 调用 `wechat_save_published_memory`，`fromLive=true`，`days=7`。`items` 只带 `id`/`title`/`note`。服务端覆盖阅读量，并重算中位数，同时按 `note` 生成 `features` 与 `cohorts`。不要传 `baseline` |
 
 `wechat_save_published_memory` 的 `items[]` 最小字段：
 
@@ -160,10 +162,10 @@ description: >-
 分析必须包含（顺序不要打乱）：
 
 1. **基准**：近作阅读/点赞中位数或均值；点出明显偏低的 2～5 篇  
-2. **选题归因（第一优先级）**：用 `note` 里的结构化标签把近作分组，对比各组阅读/点赞中位，回答「哪类选题有效、哪类偏弱、为什么」；给出本篇要选的方向和要避开的选题  
-3. **框架归因（第二优先级）**：对比标题句式、开篇方式、分节结构、结尾动作与表现的关系；写明本篇采用哪个框架，以及为什么  
+2. **选题归因（第一优先级）**：直接读 `wechat_get_evolution_memory` 返回的 `cohorts.dimensions.topic.groups`，对比各组样本数、阅读中位和 lift，回答「哪类选题有效、哪类偏弱、为什么」；`样本 < 3` 只当线索，不下结论。给出本篇要选的方向和要避开的选题  
+3. **框架归因（第二优先级）**：读 `cohorts.dimensions.framework.groups`（必要时看 `opening` / `ending`），对比结构模板与表现的关系；写明本篇采用哪个框架，以及为什么  
 4. **对照高阅读**：`wechat_top_articles` 里做得好的 2～3 点，优先拆它的选题和框架，而不是句子  
-5. **假设台账（跨轮保留）**：先读上一轮 `latestAnalysis` 里的台账，逐条标 `待验证 / 已验证 / 已否定`；只新增本轮新假设。禁止每轮从零重写，禁止丢掉上一轮还没验证的假设  
+5. **假设台账（跨轮保留）**：先读 `hypotheses` 里 `pending` 的假设，再结合本轮数据标 `supported` / `rejected`，用 `wechat_save_hypotheses` 写回（同 `dimension` + 同 `claim` 会自动合并）；只新增本轮新假设。禁止每轮从零重写，禁止丢掉上一轮还没验证的假设。`latestAnalysis` 里保留一份人可读的台账  
 6. **本轮措辞观察（第三优先级）**：恰好 **3 条**，只写近作原文里新看到的句子问题。每条格式：`《近作标题》「一句原文」这句的问题，以及本篇怎么换说法`。选题/框架归因写在上面的 `latestAnalysis`；`points` 里只放措辞，不再复述六段式、结尾三步、字数等固定结构  
 7. **禁止空话**：不得只写「再努力一点」「内容要加强」「去掉 AI 味」。去 AI 味这类长期要求若还没进全局记忆，用 `wechat_propose_standing_rule` 提议一条，等人确认；本轮 3 条仍要落到具体原句  
 
@@ -172,7 +174,10 @@ description: >-
 - **未调用** `wechat_save_published_memory` 与 `wechat_save_evolution_analysis`：**不得**进入选题、写正文、上传配图或 `wechat_submit_draft`
 - 正文必须遵守全部 `status=active` 的全局记忆。`proposed` 还没生效，不要当成已经通过
 - Agent **不能**改写、停用或覆盖 `standing-rules.json`。最多 `wechat_propose_standing_rule` 提议一条
-- **选题和框架结论写进 `latestAnalysis`，不要塞进 `points`**；服务端 `points` 只收措辞观察
+- **选题和框架结论写进 `latestAnalysis` 与 `hypotheses`，不要塞进 `points`**；服务端 `points` 只收措辞观察
+- 每轮复盘后调用 `wechat_save_hypotheses`：`dimension` 用 `topic` 或 `framework`，`claim` 写一句可验证的判断，`evidenceArticleIds` 放支撑文章 id；验证过的标 `supported`，被数据否掉的标 `rejected`。不要只写在 `latestAnalysis` 里
+- `cohorts` 是唯一统计口径。不要用账号总阅读量、总篇数或自己手算的中位数去替代它
+- 只有 `note` 解析不准时才调用 `wechat_save_article_features` 纠正个别字段；正常情况不要整批重写
 - 同一选题或框架规律连续 **≥2 轮**出现时，用 `wechat_propose_standing_rule` 提议一条（`source=repeated`，`sourceNote` 写清规律与出现轮次），等人确认后才生效
 - `wechat_save_evolution_analysis` 传 `latestAnalysis`（完整归因 + 假设台账）、`points`（恰好 3 条措辞观察）、`apply`（本轮这 3 句怎么写进正文）。不要再传自由长文 `logEntry`
 - 服务端会拒绝两类 points：和已生效全局记忆重复；复述六段式、结尾三步、1800–2400 字、标题带上今天、开篇先给数字

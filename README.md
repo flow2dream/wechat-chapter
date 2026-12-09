@@ -164,9 +164,11 @@ MCP 读取本机数据 API，服务需要先运行。对外部署时把 `PUBLIC_
 | `wechat_upload_image` | 上传正文图片到本机素材库 |
 | `wechat_list_skills` / `wechat_get_skill` | 列出 Skill；按需拉取 `SKILL.md` 或 references（写稿前先调用） |
 | `wechat_list_rejected_feedback` | 最近拒稿原文与理由，供复盘 |
-| `wechat_get_evolution_memory` | 读取近作快照、全局记忆、本轮复盘与最近 12 轮措辞观察 |
-| `wechat_save_published_memory` | 近作快照写入 `article-evolution`，对照基准由服务端重算 |
+| `wechat_get_evolution_memory` | 读取近作快照、全局记忆、本轮复盘、最近 12 轮措辞观察，以及 `features` / `cohorts` / `hypotheses` |
+| `wechat_save_published_memory` | 近作快照写入 `article-evolution`，对照基准由服务端重算，并按 `note` 生成结构化特征与分组统计 |
 | `wechat_save_evolution_analysis` | 本轮复盘覆盖写入；3 条措辞观察生成日志并只保留最近 12 轮 |
+| `wechat_save_article_features` | 纠正单篇结构化特征：选题 / 角度 / 框架 / 开篇 / 结尾 |
+| `wechat_save_hypotheses` | 写入选题/框架假设台账，跨轮保留并按同 claim 合并 |
 | `wechat_propose_standing_rule` | 提议一条全局记忆，确认前不会生效 |
 | `wechat_submit_draft` | 把文章提交到网页「待审核」，不直接写公众号草稿 |
 | `wechat_upload_draft` | 旧工具名，兼容保留；行为改为提交待审核 |

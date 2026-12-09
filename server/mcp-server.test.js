@@ -172,6 +172,14 @@ test('evolution memory tools read and write published snapshots', async () => {
       memory.apply = body.apply;
       return { ok: true, memory };
     }
+    if (method === 'PUT' && path === '/api/wechat/evolution/features') {
+      memory.features = body.items;
+      return { ok: true, features: body.items, memory };
+    }
+    if (method === 'PUT' && path === '/api/wechat/evolution/hypotheses') {
+      memory.hypotheses = body.hypotheses;
+      return { ok: true, hypotheses: body.hypotheses, memory };
+    }
     throw new Error(`unexpected ${method} ${path}`);
   };
   const server = createMcpServer({ tools: mcpTools });
@@ -211,10 +219,31 @@ test('evolution memory tools read and write published snapshots', async () => {
   assert.match(analyzedPayload.memory.evolutionLog, /标题带日期/);
   assert.equal(calls.at(-1).body.apply, '标题用今天的发布');
   assert.equal(calls.at(-1).body.points.length, 3);
+
+  const features = await server.handle({
+    jsonrpc: '2.0', id: 33, method: 'tools/call',
+    params: {
+      name: 'wechat_save_article_features',
+      arguments: { items: [{ id: 'a1', topic: '工具更新', framework: '问题-方案-清单' }] },
+    },
+  }, { request });
+  assert.equal(JSON.parse(features.result.content[0].text).features[0].topic, '工具更新');
+
+  const hypotheses = await server.handle({
+    jsonrpc: '2.0', id: 34, method: 'tools/call',
+    params: {
+      name: 'wechat_save_hypotheses',
+      arguments: { hypotheses: [{ dimension: 'topic', claim: '工具更新比案例复盘阅读更高', status: 'supported', evidenceArticleIds: ['a1'] }] },
+    },
+  }, { request });
+  assert.equal(JSON.parse(hypotheses.result.content[0].text).hypotheses[0].status, 'supported');
+
   assert.deepEqual(calls.map(call => `${call.method} ${call.path}`), [
     'GET /api/wechat/evolution',
     'PUT /api/wechat/evolution/published-recent',
     'PUT /api/wechat/evolution/analysis',
+    'PUT /api/wechat/evolution/features',
+    'PUT /api/wechat/evolution/hypotheses',
   ]);
 });
 

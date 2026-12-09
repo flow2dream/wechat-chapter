@@ -435,10 +435,12 @@ test('假设台账按 id 或同 claim 合并，状态可更新也可删除', () 
 
     store.saveHypotheses([{ dimension: 'framework', claim: '问题-方案-清单的结尾动作带来更多收藏' }]);
     store.saveHypotheses([{ dimension: 'framework', claim: '问题-方案-清单的结尾动作带来更多收藏', status: 'supported' }]);
-    assert.equal(store.getMemory().hypotheses.length, 2);
+    const opening = store.saveHypotheses([{ dimension: 'opening', claim: '具体冲突开篇比事实陈述阅读更高' }]);
+    assert.ok(opening.some(hypothesis => hypothesis.dimension === 'opening'));
+    assert.equal(store.getMemory().hypotheses.length, 3);
 
     store.deleteHypothesis(id);
-    assert.equal(store.getMemory().hypotheses.length, 1);
+    assert.equal(store.getMemory().hypotheses.length, 2);
     assert.throws(() => store.saveHypotheses([{ dimension: 'topic', claim: '短' }]), /4 到 240 字/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
