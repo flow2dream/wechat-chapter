@@ -138,19 +138,29 @@ function LoginPage({ onSuccess }) {
 function AuthGate({ children }) {
   const [auth, setAuth] = useState(null);
   const [bootError, setBootError] = useState('');
+  const [bootAttempt, setBootAttempt] = useState(0);
   useEffect(() => {
     let stopped = false;
-    api('/auth/session')
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    setAuth(null);
+    setBootError('');
+    api('/auth/session', { signal: controller.signal })
       .then(data => { if (!stopped) setAuth(data); })
       .catch(err => {
         if (stopped) return;
         if (err.status === 401 || err.authRequired) setAuth({ authRequired: true, authenticated: false });
-        else setBootError(err.message || '无法检查登录状态');
-      });
-    return () => { stopped = true; };
-  }, []);
+        else setBootError(err.name === 'AbortError' ? '连接服务器超时，请检查网络后重试' : (err.message || '无法检查登录状态'));
+      })
+      .finally(() => clearTimeout(timer));
+    return () => { stopped = true; clearTimeout(timer); controller.abort(); };
+  }, [bootAttempt]);
   if (bootError) {
-    return <div className="login-page"><div className="login-card"><strong>无法连接服务</strong><p className="login-footnote">{bootError}</p></div></div>;
+    return <div className="login-page"><div className="login-card">
+      <strong>无法连接服务</strong>
+      <p className="login-footnote">{bootError}</p>
+      <button type="button" className="button primary-button login-submit" onClick={() => setBootAttempt(n => n + 1)}>重试</button>
+    </div></div>;
   }
   if (!auth) {
     return <div className="login-page"><div className="login-card login-loading"><LoaderCircle size={18} className="spin" /><span>正在检查登录状态…</span></div></div>;
