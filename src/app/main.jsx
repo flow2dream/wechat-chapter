@@ -498,7 +498,6 @@ function AppShell({ onLogout, onAuthError }) {
     const scroller = document.querySelector('.app-screen-scroll');
     if (scroller) scroller.scrollTop = 0;
   };
-  const title = TABS.find(([id]) => id === tab)?.[1] || '稿序';
   const page = useMemo(() => {
     if (tab === 'articles') return <ArticlesPage />;
     if (tab === 'review') return <ReviewPage />;
@@ -507,10 +506,6 @@ function AppShell({ onLogout, onAuthError }) {
     return <HomePage onOpen={choose} />;
   }, [tab, onLogout, onAuthError]);
   return <div className="app-root">
-    <header className="app-top">
-      <strong>稿序</strong>
-      <span>{title}</span>
-    </header>
     <main className="app-body">{page}</main>
     <nav className="app-tabs" aria-label="App 导航">
       {TABS.map(([id, label, Icon]) => <button key={id} type="button" className={tab === id ? 'is-on' : ''} onClick={() => choose(id)}><Icon size={20} strokeWidth={1.8} />{label}</button>)}
