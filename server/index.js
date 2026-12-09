@@ -346,6 +346,7 @@ app.post('/api/media/import', express.json({ limit: '12mb' }), async (request, r
   }
 });
 
+// 图片文件按编号读取，不要求登录：手机 App 的 img 无法附带 Bearer。列表、上传和删除仍要登录。
 app.get('/api/media/:id/file', (request, response) => {
   try {
     const item = readMedia(request.params.id);

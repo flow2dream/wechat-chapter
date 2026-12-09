@@ -48,6 +48,10 @@ test('isPublicAuthPath allows session and login endpoints', () => {
   assert.equal(isPublicAuthPath({ method: 'POST', path: '/api/auth/login' }), true);
   assert.equal(isPublicAuthPath({ method: 'POST', path: '/api/auth/logout' }), false);
   assert.equal(isPublicAuthPath({ method: 'GET', path: '/api/overview' }), false);
+  assert.equal(isPublicAuthPath({ method: 'GET', path: '/api/media/11111111-2222-3333-4444-555555555555/file' }), true);
+  assert.equal(isPublicAuthPath({ method: 'HEAD', path: '/api/media/11111111-2222-3333-4444-555555555555/file' }), true);
+  assert.equal(isPublicAuthPath({ method: 'GET', path: '/api/media' }), false);
+  assert.equal(isPublicAuthPath({ method: 'DELETE', path: '/api/media/11111111-2222-3333-4444-555555555555/file' }), false);
 });
 
 test('access password file overrides env, stores a hash, and can clear auth', () => {
