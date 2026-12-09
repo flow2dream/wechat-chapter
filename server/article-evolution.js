@@ -22,6 +22,22 @@ const DEFAULT_LIVE_DAYS = 7;
 const MAX_LIVE_DAYS = 3650;
 // 向 listPublished 多取一些（按发布时间倒序），客户端再按时间窗裁剪，避免高频账号漏篇。
 const LIVE_FETCH_LIMIT = 200;
+// 结构化特征（选题/角度/框架/开篇/结尾）与 cohort 统计。
+const MAX_FEATURES = 200;
+const MAX_FEATURE_VALUE = 60;
+const MAX_HYPOTHESES = 60;
+const MAX_HYPOTHESIS_CLAIM = 240;
+const MIN_COHORT_SIZE = 3;
+const FEATURE_DIMENSIONS = ['topic', 'angle', 'framework', 'opening', 'ending'];
+const HYPOTHESIS_DIMENSIONS = new Set(['topic', 'framework', 'wording']);
+const HYPOTHESIS_STATUSES = new Set(['pending', 'supported', 'rejected']);
+const NOTE_FEATURE_KEYS = {
+  选题: 'topic', 题材: 'topic', topic: 'topic',
+  角度: 'angle', angle: 'angle',
+  框架: 'framework', 结构: 'framework', framework: 'framework',
+  开篇: 'opening', opening: 'opening',
+  结尾: 'ending', ending: 'ending',
+};
 const PIPE_LINE = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})\s*\|/;
 
 function evolutionError(message, code = 'INVALID_EVOLUTION') {
@@ -423,6 +439,151 @@ function renderStructuredEntry({ points, apply, baseline, windowDays, now }) {
   });
 }
 
+/* ---------- 结构化特征：note → 选题 / 角度 / 框架 / 开篇 / 结尾 ---------- */
+
+function parseNoteFeatures(note) {
+  const text = String(note ?? '').trim();
+  const features = { topic: '', angle: '', framework: '', opening: '', ending: '' };
+  if (!text) return features;
+  let hits = 0;
+  for (const part of text.split(/[；;\n]/)) {
+    const match = part.match(/^\s*([^:：]{1,10})[:：]\s*(.+)$/);
+    if (!match) continue;
+    const rawKey = match[1].trim();
+    const key = NOTE_FEATURE_KEYS[rawKey.toLowerCase()] || NOTE_FEATURE_KEYS[rawKey];
+    if (!key) continue;
+    const value = match[2].replace(/\s+/g, ' ').trim().slice(0, MAX_FEATURE_VALUE);
+    if (!value) continue;
+    features[key] = value;
+    hits += 1;
+  }
+  // 兼容旧 note：没有标签时把整句当题材，至少在 cohort 里可见。
+  if (!hits) features.topic = text.slice(0, MAX_FEATURE_VALUE);
+  return features;
+}
+
+function normalizeFeatureValue(value) {
+  return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_FEATURE_VALUE);
+}
+
+function normalizeFeatureInput(raw = {}) {
+  const feature = {
+    id: String(raw.id ?? '').trim().slice(0, 160),
+    title: String(raw.title ?? '').trim().slice(0, 160),
+  };
+  if (!feature.id && !feature.title) throw evolutionError('每条特征至少要有 id 或 title', 'INVALID_EVOLUTION');
+  for (const key of FEATURE_DIMENSIONS) feature[key] = normalizeFeatureValue(raw[key]);
+  const filled = FEATURE_DIMENSIONS.filter(key => feature[key]).length;
+  const confidence = finiteNumber(raw.confidence);
+  feature.confidence = confidence == null
+    ? Math.round((filled / FEATURE_DIMENSIONS.length) * 100) / 100
+    : Math.min(1, Math.max(0, confidence));
+  feature.source = 'manual';
+  return feature;
+}
+
+function timestampMs(value) {
+  if (value == null || value === '') return NaN;
+  const text = String(value).trim();
+  const direct = Date.parse(text);
+  if (Number.isFinite(direct)) return direct;
+  const parsed = Date.parse(text.replace(' ', 'T'));
+  return Number.isFinite(parsed) ? parsed : NaN;
+}
+
+/** 从采集快照里取发布后 ageHours 小时最接近的阅读数；偏离超过容差就视为没有。 */
+function readsAtAge(snapshots, publishedAt, ageHours) {
+  const published = timestampMs(publishedAt);
+  if (!Number.isFinite(published)) return null;
+  const target = published + ageHours * 3600000;
+  let best = null;
+  let bestDiff = Infinity;
+  for (const snapshot of Array.isArray(snapshots) ? snapshots : []) {
+    const captured = timestampMs(snapshot?.capturedAt);
+    const value = finiteNumber(snapshot?.reads ?? snapshot?.readers);
+    if (!Number.isFinite(captured) || value == null) continue;
+    const diff = Math.abs(captured - target);
+    if (diff < bestDiff) { bestDiff = diff; best = value; }
+  }
+  if (best == null) return null;
+  const tolerance = Math.max(6 * 3600000, ageHours * 0.35 * 3600000);
+  return bestDiff <= tolerance ? best : null;
+}
+
+/** 优先 24h、其次 72h，再退化到累计阅读；basis 标明用了哪一种。 */
+function normalizedMetric(item, snapshots) {
+  const reads24 = readsAtAge(snapshots, item?.publishedAt, 24);
+  if (reads24 != null) return { value: reads24, basis: '24h' };
+  const reads72 = readsAtAge(snapshots, item?.publishedAt, 72);
+  if (reads72 != null) return { value: reads72, basis: '72h' };
+  const total = readCount(item);
+  return total == null ? { value: null, basis: 'unknown' } : { value: total, basis: 'total' };
+}
+
+function buildCohort(rows, dimension) {
+  const groups = new Map();
+  for (const row of rows) {
+    const value = String(row.features?.[dimension] ?? '').trim();
+    if (!value || value === '待定') continue;
+    if (!groups.has(value)) groups.set(value, []);
+    groups.get(value).push(row.metric);
+  }
+  const all = rows.map(row => row.metric).filter(value => Number.isFinite(value));
+  const baseline = median(all);
+  const groupsList = [...groups.entries()]
+    .map(([value, values]) => {
+      const groupMedian = median(values);
+      return {
+        value,
+        count: values.length,
+        medianReads: groupMedian,
+        lift: baseline && groupMedian != null ? Math.round((groupMedian / baseline - 1) * 100) / 100 : null,
+        reliable: values.length >= MIN_COHORT_SIZE,
+      };
+    })
+    .sort((left, right) => (right.medianReads ?? -1) - (left.medianReads ?? -1));
+  return { dimension, baseline, minCohort: MIN_COHORT_SIZE, groups: groupsList };
+}
+
+function buildCohortReport(rows) {
+  const dimensions = {};
+  for (const dimension of FEATURE_DIMENSIONS) dimensions[dimension] = buildCohort(rows, dimension);
+  return {
+    metric: 'reads@24h > 72h > total',
+    coverage: {
+      total: rows.length,
+      featured: rows.filter(row => row.featureCount > 0).length,
+      at24h: rows.filter(row => row.basis === '24h').length,
+      at72h: rows.filter(row => row.basis === '72h').length,
+      totalFallback: rows.filter(row => row.basis === 'total').length,
+      unknown: rows.filter(row => row.basis === 'unknown').length,
+    },
+    dimensions,
+  };
+}
+
+function normalizeHypothesis(raw = {}) {
+  const claim = String(raw.claim ?? raw.text ?? '').replace(/\s+/g, ' ').trim();
+  if (claim.length < 4 || claim.length > MAX_HYPOTHESIS_CLAIM) {
+    throw evolutionError('假设写成 4 到 240 字的可验证判断', 'INVALID_EVOLUTION');
+  }
+  const dimension = HYPOTHESIS_DIMENSIONS.has(raw.dimension) ? raw.dimension : 'topic';
+  const status = HYPOTHESIS_STATUSES.has(raw.status) ? raw.status : 'pending';
+  const evidence = Array.isArray(raw.evidenceArticleIds)
+    ? raw.evidenceArticleIds.map(id => String(id).trim()).filter(Boolean).slice(0, 20)
+    : [];
+  const confidence = finiteNumber(raw.confidence);
+  return {
+    id: String(raw.id ?? '').trim() || randomUUID(),
+    dimension,
+    claim,
+    status,
+    evidenceArticleIds: evidence,
+    confidence: confidence == null ? 0.5 : Math.min(1, Math.max(0, confidence)),
+    nextCheckAt: raw.nextCheckAt == null ? null : String(raw.nextCheckAt),
+  };
+}
+
 /**
  * @param {string} dataDir
  * @param {{
@@ -432,7 +593,7 @@ function renderStructuredEntry({ points, apply, baseline, windowDays, now }) {
  *   listPublished 应返回 pageType=published、按 publishedAt 降序的文章卡片（含最新指标）；
  *   会再按 days 时间窗在客户端裁剪，listPublished 是否支持 days 不影响最终结果。
  */
-export function createArticleEvolutionStore(dataDir, { listPublished, now } = {}) {
+export function createArticleEvolutionStore(dataDir, { listPublished, listSnapshots, now } = {}) {
   const nowMs = () => {
     try { return Number(now?.()) || Date.now(); }
     catch { return Date.now(); }
@@ -442,6 +603,8 @@ export function createArticleEvolutionStore(dataDir, { listPublished, now } = {}
   const analysisPath = () => join(root(), 'latest-analysis.md');
   const logPath = () => join(root(), 'evolution-log.md');
   const rulesPath = () => join(root(), 'standing-rules.json');
+  const featuresPath = () => join(root(), 'article-features.json');
+  const hypothesesPath = () => join(root(), 'hypotheses.json');
 
   /** 取最近 days 天内发布的文章卡片（按 publishedAt 降序，最多 MAX_ITEMS 篇）。 */
   function liveCards({ days = DEFAULT_LIVE_DAYS, limit = LIVE_FETCH_LIMIT } = {}) {
@@ -617,10 +780,133 @@ export function createArticleEvolutionStore(dataDir, { listPublished, now } = {}
     return { id, deleted: true };
   }
 
+  function readFeatureOverrides() {
+    const stored = readJson(featuresPath(), { items: [] });
+    return Array.isArray(stored?.items) ? stored.items : [];
+  }
+
+  /** 手写/纠正结构化特征，覆盖 note 解析结果。 */
+  function saveArticleFeatures(items) {
+    if (!Array.isArray(items)) throw evolutionError('features 需要 items 数组', 'INVALID_EVOLUTION');
+    const stamp = new Date(nowMs()).toISOString();
+    const normalized = items
+      .map(normalizeFeatureInput)
+      .slice(0, MAX_FEATURES)
+      .map(feature => ({ ...feature, updatedAt: stamp }));
+    writeJsonAtomic(featuresPath(), { items: normalized, updatedAt: stamp });
+    return normalized;
+  }
+
+  /** 把近作条目合并成「条目 + 结构化特征」；note 解析为主，手写特征覆盖。 */
+  function buildFeatures(items) {
+    const overrides = readFeatureOverrides();
+    const byId = new Map();
+    const byTitle = new Map();
+    for (const raw of overrides) {
+      let feature;
+      try { feature = normalizeFeatureInput(raw); } catch { continue; }
+      if (feature.id) byId.set(feature.id, feature);
+      if (feature.title) byTitle.set(feature.title, feature);
+    }
+    return (Array.isArray(items) ? items : []).map(item => {
+      const parsed = parseNoteFeatures(item?.note);
+      const override = byId.get(String(item?.id ?? '')) || byTitle.get(String(item?.title ?? ''));
+      const merged = { ...parsed };
+      if (override) {
+        for (const key of FEATURE_DIMENSIONS) {
+          if (override[key]) merged[key] = override[key];
+        }
+      }
+      const filled = FEATURE_DIMENSIONS.filter(key => merged[key]).length;
+      return {
+        id: String(item?.id ?? '').trim(),
+        title: String(item?.title ?? '').trim(),
+        note: String(item?.note ?? '').trim(),
+        ...merged,
+        confidence: override ? override.confidence : Math.round((filled / FEATURE_DIMENSIONS.length) * 100) / 100,
+        source: override ? 'manual' : (filled ? 'note' : 'none'),
+      };
+    });
+  }
+
+  function buildMetricRows(items) {
+    const features = buildFeatures(items);
+    return features.map((feature, index) => {
+      const item = items[index] || {};
+      let snapshots = [];
+      if (typeof listSnapshots === 'function') {
+        try { snapshots = listSnapshots(item.id, { limit: 200 }) || []; } catch { snapshots = []; }
+      }
+      const metric = normalizedMetric(item, snapshots);
+      return {
+        item,
+        features: feature,
+        featureCount: FEATURE_DIMENSIONS.filter(key => feature[key]).length,
+        metric: metric.value,
+        basis: metric.basis,
+      };
+    });
+  }
+
+  function readHypotheses() {
+    const stored = readJson(hypothesesPath(), { hypotheses: [] });
+    const list = Array.isArray(stored?.hypotheses) ? stored.hypotheses : [];
+    return list.map(raw => {
+      let normalized;
+      try { normalized = normalizeHypothesis(raw); } catch { return null; }
+      return {
+        ...normalized,
+        createdAt: raw?.createdAt ? String(raw.createdAt) : null,
+        updatedAt: raw?.updatedAt ? String(raw.updatedAt) : null,
+      };
+    }).filter(Boolean).slice(0, MAX_HYPOTHESES);
+  }
+
+  /** 按 id 或同维度同 claim 合并；新条目补 createdAt，旧条目只更新状态与证据。 */
+  function saveHypotheses(items) {
+    if (!Array.isArray(items)) throw evolutionError('hypotheses 需要数组', 'INVALID_EVOLUTION');
+    const map = new Map(readHypotheses().map(hypothesis => [hypothesis.id, hypothesis]));
+    const stamp = new Date(nowMs()).toISOString();
+    for (const raw of items) {
+      const normalized = normalizeHypothesis(raw);
+      const byId = normalized.id ? map.get(normalized.id) : null;
+      const byClaim = [...map.values()].find(hypothesis =>
+        hypothesis.dimension === normalized.dimension
+        && compactComparable(hypothesis.claim) === compactComparable(normalized.claim));
+      const target = byId || byClaim;
+      if (target) {
+        map.set(target.id, {
+          ...target,
+          ...normalized,
+          id: target.id,
+          createdAt: target.createdAt || stamp,
+          updatedAt: stamp,
+        });
+      } else {
+        map.set(normalized.id, { ...normalized, createdAt: stamp, updatedAt: stamp });
+      }
+    }
+    const next = [...map.values()]
+      .sort((left, right) => String(right.updatedAt || '').localeCompare(String(left.updatedAt || '')))
+      .slice(0, MAX_HYPOTHESES);
+    writeJsonAtomic(hypothesesPath(), { hypotheses: next, updatedAt: stamp });
+    return next;
+  }
+
+  function deleteHypothesis(id) {
+    const list = readHypotheses();
+    const next = list.filter(hypothesis => hypothesis.id !== id);
+    if (next.length === list.length) throw evolutionError('没有这条假设', 'HYPOTHESIS_NOT_FOUND');
+    writeJsonAtomic(hypothesesPath(), { hypotheses: next, updatedAt: new Date(nowMs()).toISOString() });
+    return { id, deleted: true };
+  }
+
   function getMemory() {
     const diskPublished = readJson(publishedPath(), null);
     const published = withLiveRefresh(diskPublished);
     const standingRules = readStandingRules();
+    const items = published?.items ?? [];
+    const rows = buildMetricRows(items);
     return {
       path: 'DATA_DIR/article-evolution',
       publishedRecent: published,
@@ -628,11 +914,16 @@ export function createArticleEvolutionStore(dataDir, { listPublished, now } = {}
       latestAnalysis: readText(analysisPath(), ''),
       evolutionLog: readEvolutionLog(),
       evolutionLogLimit: MAX_LOG_ENTRIES,
+      features: rows.map(row => row.features),
+      cohorts: buildCohortReport(rows),
+      hypotheses: readHypotheses(),
       updatedAt: {
         publishedRecent: published?.liveRefreshedAt ?? published?.syncedAt ?? diskPublished?.syncedAt ?? null,
         standingRules: fileMtimeIso(rulesPath()),
         latestAnalysis: fileMtimeIso(analysisPath()),
         evolutionLog: fileMtimeIso(logPath()),
+        features: fileMtimeIso(featuresPath()),
+        hypotheses: fileMtimeIso(hypothesesPath()),
       },
     };
   }
@@ -745,5 +1036,8 @@ export function createArticleEvolutionStore(dataDir, { listPublished, now } = {}
     addStandingRule,
     updateStandingRule,
     deleteStandingRule,
+    saveArticleFeatures,
+    saveHypotheses,
+    deleteHypothesis,
   };
 }
