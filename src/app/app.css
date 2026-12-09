@@ -33,21 +33,13 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhe
   overflow: hidden;
   background: var(--base);
 }
-.app-top {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  padding: calc(16px + env(safe-area-inset-top)) 16px 12px;
-}
-.app-top strong { font-size: 17px; font-weight: 600; letter-spacing: 0.04em; }
-.app-top span { color: var(--muted); font-size: 12px; }
 .app-body {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  padding-top: env(safe-area-inset-top);
 }
 .app-screen { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .app-screen-scroll {
@@ -56,7 +48,7 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhe
   min-width: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  padding: 0 16px 16px;
+  padding: 16px;
   -webkit-overflow-scrolling: touch;
 }
 .app-tabs {
