@@ -597,7 +597,7 @@ const COLLECT_PHASE = {
   complete: '完成',
 };
 
-function CollectPage({ active }) {
+function CollectPage({ active, onOpenArticle }) {
   const [state, setState] = useState(null);
   const [runs, setRuns] = useState([]);
   const [openRun, setOpenRun] = useState('');
@@ -768,13 +768,20 @@ function CollectPage({ active }) {
             <small>{formatWhen(run.capturedAt || run.createdAt)} · 新增 {formatCount(run.insertedCount ?? 0)} · 更新 {formatCount(run.updatedCount ?? 0)}</small>
           </button>
           {open ? <div className="app-run-changes">
-            {changes.length ? changes.map((change, index) => <div key={`${run.id}-${change.contentId || index}`}>
-              <strong>{change.title || '未命名文章'}</strong>
-              <small>{change.action === 'inserted' ? '新增' : '更新'}{(change.metrics || []).map(metric => ` · ${metric.label} ${metric.from == null ? '' : `${formatCount(metric.from)} → `}${formatCount(metric.to)}`).join('')}</small>
-            </div>) : <small>这次没有文章指标变化。</small>}
+            {changes.length ? changes.map((change, index) => {
+              const line = `${change.action === 'inserted' ? '新增' : '更新'}${(change.metrics || []).map(metric => ` · ${metric.label} ${metric.from == null ? '' : `${formatCount(metric.from)} → `}${formatCount(metric.to)}`).join('')}`;
+              const title = change.title || '未命名文章';
+              return change.contentId ? <button key={`${run.id}-${change.contentId}`} className="app-run-change" type="button" onClick={() => onOpenArticle?.({ id: change.contentId, title })}>
+                <strong>{title}</strong>
+                <small>{line}</small>
+              </button> : <div key={`${run.id}-${index}`}>
+                <strong>{title}</strong>
+                <small>{line}</small>
+              </div>;
+            }) : <small>这次没有文章指标变化。</small>}
           </div> : null}
         </div>;
-      }) : <div className="app-empty-card"><strong>还没有采集记录</strong><p>完成后，点开记录可以看新增和更新的文章。</p></div>}
+      }) : <div className="app-empty-card"><strong>还没有采集记录</strong><p>完成后，点开记录，再点文章就能看到详情。</p></div>}
     </div>
   </Screen>;
 }
@@ -900,7 +907,7 @@ function AppShell({ onLogout, onAuthError }) {
       {seen.has('home') ? <div className={tab === 'home' ? 'app-page' : 'app-page is-off'}><HomePage active={tab === 'home'} onOpen={choose} onPending={setPending} /></div> : null}
       {seen.has('articles') ? <div className={tab === 'articles' ? 'app-page' : 'app-page is-off'}><ArticlesPage active={tab === 'articles'} focus={focus} /></div> : null}
       {seen.has('review') ? <div className={tab === 'review' ? 'app-page' : 'app-page is-off'}><ReviewPage active={tab === 'review'} onPending={setPending} /></div> : null}
-      {seen.has('collect') ? <div className={tab === 'collect' ? 'app-page' : 'app-page is-off'}><CollectPage active={tab === 'collect'} /></div> : null}
+      {seen.has('collect') ? <div className={tab === 'collect' ? 'app-page' : 'app-page is-off'}><CollectPage active={tab === 'collect'} onOpenArticle={article => choose('articles', article)} /></div> : null}
       {seen.has('update') ? <div className={tab === 'update' ? 'app-page' : 'app-page is-off'}><UpdatePage active={tab === 'update'} onBack={() => choose('home')} onLogout={onLogout} onAuthError={onAuthError} /></div> : null}
     </main>
     <nav className="app-tabs" aria-label="App 导航" hidden={tab === 'update'}>
