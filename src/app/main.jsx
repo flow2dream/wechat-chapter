@@ -141,13 +141,40 @@ function LoginScreen({ onSuccess }) {
   </form>;
 }
 
+function ReadTrend({ points }) {
+  const series = (Array.isArray(points) ? points : [])
+    .map(point => ({ day: String(point.day || ''), value: Number(point.daily?.reads?.value) || 0 }))
+    .filter(point => point.day);
+  if (series.length < 2) return null;
+  const width = 320;
+  const height = 128;
+  const padX = 4;
+  const padY = 12;
+  const max = Math.max(...series.map(point => point.value), 1);
+  const x = index => padX + (series.length === 1 ? 0 : index / (series.length - 1)) * (width - padX * 2);
+  const y = value => height - padY - (value / max) * (height - padY * 2);
+  const line = series.map((point, index) => `${index ? 'L' : 'M'}${x(index).toFixed(1)},${y(point.value).toFixed(1)}`).join(' ');
+  const area = `${line} L${x(series.length - 1).toFixed(1)},${height - padY} L${x(0).toFixed(1)},${height - padY} Z`;
+  const label = day => day.slice(5).replace('-', '/');
+  return <figure className="app-chart">
+    <figcaption className="app-kicker">近 30 天新增阅读</figcaption>
+    <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="近 30 天新增阅读折线">
+      <path d={area} fill="rgba(59, 110, 245, 0.12)" />
+      <path d={line} fill="none" stroke="#3b6ef5" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+    </svg>
+    <div className="app-chart-axis"><span>{label(series[0].day)}</span><span>{label(series.at(-1).day)}</span></div>
+  </figure>;
+}
+
 function HomePage({ onOpen }) {
   const [data, setData] = useState(null);
+  const [trend, setTrend] = useState([]);
   const [pending, setPending] = useState(0);
   const [recent, setRecent] = useState([]);
   const [error, setError] = useState('');
   useEffect(() => {
     api('/overview?days=30').then(setData).catch(err => setError(err.message));
+    api('/wechat/trend?days=30').then(next => setTrend(next.points || [])).catch(() => {});
     api('/wechat/submissions?status=pending&limit=1').then(next => setPending(next.counts?.pending || 0)).catch(() => {});
     api('/wechat/articles?limit=3&sort=published').then(next => setRecent(next.items || [])).catch(() => {});
   }, []);
@@ -164,7 +191,8 @@ function HomePage({ onOpen }) {
       <div className="app-metric"><strong>{formatCount(data.publishedArticles ?? 0)}</strong><span>文章</span></div>
       <div className="app-metric"><strong>{formatCount(data.recent?.articles ?? 0)}</strong><span>近 30 天</span></div>
     </div>
-    <p className="app-note">最近采集 {formatWhen(data.latestCapturedAt)}。微信后台的统计会有延迟。</p>
+    <ReadTrend points={trend} />
+    <p className="app-note">最近采集 {formatWhen(data.latestCapturedAt)}。折线是每天新增的阅读，微信后台的统计会有延迟。</p>
     {pending ? <button className="app-banner" type="button" onClick={() => onOpen('review')}>
       <strong>{pending} 篇待审核</strong>
       <span>去处理</span>

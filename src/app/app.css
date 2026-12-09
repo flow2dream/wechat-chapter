@@ -455,6 +455,9 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhe
 .app-gate-copy p:last-child { color: var(--body); }
 .app-gate-form { display: flex; flex-direction: column; gap: 12px; }
 .app-gate .app-btn { width: 100%; }
+.app-chart { margin: 16px 0 0; }
+.app-chart svg { display: block; width: 100%; height: auto; }
+.app-chart-axis { display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; }
 .app-section { margin: 24px 0 8px; }
 .app-banner {
   width: 100%;

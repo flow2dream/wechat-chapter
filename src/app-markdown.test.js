@@ -15,6 +15,8 @@ test('app article body is rendered as markdown and stays inside the screen', () 
   assert.match(app, /pushState\(\{ appLayer: true \}/);
   assert.match(app, /backButton/);
   assert.match(app, /exitApp/);
+  assert.match(app, /wechat\/trend\?days=30/);
+  assert.match(app, /近 30 天新增阅读折线/);
   assert.match(css, /text-align:\s*justify/);
   assert.match(app, /<Markdown text=\{picked\.summary\}/);
   assert.doesNotMatch(app, /plainText/);
