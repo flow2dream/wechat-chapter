@@ -162,7 +162,7 @@ function ReadTrend({ points }) {
       <path d={area} fill="rgba(59, 110, 245, 0.12)" />
       <path d={line} fill="none" stroke="#3b6ef5" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
     </svg>
-    <div className="app-chart-axis"><span>{label(series[0].day)}</span><span>{label(series.at(-1).day)}</span></div>
+    <div className="app-chart-axis"><span>{label(series[0].day)}</span><span>最高 {formatCount(max)}</span><span>{label(series.at(-1).day)}</span></div>
   </figure>;
 }
 
@@ -246,21 +246,8 @@ function ArticlesPage() {
       setMoreBusy(false);
     }
   };
-  if (picked) {
-    return <Screen>
-      <button className="app-back" type="button" onClick={() => closeLayer(() => setPicked(null))}><ChevronLeft size={18} />返回</button>
-      <h2>{picked.title || '无标题'}</h2>
-      <p className="app-note">{picked.author || '未署名'} · {formatWhen(picked.publishedAt)}</p>
-      <div className="app-metrics">
-        <div className="app-metric"><strong>{formatCount(picked.reads)}</strong><span>阅读</span></div>
-        <div className="app-metric"><strong>{formatCount(picked.likes)}</strong><span>点赞</span></div>
-        <div className="app-metric"><strong>{formatCount(picked.favorites)}</strong><span>收藏</span></div>
-      </div>
-      <Markdown text={picked.summary} empty="这篇没有摘要。采集到的是阅读数据，正文在公众号原文里。" />
-      {picked.url ? <a className="app-btn app-link" href={picked.url} target="_blank" rel="noreferrer">打开原文</a> : null}
-    </Screen>;
-  }
-  return <Screen>
+  return <div className="app-screen">
+    <div className="app-screen-scroll" hidden={Boolean(picked)}>
     <label className="app-search">
       <Search size={16} />
       <input aria-label="搜索文章" placeholder="搜索标题" value={query} onChange={event => setQuery(event.target.value)} />
@@ -274,7 +261,20 @@ function ArticlesPage() {
       </div>}
     </div>
     {items.length && items.length < total ? <button className="app-btn app-more" type="button" disabled={moreBusy} onClick={more}>{moreBusy ? '正在读取…' : `再看 20 篇 · 共 ${total}`}</button> : null}
-  </Screen>;
+    </div>
+    {picked ? <div className="app-screen-scroll">
+      <button className="app-back" type="button" onClick={() => closeLayer(() => setPicked(null))}><ChevronLeft size={18} />返回</button>
+      <h2>{picked.title || '无标题'}</h2>
+      <p className="app-note">{picked.author || '未署名'} · {formatWhen(picked.publishedAt)}</p>
+      <div className="app-metrics">
+        <div className="app-metric"><strong>{formatCount(picked.reads)}</strong><span>阅读</span></div>
+        <div className="app-metric"><strong>{formatCount(picked.likes)}</strong><span>点赞</span></div>
+        <div className="app-metric"><strong>{formatCount(picked.favorites)}</strong><span>收藏</span></div>
+      </div>
+      <Markdown text={picked.summary} empty="这篇没有摘要。采集到的是阅读数据，正文在公众号原文里。" />
+      {picked.url ? <a className="app-btn app-link" href={picked.url} target="_blank" rel="noreferrer">打开原文</a> : null}
+    </div> : null}
+  </div>;
 }
 
 function ReviewPage() {
@@ -333,14 +333,37 @@ function ReviewPage() {
       setBusy(false);
     }
   };
-  if (selected) {
-    const dock = selected.status === 'pending' ? <div className="app-dock">
-      <button className="app-btn quiet" type="button" disabled={busy} onClick={() => run(`/wechat/submissions/${selected.id}/reject`, { note }, '已拒绝')}>拒绝</button>
-      <button className="app-btn primary" type="button" disabled={busy || !cover} onClick={approve}>通过</button>
-    </div> : <div className="app-dock">
-      <button className="app-btn" type="button" disabled={busy} onClick={() => run(`/wechat/submissions/${selected.id}/reopen`, {}, '已退回待审核')}>退回待审核</button>
-    </div>;
-    return <Screen dock={dock}>
+  const dock = !selected ? null : selected.status === 'pending' ? <div className="app-dock">
+    <button className="app-btn quiet" type="button" disabled={busy} onClick={() => run(`/wechat/submissions/${selected.id}/reject`, { note }, '已拒绝')}>拒绝</button>
+    <button className="app-btn primary" type="button" disabled={busy || !cover} onClick={approve}>通过</button>
+  </div> : <div className="app-dock">
+    <button className="app-btn" type="button" disabled={busy} onClick={() => run(`/wechat/submissions/${selected.id}/reopen`, {}, '已退回待审核')}>退回待审核</button>
+  </div>;
+  return <div className="app-screen">
+    <div className="app-screen-scroll" hidden={Boolean(selected)}>
+    <div className="app-segment" role="tablist" aria-label="审核状态">
+      {[['pending', '待审核'], ['uploaded', '已入库'], ['rejected', '已拒绝']].map(([id, label]) => (
+        <button key={id} className={status === id ? 'is-on' : ''} type="button" onClick={() => setStatus(id)}>
+          <span>{label}</span>
+          <small>{data.counts?.[id] ?? 0}</small>
+        </button>
+      ))}
+    </div>
+    {message ? <p className="app-success">{message}</p> : null}
+    {error ? <p className="app-error">{error}</p> : null}
+    <div className="app-list">
+      {(data.items || []).length ? data.items.map(item => (
+        <button className="app-row" type="button" key={item.id} onClick={() => setOpenedId(item.id)}>
+          <strong>{item.article?.title || '无标题'}</strong>
+          <small>{item.article?.author || '未署名'} · {formatWhen(item.createdAt)}</small>
+        </button>
+      )) : <div className="app-empty-card">
+        <strong>这里是空的</strong>
+        <p>换一个状态，或等新的投稿进来。</p>
+      </div>}
+    </div>
+    </div>
+    {selected ? <div className="app-screen-scroll">
       <button className="app-back" type="button" onClick={() => closeLayer(() => setOpenedId(''))}><ChevronLeft size={18} />返回</button>
       <h2>{selected.article?.title || '无标题'}</h2>
       <p className="app-note">{selected.article?.author || '未署名'} · {formatWhen(selected.createdAt)}</p>
@@ -369,31 +392,9 @@ function ReviewPage() {
           <input value={note} maxLength={500} onChange={event => setNote(event.target.value)} placeholder="可选，会写进拒稿记录" />
         </label>
       </> : selected.reviewNote ? <p className="app-note">拒绝说明：{selected.reviewNote}</p> : null}
-    </Screen>;
-  }
-  return <Screen>
-    <div className="app-segment" role="tablist" aria-label="审核状态">
-      {[['pending', '待审核'], ['uploaded', '已入库'], ['rejected', '已拒绝']].map(([id, label]) => (
-        <button key={id} className={status === id ? 'is-on' : ''} type="button" onClick={() => setStatus(id)}>
-          <span>{label}</span>
-          <small>{data.counts?.[id] ?? 0}</small>
-        </button>
-      ))}
-    </div>
-    {message ? <p className="app-success">{message}</p> : null}
-    {error ? <p className="app-error">{error}</p> : null}
-    <div className="app-list">
-      {(data.items || []).length ? data.items.map(item => (
-        <button className="app-row" type="button" key={item.id} onClick={() => setOpenedId(item.id)}>
-          <strong>{item.article?.title || '无标题'}</strong>
-          <small>{item.article?.author || '未署名'} · {formatWhen(item.createdAt)}</small>
-        </button>
-      )) : <div className="app-empty-card">
-        <strong>这里是空的</strong>
-        <p>换一个状态，或等新的投稿进来。</p>
-      </div>}
-    </div>
-  </Screen>;
+    </div> : null}
+    {dock}
+  </div>;
 }
 
 const COLLECT_PHASE = {
@@ -540,12 +541,19 @@ function UpdatePage({ onLogout, onAuthError }) {
 function AppShell({ onLogout, onAuthError }) {
   const initial = TABS.some(([id]) => id === window.location.hash.slice(1)) ? window.location.hash.slice(1) : 'home';
   const [tab, setTab] = useState(initial);
+  const [seen, setSeen] = useState(() => new Set([initial]));
   const choose = id => {
     setTab(id);
-    window.location.hash = id;
-    const scroller = document.querySelector('.app-screen-scroll');
-    if (scroller) scroller.scrollTop = 0;
+    if (window.location.hash !== `#${id}`) window.location.hash = id;
   };
+  useEffect(() => {
+    setSeen(current => {
+      if (current.has(tab)) return current;
+      const next = new Set(current);
+      next.add(tab);
+      return next;
+    });
+  }, [tab]);
   useEffect(() => {
     const syncHash = () => {
       const id = window.location.hash.slice(1);
@@ -575,15 +583,14 @@ function AppShell({ onLogout, onAuthError }) {
       listener?.remove();
     };
   }, []);
-  const page = useMemo(() => {
-    if (tab === 'articles') return <ArticlesPage />;
-    if (tab === 'review') return <ReviewPage />;
-    if (tab === 'collect') return <CollectPage />;
-    if (tab === 'update') return <UpdatePage onLogout={onLogout} onAuthError={onAuthError} />;
-    return <HomePage onOpen={choose} />;
-  }, [tab, onLogout, onAuthError]);
   return <div className="app-root">
-    <main className="app-body">{page}</main>
+    <main className="app-body">
+      {seen.has('home') ? <div className={tab === 'home' ? 'app-page' : 'app-page is-off'}><HomePage onOpen={choose} /></div> : null}
+      {seen.has('articles') ? <div className={tab === 'articles' ? 'app-page' : 'app-page is-off'}><ArticlesPage /></div> : null}
+      {seen.has('review') ? <div className={tab === 'review' ? 'app-page' : 'app-page is-off'}><ReviewPage /></div> : null}
+      {seen.has('collect') ? <div className={tab === 'collect' ? 'app-page' : 'app-page is-off'}><CollectPage /></div> : null}
+      {seen.has('update') ? <div className={tab === 'update' ? 'app-page' : 'app-page is-off'}><UpdatePage onLogout={onLogout} onAuthError={onAuthError} /></div> : null}
+    </main>
     <nav className="app-tabs" aria-label="App 导航">
       {TABS.map(([id, label, Icon]) => <button key={id} type="button" className={tab === id ? 'is-on' : ''} onClick={() => choose(id)}><Icon size={20} strokeWidth={1.8} />{label}</button>)}
     </nav>

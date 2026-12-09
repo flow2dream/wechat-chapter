@@ -41,6 +41,8 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhe
   overflow: hidden;
   padding-top: env(safe-area-inset-top);
 }
+.app-page { display: contents; }
+.app-page.is-off { display: none; }
 .app-screen { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .app-screen-scroll {
   flex: 1 1 auto;
@@ -48,9 +50,11 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhe
   min-width: 0;
   overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 16px;
   -webkit-overflow-scrolling: touch;
 }
+.app-screen-scroll[hidden] { display: none; }
 .app-tabs {
   flex: 0 0 auto;
   display: grid;
@@ -74,6 +78,7 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhe
   font-size: 12px;
 }
 .app-tabs button.is-on { color: var(--accent); background: var(--accent-soft); }
+.app-tabs button:active, .app-row:active, .app-btn:active, .app-banner:active { opacity: 0.72; }
 
 .app-kicker { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
 .app-hero-value {
@@ -139,11 +144,10 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhe
   width: 100%;
   min-width: 0;
   text-align: left;
-  border: 0;
   background: var(--card);
+  border: 1px solid var(--line);
   border-radius: 16px;
   padding: 16px;
-  box-shadow: var(--shadow);
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 4px 12px;
