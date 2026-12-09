@@ -600,6 +600,8 @@ const COLLECT_PHASE = {
 function CollectPage({ active }) {
   const [state, setState] = useState(null);
   const [runs, setRuns] = useState([]);
+  const [openRun, setOpenRun] = useState('');
+  const [hasArticles, setHasArticles] = useState(null);
   const [days, setDays] = useState(3);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -612,6 +614,7 @@ function CollectPage({ active }) {
   const load = () => Promise.all([
     api('/wechat/browser/status').then(setState).catch(err => setError(err.message)),
     api('/wechat/sync-runs?limit=4').then(data => setRuns(Array.isArray(data) ? data : (data.items || []))).catch(() => {}),
+    api('/wechat/articles?limit=1').then(data => setHasArticles((data.total || 0) > 0)).catch(() => {}),
   ]);
   const openLogin = async () => {
     setBusy(true);
@@ -706,7 +709,7 @@ function CollectPage({ active }) {
     setMessage('');
     try {
       const result = await api('/wechat/collect', { method: 'POST', body: { pageType: 'published', days } });
-      setMessage(`已开始采集最近 ${result.days || days} 天`);
+      setMessage(result.firstCollection ? '已开始采集全部历史' : `已开始采集最近 ${result.days || days} 天`);
       await load();
     } catch (err) {
       setError(err.message);
@@ -737,7 +740,7 @@ function CollectPage({ active }) {
           <button key={value} className={Number(state.automation?.intervalMinutes) === value ? 'is-on' : ''} type="button" disabled={running || scheduleBusy} onClick={() => chooseInterval(value)}>{label}</button>
         ))}
       </div>
-      <p className="app-note">{state.automation?.nextRunAt ? `下次 ${formatWhen(state.automation.nextRunAt)}。点开始采集会立刻再抓一次。` : '点开始采集会立刻抓一次。自动采集按上面的间隔运行。'}</p>
+      <p className="app-note">{hasArticles === false ? '第一次采集会读取全部历史。下面的天数从下一次开始生效。' : (state.automation?.nextRunAt ? `下次 ${formatWhen(state.automation.nextRunAt)}。点开始采集会立刻再抓一次。` : '点开始采集会立刻抓一次。自动采集按上面的间隔运行。')}</p>
       <div className="app-segment" role="group" aria-label="采集天数">
         {[3, 7, 30].map(value => (
           <button key={value} className={days === value ? 'is-on' : ''} type="button" disabled={running || scheduleBusy} onClick={() => chooseDays(value)}>
@@ -756,12 +759,22 @@ function CollectPage({ active }) {
     {error ? <p className="app-error">{error}</p> : null}
     <p className="app-kicker app-section">最近记录</p>
     <div className="app-list">
-      {runs.length ? runs.map(run => (
-        <div className="app-run" key={run.id}>
-          <strong>{run.status === 'succeeded' ? '采集完成' : run.status === 'partial' ? '部分完成' : run.status === 'failed' ? '采集失败' : '采集'}</strong>
-          <small>{formatWhen(run.capturedAt || run.createdAt)} · 新增 {formatCount(run.insertedCount ?? 0)} · 更新 {formatCount(run.updatedCount ?? 0)}</small>
-        </div>
-      )) : <div className="app-empty-card"><strong>还没有采集记录</strong><p>完成后，新增和更新的篇数会列在这里。</p></div>}
+      {runs.length ? runs.map(run => {
+        const changes = Array.isArray(run.changes) ? run.changes : [];
+        const open = openRun === run.id;
+        return <div className="app-run" key={run.id}>
+          <button className="app-run-toggle" type="button" aria-expanded={open} onClick={() => setOpenRun(open ? '' : run.id)}>
+            <strong>{run.status === 'succeeded' ? '采集完成' : run.status === 'partial' ? '部分完成' : run.status === 'failed' ? '采集失败' : '采集'}</strong>
+            <small>{formatWhen(run.capturedAt || run.createdAt)} · 新增 {formatCount(run.insertedCount ?? 0)} · 更新 {formatCount(run.updatedCount ?? 0)}</small>
+          </button>
+          {open ? <div className="app-run-changes">
+            {changes.length ? changes.map((change, index) => <div key={`${run.id}-${change.contentId || index}`}>
+              <strong>{change.title || '未命名文章'}</strong>
+              <small>{change.action === 'inserted' ? '新增' : '更新'}{(change.metrics || []).map(metric => ` · ${metric.label} ${metric.from == null ? '' : `${formatCount(metric.from)} → `}${formatCount(metric.to)}`).join('')}</small>
+            </div>) : <small>这次没有文章指标变化。</small>}
+          </div> : null}
+        </div>;
+      }) : <div className="app-empty-card"><strong>还没有采集记录</strong><p>完成后，点开记录可以看新增和更新的文章。</p></div>}
     </div>
   </Screen>;
 }

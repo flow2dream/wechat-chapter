@@ -616,7 +616,27 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhe
   gap: 4px;
 }
 .app-run strong { font-size: 15px; font-weight: 600; }
-.app-run small { color: var(--muted); font-size: 12px; }
+.app-run small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.app-run-toggle {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.app-run-changes {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.app-run-changes strong,
+.app-run-changes small { display: block; }
 .app-qr {
   margin-top: 16px;
   background: var(--card);
