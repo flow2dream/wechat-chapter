@@ -124,17 +124,19 @@ function ArticleRow({ item, onClick }) {
 const layers = [];
 
 function closeLayer(fallback) {
-  if (window.history.state?.appLayer) window.history.back();
+  if (window.history.state?.returnTab) window.history.go(-2);
+  else if (window.history.state?.appLayer) window.history.back();
   else fallback();
 }
 
-function useLayer(open, close) {
+function useLayer(open, close, returnTabRef) {
   const closeRef = useRef(close);
   closeRef.current = close;
   useEffect(() => {
     if (!open) return undefined;
     const token = { close: () => closeRef.current() };
-    window.history.pushState({ appLayer: true }, '');
+    const returnTab = returnTabRef?.current || '';
+    window.history.pushState({ appLayer: true, ...(returnTab ? { returnTab } : {}) }, '');
     layers.push(token);
     const onPop = () => {
       if (layers[layers.length - 1] !== token) return;
@@ -310,7 +312,8 @@ function ArticlesPage({ active, focus }) {
   const [picked, setPicked] = useState(null);
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState('');
-  useLayer(Boolean(picked), () => setPicked(null));
+  const returnTabRef = useRef('');
+  useLayer(Boolean(picked), () => setPicked(null), returnTabRef);
   const [ready, setReady] = useState(false);
   const [moreBusy, setMoreBusy] = useState(false);
   const itemsRef = useRef([]);
@@ -318,6 +321,7 @@ function ArticlesPage({ active, focus }) {
   itemsRef.current = items;
   useEffect(() => {
     if (!focus?.article) return;
+    returnTabRef.current = focus.returnTo || '';
     setPicked(focus.article);
   }, [focus?.token]);
   useEffect(() => {
@@ -382,7 +386,7 @@ function ArticlesPage({ active, focus }) {
     {error ? <p className="app-error">{error}</p> : null}
     {ready && items.length ? <p className="app-kicker">{query ? `找到 ${total} 篇` : `共 ${total} 篇`}</p> : null}
     <div className="app-list">
-      {items.length ? items.map(item => <ArticleRow key={item.id} item={item} onClick={() => setPicked(item)} />) : <div className="app-empty-card">
+      {items.length ? items.map(item => <ArticleRow key={item.id} item={item} onClick={() => { returnTabRef.current = ''; setPicked(item); }} />) : <div className="app-empty-card">
         <strong>{query ? '没有匹配的标题' : '还没有文章'}</strong>
         <p>{ready ? (query ? '换一个词，或清空搜索看全部文章。' : '采集完成后，文章会列在这里。') : '正在读取文章…'}</p>
       </div>}
@@ -867,8 +871,8 @@ function AppShell({ onLogout, onAuthError }) {
   const [seen, setSeen] = useState(() => new Set([initial]));
   const [pending, setPending] = useState(0);
   const [focus, setFocus] = useState(null);
-  const choose = (id, article) => {
-    if (article) setFocus({ token: Date.now(), article });
+  const choose = (id, article, returnTo) => {
+    if (article) setFocus({ token: Date.now(), article, returnTo: returnTo || '' });
     setTab(id);
     if (window.location.hash !== `#${id}`) window.location.hash = id;
   };
@@ -890,7 +894,8 @@ function AppShell({ onLogout, onAuthError }) {
     let listener;
     CapApp.addListener('backButton', () => {
       if (window.history.state?.appLayer) {
-        window.history.back();
+        if (window.history.state.returnTab) window.history.go(-2);
+        else window.history.back();
         return;
       }
       const id = window.location.hash.slice(1);
@@ -914,7 +919,7 @@ function AppShell({ onLogout, onAuthError }) {
       {seen.has('home') ? <div className={tab === 'home' ? 'app-page' : 'app-page is-off'}><HomePage active={tab === 'home'} onOpen={choose} onPending={setPending} /></div> : null}
       {seen.has('articles') ? <div className={tab === 'articles' ? 'app-page' : 'app-page is-off'}><ArticlesPage active={tab === 'articles'} focus={focus} /></div> : null}
       {seen.has('review') ? <div className={tab === 'review' ? 'app-page' : 'app-page is-off'}><ReviewPage active={tab === 'review'} onPending={setPending} /></div> : null}
-      {seen.has('collect') ? <div className={tab === 'collect' ? 'app-page' : 'app-page is-off'}><CollectPage active={tab === 'collect'} onOpenArticle={article => choose('articles', article)} /></div> : null}
+      {seen.has('collect') ? <div className={tab === 'collect' ? 'app-page' : 'app-page is-off'}><CollectPage active={tab === 'collect'} onOpenArticle={article => choose('articles', article, 'collect')} /></div> : null}
       {seen.has('update') ? <div className={tab === 'update' ? 'app-page' : 'app-page is-off'}><UpdatePage active={tab === 'update'} onBack={() => choose('home')} onLogout={onLogout} onAuthError={onAuthError} /></div> : null}
     </main>
     <nav className="app-tabs" aria-label="App 导航" hidden={tab === 'update'}>
