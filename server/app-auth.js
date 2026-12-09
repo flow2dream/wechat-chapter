@@ -421,5 +421,7 @@ export function isPublicAuthPath(request) {
   if (path === '/api/health') return true;
   if (path === '/api/auth/session' && (method === 'GET' || method === 'HEAD')) return true;
   if (path === '/api/auth/login' && method === 'POST') return true;
+  // 手机 App 的图片标签带不上登录令牌。素材编号不可猜测，只放开这一份文件本身。
+  if ((method === 'GET' || method === 'HEAD') && /^\/api\/media\/[^/]+\/file$/.test(path)) return true;
   return false;
 }
