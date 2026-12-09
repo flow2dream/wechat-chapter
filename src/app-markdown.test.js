@@ -14,9 +14,12 @@ test('app article body is rendered as markdown and stays inside the screen', () 
   assert.doesNotMatch(app, /plainText/);
   assert.doesNotMatch(app, /slice\(0,\s*700\)/);
   assert.match(css, /overflow-wrap:\s*anywhere/);
+  assert.match(css, /overflow-wrap:\s*break-word/);
   assert.match(css, /grid-template-columns:\s*minmax\(0,\s*1fr\)/);
   assert.match(css, /table-layout:\s*fixed/);
   assert.match(css, /\.app-markdown img/);
+  assert.match(css, /\.app-markdown pre \{/);
+  assert.match(css, /ul:has\(\.md-task-box\)/);
   assert.match(markdown, /marked\.parse/);
   assert.match(markdown, /DOMPurify/);
   assert.doesNotMatch(app, /styles\.css/);

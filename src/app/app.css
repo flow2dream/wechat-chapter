@@ -191,8 +191,8 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhe
   max-width: 100%;
   color: var(--body);
   font-size: 15px;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
+  line-height: 1.7;
+  overflow-wrap: break-word;
 }
 .app-markdown > :first-child { margin-top: 0; }
 .app-markdown h1,
@@ -200,51 +200,129 @@ h2 { font-size: 17px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhe
 .app-markdown h3,
 .app-markdown h4 {
   color: var(--ink);
-  font-size: 17px;
   font-weight: 600;
   line-height: 1.35;
-  margin: 16px 0 8px;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
+.app-markdown h1,
+.app-markdown h2 { font-size: 17px; margin: 24px 0 8px; }
+.app-markdown h3,
+.app-markdown h4 { font-size: 15px; margin: 16px 0 8px; }
 .app-markdown p,
 .app-markdown ul,
 .app-markdown ol,
 .app-markdown blockquote,
-.app-markdown pre { margin: 8px 0; }
+.app-markdown pre,
+.app-markdown table { margin: 8px 0 16px; }
 .app-markdown ul,
 .app-markdown ol { padding-left: 1.25em; }
-.app-markdown li { margin: 4px 0; }
-.app-markdown a { color: var(--accent); }
+.app-markdown li { margin: 8px 0; min-width: 0; overflow-wrap: break-word; }
+.app-markdown a { color: var(--accent); overflow-wrap: anywhere; }
 .app-markdown img,
-.app-markdown video { display: block; max-width: 100%; height: auto; border-radius: 12px; }
-.app-markdown pre { max-width: 100%; overflow-x: auto; white-space: pre-wrap; }
-.app-markdown table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.app-markdown code { font-size: 12px; overflow-wrap: anywhere; }
-.app-markdown pre code { white-space: pre-wrap; }
+.app-markdown video {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  margin: 12px 0;
+  border-radius: 12px;
+  background: rgba(22, 24, 29, 0.06);
+}
+.app-markdown p > em:only-child {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  font-style: normal;
+  line-height: 1.45;
+}
+.app-markdown pre {
+  max-width: 100%;
+  margin-left: 0;
+  margin-right: 0;
+  padding: 12px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+  white-space: pre-wrap;
+}
+.app-markdown code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.app-markdown :not(pre) > code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(22, 24, 29, 0.06);
+}
+.app-markdown pre code {
+  padding: 0;
+  background: transparent;
+  white-space: pre-wrap;
+}
 .app-markdown blockquote {
   margin-left: 0;
-  padding-left: 12px;
-  border-left: 2px solid var(--line);
+  padding: 4px 0 4px 12px;
+  border-left: 2px solid var(--accent);
   color: var(--muted);
+}
+.app-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
 }
 .app-markdown th,
 .app-markdown td {
-  border-bottom: 1px solid var(--line);
+  border: 1px solid var(--line);
   padding: 8px;
   text-align: left;
   font-size: 12px;
+  line-height: 1.45;
   vertical-align: top;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.app-markdown th { font-weight: 600; background: var(--card); }
+.app-markdown ul:has(.md-task-box),
+.app-markdown ol:has(.md-task-box) {
+  list-style: none;
+  padding-left: 0;
+}
+.app-markdown li:has(.md-task-box) { list-style: none; }
+.app-markdown li:has(.md-task-box) > p,
+.app-markdown li:has(> .md-task-box) {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
 }
 .app-markdown .md-task-box {
-  display: inline-block;
-  width: 12px;
-  height: 12px;
-  margin-right: 8px;
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
   border: 1px solid var(--muted);
   border-radius: 4px;
-  vertical-align: -1px;
+  background: var(--card);
+  box-sizing: border-box;
 }
-.app-markdown .md-task-box.is-checked { background: var(--accent); border-color: var(--accent); }
+.app-markdown .md-task-box.is-checked {
+  position: relative;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.app-markdown .md-task-box.is-checked::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 5px;
+  height: 9px;
+  border: solid var(--accent);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
 
 .app-segment { display: flex; gap: 4px; padding: 4px; margin-bottom: 16px; background: rgba(22, 24, 29, 0.05); border-radius: 12px; }
 .app-segment button {
