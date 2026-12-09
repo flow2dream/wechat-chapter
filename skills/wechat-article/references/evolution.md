@@ -60,8 +60,9 @@
 - 样本：最近 7 天。中位数用返回的 baseline，不要另算账号总数
 
 ## 基准
-- 阅读中位 / 点赞中位：抄 baseline
-- 指标口径：优先 24h / 72h。`cohorts.coverage` 里看有多少篇有归一化数据；不足时用累计，并注明
+- 阅读中位 / 点赞中位：抄 `publishedRecent.baseline`（累计口径）
+- cohort 基准：用 `cohorts.dimensions.*.baseline`（`cohorts.basis` 统一口径），不要和累计 baseline 混比
+- 指标口径：优先 24h / 72h。`cohorts.coverage` 里看有多少篇有归一化数据；不足时用累计，并在分析里注明
 - 明显偏低：《…》《…》
 
 ## 选题归因（第一优先级）
@@ -91,7 +92,7 @@
 3. …
 ```
 
-写台账时先读 `hypotheses` 里 `pending` 的条目，逐条更新状态，只新增本轮假设；不要把上一轮还没验证的假设删掉。同一轮用 `wechat_save_hypotheses` 写回：`dimension` 用 `topic` / `framework`，`claim` 一句可验证判断，`evidenceArticleIds` 放证据文章 id，状态用 `pending` / `supported` / `rejected`。`latestAnalysis` 里保留这份人可读版本。
+写台账时先读 `hypotheses` 里 `pending` 的条目，逐条更新状态，只新增本轮假设；不要把上一轮还没验证的假设删掉。同一轮用 `wechat_save_hypotheses` 写回，或在保存复盘时一并传 `hypotheses`（有 `pending` 时必须传）：`dimension` 用 `topic` / `framework`，`claim` 一句可验证判断，`evidenceArticleIds` 放证据文章 id，状态用 `pending` / `supported` / `rejected`。`latestAnalysis` 里保留这份人可读版本。
 
 ### `points` 与 `apply`
 
