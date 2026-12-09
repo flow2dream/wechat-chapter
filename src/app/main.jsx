@@ -360,6 +360,7 @@ function ReviewPage({ active, onPending }) {
   useLayer(Boolean(openedId), () => setOpenedId(''));
   const [covers, setCovers] = useState([]);
   const [cover, setCover] = useState('');
+  const [coverBusy, setCoverBusy] = useState(false);
   const [note, setNote] = useState('');
   const [rejecting, setRejecting] = useState(false);
   const [error, setError] = useState('');
@@ -381,9 +382,47 @@ function ReviewPage({ active, onPending }) {
   useEffect(() => {
     if (!active) return undefined;
     let stopped = false;
-    api('/wechat/covers').then(next => { if (!stopped) setCovers(next.items || []); }).catch(() => {});
+    api('/wechat/covers').then(next => {
+      if (stopped) return;
+      const remote = next.items || [];
+      setCovers(current => {
+        const known = new Set(remote.flatMap(item => [item.id, item.mediaId, item.localId].filter(Boolean)));
+        const localOnly = current.filter(item => ![item.id, item.mediaId, item.localId].filter(Boolean).some(key => known.has(key)));
+        return [...localOnly, ...remote];
+      });
+    }).catch(() => {});
     return () => { stopped = true; };
   }, [active]);
+  const uploadCover = async event => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    const type = file.type || '';
+    if (type && type !== 'image/png' && type !== 'image/jpeg') {
+      setError('请选择 JPG 或 PNG');
+      return;
+    }
+    setCoverBusy(true);
+    setError('');
+    try {
+      const response = await fetch(resolveApiUrl(`/api/wechat/cover?name=${encodeURIComponent(file.name || '封面')}`), {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': type || 'application/octet-stream', ...authHeaders() },
+        body: file,
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || '封面上传失败');
+      const id = result.mediaId || result.localId;
+      setCovers(current => [result, ...current.filter(item => item.id !== result.id && (item.mediaId || item.localId) !== id)]);
+      if (id) setCover(id);
+      setMessage(result.warning || '封面已放进素材库，并选中这一张');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setCoverBusy(false);
+    }
+  };
   const selected = (data.items || []).find(item => item.id === openedId) || null;
   useEffect(() => { setCover(selected?.article?.cover || ''); setNote(''); setRejecting(false); }, [openedId]);
   const run = async (path, body, success) => {
@@ -466,6 +505,11 @@ function ReviewPage({ active, onPending }) {
       {selected.status === 'pending' ? <>
         <p className="app-kicker app-section">封面</p>
         <div className="app-covers">
+          <label className="app-cover app-cover-add">
+            <span className="app-cover-fallback">{coverBusy ? '上传中…' : '相册'}</span>
+            <span>{coverBusy ? '请稍候' : '上传封面'}</span>
+            <input aria-label="上传封面" type="file" accept="image/png,image/jpeg" disabled={coverBusy} onChange={uploadCover} />
+          </label>
           {covers.map(item => {
             const id = item.mediaId || item.localId;
             const image = mediaUrl(item);
@@ -475,7 +519,7 @@ function ReviewPage({ active, onPending }) {
             </button>;
           })}
         </div>
-        {!covers.length ? <p className="app-note">还没有封面。先在网页的图片素材里上传，再回到这里选用。</p> : null}
+        {!covers.length ? <p className="app-note">点「上传封面」，从相册选一张 JPG 或 PNG。</p> : null}
         {!cover && !rejecting ? <p className="app-note">选好封面后才能通过。</p> : null}
         {rejecting ? <label className="app-field">拒绝说明
           <input value={note} maxLength={500} onChange={event => setNote(event.target.value)} placeholder="可选。写给下次写稿时看" />
