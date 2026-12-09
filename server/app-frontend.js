@@ -26,13 +26,20 @@ export function safeApkFilename(name) {
   return base.toLowerCase().endsWith('.apk') ? base : `${base}.apk`;
 }
 
+// GitHub 安装包下载镜像前缀，按实测稳定性排序；下载时并发竞速取第一个成功的。
+// gh-proxy.com 比 ghproxy.net 稳定——后者对刚发布的资源回源慢、易限流，会让下载挂起。
+const APK_MIRROR_PREFIXES = [
+  'https://gh-proxy.com/',
+  'https://ghproxy.net/',
+];
+
 function assetMirrors(url) {
   const raw = String(url || '').trim();
   if (!raw) return [];
-  if (/^https:\/\/(github\.com|api\.github\.com|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com)\//i.test(raw)) {
-    return [`https://ghproxy.net/${raw}`, raw];
+  if (!/^https:\/\/(github\.com|api\.github\.com|objects\.githubusercontent\.com|release-assets\.githubusercontent\.com)\//i.test(raw)) {
+    return [raw];
   }
-  return [raw];
+  return [...APK_MIRROR_PREFIXES.map(prefix => `${prefix}${raw}`), raw];
 }
 
 const ZIP_LOCAL = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
@@ -111,7 +118,7 @@ export async function openReleaseAsset(urls, fetchImpl = fetch) {
     };
     for (const url of list) {
       Promise.resolve()
-        .then(() => fetchImpl(url, { redirect: 'follow', signal: AbortSignal.timeout(60_000) }))
+        .then(() => fetchImpl(url, { redirect: 'follow', signal: AbortSignal.timeout(120_000) }))
         .then(response => {
           if (settled) return;
           if (response?.ok && response.body) {
@@ -202,6 +209,7 @@ export function createAppFrontendService({
 } = {}) {
   let job = { error: '', checkedAt: null, remote: null };
   let packageCache = { at: 0, value: null };
+  let cacheJob = null;
   const push = line => logger?.info?.('app-release', String(line ?? '').slice(0, 300));
 
   const snapshot = () => {
