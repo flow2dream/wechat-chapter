@@ -1051,18 +1051,36 @@ function AppShell({ onLogout, onAuthError }) {
 function App() {
   const [ready, setReady] = useState(false);
   const [authed, setAuthed] = useState(false);
+  const [bootError, setBootError] = useState('');
+  const [bootAttempt, setBootAttempt] = useState(0);
   useEffect(() => {
-    api('/auth/session')
-      .then(data => setAuthed(!data.authRequired || data.authenticated))
-      .catch(() => setAuthed(false))
-      .finally(() => setReady(true));
-  }, []);
+    let stopped = false;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    setReady(false);
+    setBootError('');
+    api('/auth/session', { signal: controller.signal })
+      .then(data => { if (!stopped) setAuthed(!data.authRequired || data.authenticated); })
+      .catch(err => {
+        if (stopped) return;
+        setAuthed(false);
+        if (!err.authRequired) {
+          setBootError(err.name === 'AbortError' ? '连接服务器超时，请检查网络后重试' : '无法连接服务，请检查网络后重试');
+        }
+      })
+      .finally(() => { clearTimeout(timer); if (!stopped) setReady(true); });
+    return () => { stopped = true; clearTimeout(timer); controller.abort(); };
+  }, [bootAttempt]);
   const logout = async () => {
     try { await api('/auth/logout', { method: 'POST', body: {} }); } catch { /* 仍清除本地令牌 */ }
     clearSessionToken();
     setAuthed(false);
   };
   if (!ready) return <p className="app-empty app-boot">正在打开…</p>;
+  if (bootError) return <div className="app-boot">
+    <p className="app-empty">{bootError}</p>
+    <button className="app-btn primary" type="button" style={{ marginTop: 16 }} onClick={() => setBootAttempt(n => n + 1)}>重试</button>
+  </div>;
   if (!authed) return <LoginScreen onSuccess={() => setAuthed(true)} />;
   return <AppShell onLogout={logout} onAuthError={() => { clearSessionToken(); setAuthed(false); }} />;
 }
