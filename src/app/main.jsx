@@ -4,6 +4,7 @@ import { Check, ChevronLeft, Download, FileText, LayoutDashboard, Search, X } fr
 import './app.css';
 import frontendMeta from './version.json';
 import { App as CapApp } from '@capacitor/app';
+import { Browser } from '@capacitor/browser';
 import { Capacitor } from '@capacitor/core';
 import { installApk } from '@bangnote/apk-install';
 import { renderMarkdownHtml } from './markdown.js';
@@ -57,10 +58,21 @@ function formatCount(value) {
   return number.toLocaleString('zh-CN');
 }
 
-function Markdown({ text, empty = '' }) {
+function Markdown({ text, empty = '', onImage }) {
   const html = useMemo(() => renderMarkdownHtml(text), [text]);
   if (!html) return empty ? <p className="app-note">{empty}</p> : null;
-  return <div className="app-markdown" dangerouslySetInnerHTML={{ __html: html }} />;
+  return <div className="app-markdown" onClick={event => {
+    const image = event.target instanceof Element ? event.target.closest('img') : null;
+    if (image?.currentSrc || image?.src) onImage?.(image.currentSrc || image.src);
+  }} dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
+async function openExternal(url) {
+  if (Capacitor.isNativePlatform()) {
+    await Browser.open({ url });
+    return;
+  }
+  window.open(url, '_blank', 'noopener');
 }
 
 function compareVersion(left, right) {
@@ -91,6 +103,8 @@ function ArticleRow({ item, onClick }) {
   </button>;
 }
 
+const layers = [];
+
 function closeLayer(fallback) {
   if (window.history.state?.appLayer) window.history.back();
   else fallback();
@@ -101,11 +115,31 @@ function useLayer(open, close) {
   closeRef.current = close;
   useEffect(() => {
     if (!open) return undefined;
+    const token = { close: () => closeRef.current() };
     window.history.pushState({ appLayer: true }, '');
-    const onPop = () => closeRef.current();
+    layers.push(token);
+    const onPop = () => {
+      if (layers[layers.length - 1] !== token) return;
+      layers.pop();
+      token.close();
+    };
     window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      const index = layers.lastIndexOf(token);
+      if (index >= 0) layers.splice(index, 1);
+    };
   }, [open]);
+}
+
+function useImageViewer() {
+  const [src, setSrc] = useState('');
+  useLayer(Boolean(src), () => setSrc(''));
+  const node = src ? <div className="app-lightbox" role="dialog" aria-label="图片" onClick={() => closeLayer(() => setSrc(''))}>
+    <button type="button" aria-label="关闭图片" onClick={event => { event.stopPropagation(); closeLayer(() => setSrc('')); }}>关闭</button>
+    <img src={src} alt="" />
+  </div> : null;
+  return { onImage: setSrc, node };
 }
 
 function Screen({ children, dock = null }) {
@@ -250,6 +284,7 @@ function HomePage({ active, onOpen, onPending }) {
 }
 
 function ArticlesPage({ active, focus }) {
+  const viewer = useImageViewer();
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState('published');
   const [items, setItems] = useState([]);
@@ -347,13 +382,17 @@ function ArticlesPage({ active, focus }) {
         <div className="app-metric"><strong>{formatCount(article.favorites)}</strong><span>收藏</span></div>
       </div>
       <LineChart caption="历次采集的阅读" ariaLabel="历次采集的阅读折线" series={history} valueLabel="阅读" />
-      <Markdown text={article.summary} empty="这篇没有摘要。采集到的是阅读数据，正文在公众号原文里。" />
-      {article.url ? <a className="app-btn app-link" href={article.url} target="_blank" rel="noreferrer">打开原文</a> : null}
+      <Markdown text={article.summary} onImage={viewer.onImage} empty="这篇没有摘要。采集到的是阅读数据，正文在公众号原文里。" />
     </div> : null}
+    {article?.url ? <div className="app-dock">
+      <button className="app-btn primary" type="button" onClick={() => openExternal(article.url)}>打开原文</button>
+    </div> : null}
+    {viewer.node}
   </div>;
 }
 
 function ReviewPage({ active, onPending }) {
+  const viewer = useImageViewer();
   const [status, setStatus] = useState('pending');
   const [data, setData] = useState({ items: [], counts: {} });
   const [openedId, setOpenedId] = useState('');
@@ -499,9 +538,9 @@ function ReviewPage({ active, onPending }) {
       {error ? <p className="app-error">{error}</p> : null}
       {selected.rationale ? <details className="app-fold">
         <summary>写稿理由</summary>
-        <Markdown text={selected.rationale} />
+        <Markdown text={selected.rationale} onImage={viewer.onImage} />
       </details> : null}
-      <Markdown text={selected.article?.content} empty="没有正文" />
+      <Markdown text={selected.article?.content} onImage={viewer.onImage} empty="没有正文" />
       {selected.status === 'pending' ? <>
         <p className="app-kicker app-section">封面</p>
         <div className="app-covers">
@@ -527,6 +566,7 @@ function ReviewPage({ active, onPending }) {
       </> : selected.reviewNote ? <p className="app-note">拒绝说明：{selected.reviewNote}</p> : null}
     </div> : null}
     {dock}
+    {viewer.node}
   </div>;
 }
 
