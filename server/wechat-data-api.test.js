@@ -89,7 +89,12 @@ test('listWechatArticles sorts by reads, filters drafts and paginates', () => {
 });
 
 test('overview and trend aggregate the same records without cross-article deduplication', () => {
-  const overview = wechatOverview(fakeStore(), { days: 30 });
+  const store = fakeStore();
+  const readRuns = store.wechatSyncRuns;
+  let syncQueries = 0;
+  store.wechatSyncRuns = options => { syncQueries += 1; return readRuns(options); };
+  const overview = wechatOverview(store, { days: 30 });
+  assert.equal(syncQueries, 1);
   assert.equal(overview.totalArticles, 3);
   assert.equal(overview.publishedArticles, 2);
   assert.equal(overview.metrics.reads.value, 1500);
@@ -199,6 +204,7 @@ test('HTTP API serves article data, overview, trend and detail', async () => {
 
     const trend = await (await fetch(`${base}/api/wechat/trend?days=30`)).json();
     assert.ok(Array.isArray(trend.points));
+    assert.deepEqual(overview.trendPoints, trend.points);
 
     const browserStatus = await (await fetch(`${base}/api/wechat/browser/status`)).json();
     assert.equal(browserStatus.supported, true);

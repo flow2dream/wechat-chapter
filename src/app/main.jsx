@@ -250,45 +250,107 @@ function LineChart({ caption, ariaLabel, series, valueLabel }) {
   </figure>;
 }
 
+const HOME_CACHE_KEY = `gaoxu_home_v1:${resolveApiUrl('/api/overview')}`;
+
+function readHomeCache() {
+  try {
+    const value = JSON.parse(localStorage.getItem(HOME_CACHE_KEY) || 'null');
+    if (!value?.data || typeof value.data !== 'object') return null;
+    return {
+      data: value.data,
+      trend: Array.isArray(value.trend) ? value.trend.slice(-30) : [],
+      pending: Math.max(0, Number(value.pending) || 0),
+      recent: Array.isArray(value.recent) ? value.recent.slice(0, 3) : [],
+    };
+  } catch { return null; }
+}
+
+function writeHomeCache(value) {
+  try { localStorage.setItem(HOME_CACHE_KEY, JSON.stringify(value)); } catch { /* 存储不可用时仍可正常刷新 */ }
+}
+
 function HomePage({ active, onOpen, onPending }) {
-  const [data, setData] = useState(null);
-  const [trend, setTrend] = useState([]);
-  const [pending, setPending] = useState(0);
-  const [recent, setRecent] = useState([]);
+  const [initialCache] = useState(readHomeCache);
+  const cacheRef = useRef(initialCache);
+  const [data, setData] = useState(initialCache?.data ?? null);
+  const [trend, setTrend] = useState(initialCache?.trend ?? []);
+  const [pending, setPending] = useState(initialCache?.pending ?? 0);
+  const [recent, setRecent] = useState(initialCache?.recent ?? []);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
+  useEffect(() => { onPending?.(pending); }, [pending, onPending]);
   useEffect(() => {
     if (!active) return undefined;
     let stopped = false;
-    api('/overview?days=30').then(next => { if (!stopped) { setData(next); setError(''); } }).catch(err => { if (!stopped) setError(err.message); });
-    api('/wechat/trend?days=30').then(next => { if (!stopped) setTrend(next.points || []); }).catch(() => {});
+    let remaining = 3;
+    setRefreshing(true);
+    setError('');
+    const finish = () => {
+      remaining -= 1;
+      if (!remaining && !stopped) setRefreshing(false);
+    };
+    const save = patch => {
+      const next = { ...(cacheRef.current || {}), ...patch };
+      cacheRef.current = next;
+      writeHomeCache(next);
+    };
+    api('/overview?days=30').then(next => {
+      if (stopped) return;
+      setData(next);
+      if (Array.isArray(next.trendPoints)) {
+        setTrend(next.trendPoints);
+        save({ data: next, trend: next.trendPoints });
+        return;
+      }
+      // 兼容尚未部署 trendPoints 的旧后端，正常版本不会多发这个请求。
+      save({ data: next });
+      remaining += 1;
+      api('/wechat/trend?days=30').then(trendNext => {
+        if (stopped) return;
+        const points = trendNext.points || [];
+        setTrend(points);
+        save({ trend: points });
+      }).catch(() => {}).finally(finish);
+    }).catch(err => {
+      // 有上次数据时保持原页面，后台更新失败不打断阅读。
+      if (!stopped && !cacheRef.current?.data) setError(err.message);
+    }).finally(finish);
     api('/wechat/submissions?status=pending&limit=1').then(next => {
       if (stopped) return;
       const count = next.counts?.pending || 0;
       setPending(count);
-      onPending?.(count);
-    }).catch(() => {});
-    api('/wechat/articles?limit=3&sort=published').then(next => { if (!stopped) setRecent(next.items || []); }).catch(() => {});
+      save({ pending: count });
+    }).catch(() => {}).finally(finish);
+    api('/wechat/articles?limit=3&sort=published').then(next => {
+      if (stopped) return;
+      const items = next.items || [];
+      setRecent(items);
+      save({ recent: items });
+    }).catch(() => {}).finally(finish);
     return () => { stopped = true; };
   }, [active]);
   if (!data && error) return <Screen><p className="app-error">{error}</p></Screen>;
-  if (!data) return <Screen><p className="app-empty">正在读取概览…</p></Screen>;
-  const reads = data.metrics?.reads?.value;
-  const empty = !(data.publishedArticles || data.totalArticles);
+  const hasOverview = Boolean(data);
+  const reads = data?.metrics?.reads?.value;
+  const empty = hasOverview && !(data.publishedArticles || data.totalArticles);
   const series = trend.map(point => ({ day: String(point.day || ''), value: Number(point.daily?.reads?.value) || 0 })).filter(point => point.day);
   return <Screen dock={empty ? <div className="app-dock">
     <button className="app-btn primary" type="button" onClick={() => onOpen('collect')}>去采集</button>
   </div> : null}>
-    <div className="app-hero">
+    <div className="app-hero" aria-busy={!hasOverview}>
       <p className="app-kicker">累计阅读</p>
-      <p className="app-hero-value">{formatCount(reads)}</p>
+      {hasOverview ? <p className="app-hero-value">{formatCount(reads)}</p> : <span className="app-skeleton app-skeleton-hero" />}
     </div>
     <div className="app-metrics two">
-      <div className="app-metric"><strong>{formatCount(data.publishedArticles ?? 0)}</strong><span>文章</span></div>
-      <div className="app-metric"><strong>{formatCount(data.recent?.articles ?? 0)}</strong><span>近 30 天</span></div>
+      <div className="app-metric">{hasOverview ? <strong>{formatCount(data.publishedArticles ?? 0)}</strong> : <span className="app-skeleton app-skeleton-number" />}<span>文章</span></div>
+      <div className="app-metric">{hasOverview ? <strong>{formatCount(data.recent?.articles ?? 0)}</strong> : <span className="app-skeleton app-skeleton-number" />}<span>近 30 天</span></div>
     </div>
-    <LineChart caption="近 30 天新增阅读" ariaLabel="近 30 天新增阅读折线" series={series} valueLabel="新增" />
-    <p className="app-note">最近采集 {formatWhen(data.latestCapturedAt)}。按住折线可看某一天的新增阅读。</p>
-    {error ? <p className="app-error">{error}</p> : null}
+    {hasOverview
+      ? <LineChart caption="近 30 天新增阅读" ariaLabel="近 30 天新增阅读折线" series={series} valueLabel="新增" />
+      : <span className="app-skeleton app-skeleton-chart" />}
+    <p className="app-note">{hasOverview
+      ? `最近采集 ${formatWhen(data.latestCapturedAt)}。${refreshing ? '正在更新…' : '按住折线可看某一天的新增阅读。'}`
+      : '正在读取概览…'}</p>
     {pending ? <button className="app-banner" type="button" onClick={() => onOpen('review')}>
       <strong>{pending} 篇待审核</strong>
       <span>去处理</span>
@@ -627,11 +689,23 @@ function CollectPage({ active, onOpenArticle }) {
   const openedRef = useRef(false);
   const daysTouched = useRef(false);
   const scheduleRequest = useRef(0);
-  const load = () => Promise.all([
-    api('/wechat/browser/status').then(setState).catch(err => setError(err.message)),
+  const statusRequest = useRef(null);
+  const loadStatus = () => {
+    if (statusRequest.current) return statusRequest.current;
+    const request = api('/wechat/browser/status')
+      .then(next => { setState(next); return next; })
+      .catch(err => { setError(err.message); return null; })
+      .finally(() => {
+        if (statusRequest.current === request) statusRequest.current = null;
+      });
+    statusRequest.current = request;
+    return request;
+  };
+  const loadDetails = () => Promise.all([
     api('/wechat/sync-runs?limit=4').then(data => setRuns(Array.isArray(data) ? data : (data.items || []))).catch(() => {}),
     api('/wechat/articles?limit=1').then(data => setHasArticles((data.total || 0) > 0)).catch(() => {}),
   ]);
+  const load = () => Promise.all([loadStatus(), loadDetails()]);
   const openLogin = async () => {
     setBusy(true);
     setError('');
@@ -662,10 +736,20 @@ function CollectPage({ active, onOpenArticle }) {
   }, [active, state?.loggedIn, state?.open]);
   useEffect(() => {
     if (!active) return undefined;
-    const shouldPoll = state?.collection?.status === 'running' || (state && !state.loggedIn);
+    const previousStatus = state?.collection?.status;
+    const shouldPoll = previousStatus === 'running' || (state && !state.loggedIn);
     if (!shouldPoll) return undefined;
-    const timer = setInterval(load, 2000);
-    return () => clearInterval(timer);
+    let stopped = false;
+    let timer;
+    const poll = async () => {
+      const next = await loadStatus();
+      if (stopped) return;
+      // 轮询只查状态；采集刚结束时再刷新记录和文章数。
+      if (next && previousStatus === 'running' && next.collection?.status !== 'running') await loadDetails();
+      if (!stopped) timer = setTimeout(poll, 2000);
+    };
+    timer = setTimeout(poll, 2000);
+    return () => { stopped = true; clearTimeout(timer); };
   }, [active, state?.loggedIn, state?.collection?.status]);
   useEffect(() => {
     if (!active || !state?.qrAvailable) {
@@ -732,7 +816,7 @@ function CollectPage({ active, onOpenArticle }) {
     try {
       const result = await api('/wechat/collect', { method: 'POST', body: { pageType: 'published', days } });
       setMessage(result.firstCollection ? '已开始采集全部历史' : `已开始采集最近 ${result.days || days} 天`);
-      await load();
+      await loadStatus();
     } catch (err) {
       setError(err.message);
       setState(current => current?.collection?.status === 'running' ? { ...current, collection: { ...current.collection, status: 'idle', phase: '' } } : current);
