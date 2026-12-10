@@ -527,7 +527,7 @@ export const mcpTools = [
   },
   {
     name: 'wechat_get_evolution_memory',
-    description: '读取线上写稿记忆：publishedRecent（近作指标与对照基准按本机最近 7 天重算）、features（每篇的选题/角度/框架/开篇/结尾结构化标签）、cohorts（按维度分组的阅读中位与 lift，优先 24h/72h 归一化）、hypotheses（跨轮假设台账）、standingRules（长期生效的全局记忆；只遵守 status=active）、latestAnalysis（本轮完整复盘）、evolutionLog（最近 12 轮措辞观察）。写稿前先调用。',
+    description: '读取线上写稿记忆：publishedRecent（近作指标与对照基准按本机最近 7 天重算）、features（每篇的选题/角度/框架/开篇/结尾结构化标签）、cohorts（按维度分组的阅读中位与 lift，优先 24h/72h 归一化）、hypotheses（跨轮假设台账，每条还带 cohortEvidence=AI 按 cohort 给出的建议状态，只读参考）、aiSuggestions（pending 假设里有明确 AI 建议的数量）、standingRules（长期生效的全局记忆；只遵守 status=active，AI 提议且证据充分的会自动生效，autoActive=true）、decisions（AI 自主决策日志，人可在进化页撤回）、latestAnalysis（本轮完整复盘）、evolutionLog（最近 12 轮措辞观察）。写稿前先调用。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     handler: async (_args, { request }) => okText(await request('GET', '/api/wechat/evolution')),
   },
@@ -621,13 +621,14 @@ export const mcpTools = [
   },
   {
     name: 'wechat_propose_standing_rule',
-    description: '提议一条长期全局记忆，例如少用「这意味着」「不难发现」。每次只新增一条，状态是 proposed，不会立即生效，也不能修改或覆盖已有记忆。等人在进化记忆页确认后，以后每篇都要遵守。',
+    description: '提议一条长期全局记忆，例如少用「这意味着」「不难发现」。AI 为主：来自拒稿（rejection）或连续出现（repeated）且置信度 ≥0.6 的提议会自动生效并写入 AI 决策日志，不必等人确认；置信度不足的保持 proposed 等人确认。每次只新增一条，不能修改或覆盖已有记忆。人不认可时可在进化记忆页停用/删除，即覆盖这条 AI 决策。',
     inputSchema: {
       type: 'object',
       properties: {
         text: { type: 'string', description: '可以对照正文检查的一句话，200 字以内' },
         source: { type: 'string', enum: ['rejection', 'repeated'], description: 'rejection=来自拒稿理由；repeated=同一措辞连续出现' },
-        sourceNote: { type: 'string', description: '来源说明，例如拒稿标题或近作标题' },
+        sourceNote: { type: 'string', description: '来源说明，例如拒稿标题或近作标题、出现轮次' },
+        confidence: { type: 'number', minimum: 0, maximum: 1, description: '0-1，默认 0.6；≥0.6 自动生效（AI 决策），低于则保持待确认' },
       },
       required: ['text'],
       additionalProperties: false,
@@ -636,6 +637,7 @@ export const mcpTools = [
       text: String(args.text ?? ''),
       source: args.source === 'rejection' ? 'rejection' : 'repeated',
       sourceNote: args.sourceNote == null ? '' : String(args.sourceNote),
+      confidence: args.confidence,
       propose: true,
     })),
   },

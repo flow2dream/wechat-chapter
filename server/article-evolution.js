@@ -28,6 +28,13 @@ const MAX_FEATURE_VALUE = 60;
 const MAX_HYPOTHESES = 60;
 const MAX_HYPOTHESIS_CLAIM = 240;
 const MIN_COHORT_SIZE = 3;
+// AI 自主决策日志：规则自动生效 / 假设自动研判 / 人工覆盖都会留痕，供人在「AI 决策」页回看与撤回。
+const MAX_DECISIONS = 100;
+const MAX_DECISION_SUMMARY = 160;
+// Agent 提议规则时，置信度达到该值即视为证据充分，自动生效（AI 决策）；低于则保持 proposed 等人确认。
+const RULE_AUTO_ACTIVE_MIN_CONFIDENCE = 0.6;
+// cohort lift 达到该幅度才让 AI 给出 supported / rejected 建议，否则只当线索。
+const COHORT_LIFT_THRESHOLD = 0.1;
 const FEATURE_DIMENSIONS = ['topic', 'angle', 'framework', 'opening', 'ending'];
 const HYPOTHESIS_DIMENSIONS = new Set([...FEATURE_DIMENSIONS, 'wording']);
 const HYPOTHESIS_STATUSES = new Set(['pending', 'supported', 'rejected']);
@@ -616,6 +623,80 @@ function buildCohortReport(rows) {
   };
 }
 
+/**
+ * 把一条假设和 cohort 数据比对：claim 里提到某个维度取值时，看该组是否可靠、lift 方向，
+ * 给出 AI 建议状态（只读建议，不自动改写；Agent / 人在 UI 一键采纳）。
+ * 返回 null 表示 claim 没命中任何 cohort 分组，或样本不足。
+ */
+function evaluateHypothesisAgainstCohorts(hypothesis, cohorts) {
+  const text = String(hypothesis?.claim ?? '');
+  if (!text) return null;
+  const dimensions = cohorts?.dimensions ?? {};
+  let hit = null;
+  for (const dimension of FEATURE_DIMENSIONS) {
+    const groups = dimensions[dimension]?.groups ?? [];
+    for (const group of groups) {
+      const value = String(group.value ?? '');
+      if (!value || value === '其他' || value === '待定') continue;
+      if (text.includes(value)) { hit = { dimension, group }; break; }
+    }
+    if (hit) break;
+  }
+  if (!hit) return null;
+  const { dimension, group } = hit;
+  const base = {
+    dimension,
+    value: group.value,
+    count: group.count,
+    medianReads: group.medianReads,
+    lift: group.lift,
+    reliable: Boolean(group.reliable),
+  };
+  if (!group.reliable || group.lift == null) {
+    return { ...base, suggestedStatus: 'pending', confidence: 0.3 };
+  }
+  const positive = /更高|更好|有效|提升|多于|优于|带来|高于|增长|管用|表现好/.test(text);
+  const negative = /更低|更差|偏弱|低于|少于|不如|下降|不高|表现差|没用/.test(text);
+  const lift = group.lift;
+  if (positive && lift >= COHORT_LIFT_THRESHOLD) return { ...base, suggestedStatus: 'supported', confidence: 0.75 };
+  if (positive && lift <= -COHORT_LIFT_THRESHOLD) return { ...base, suggestedStatus: 'rejected', confidence: 0.7 };
+  if (negative && lift <= -COHORT_LIFT_THRESHOLD) return { ...base, suggestedStatus: 'supported', confidence: 0.75 };
+  if (negative && lift >= COHORT_LIFT_THRESHOLD) return { ...base, suggestedStatus: 'rejected', confidence: 0.7 };
+  return { ...base, suggestedStatus: 'pending', confidence: 0.4 };
+}
+
+function buildAiSuggestions(hypotheses) {
+  const pending = hypotheses.filter(hypothesis => hypothesis.status === 'pending');
+  const withSuggestion = pending.filter(hypothesis =>
+    hypothesis.cohortEvidence && hypothesis.cohortEvidence.suggestedStatus && hypothesis.cohortEvidence.suggestedStatus !== 'pending');
+  return {
+    pendingCount: pending.length,
+    suggestedCount: withSuggestion.length,
+    suggestedSupported: withSuggestion.filter(h => h.cohortEvidence.suggestedStatus === 'supported').length,
+    suggestedRejected: withSuggestion.filter(h => h.cohortEvidence.suggestedStatus === 'rejected').length,
+  };
+}
+
+function normalizeDecision(raw = {}) {
+  const actor = raw.actor === 'human' ? 'human' : 'ai';
+  return {
+    id: String(raw.id ?? '').trim() || randomUUID(),
+    type: String(raw.type ?? '').trim().slice(0, 40),
+    actor,
+    action: String(raw.action ?? '').trim().slice(0, 40),
+    target: {
+      kind: String(raw.target?.kind ?? '').trim().slice(0, 20),
+      id: String(raw.target?.id ?? '').trim().slice(0, 160),
+      label: String(raw.target?.label ?? '').trim().slice(0, 120),
+    },
+    summary: clipText(raw.summary, MAX_DECISION_SUMMARY),
+    evidence: raw.evidence && typeof raw.evidence === 'object' ? raw.evidence : {},
+    overrides: raw.overrides ? String(raw.overrides) : null,
+    overridden: Boolean(raw.overridden),
+    createdAt: raw.createdAt ? String(raw.createdAt) : null,
+  };
+}
+
 function normalizeHypothesis(raw = {}) {
   const claim = String(raw.claim ?? raw.text ?? '').replace(/\s+/g, ' ').trim();
   if (claim.length < 4 || claim.length > MAX_HYPOTHESIS_CLAIM) {
@@ -659,6 +740,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
   const rulesPath = () => join(root(), 'standing-rules.json');
   const featuresPath = () => join(root(), 'article-features.json');
   const hypothesesPath = () => join(root(), 'hypotheses.json');
+  const decisionsPath = () => join(root(), 'decisions.json');
 
   /** 取最近 days 天内发布的文章卡片（按 publishedAt 降序，最多 MAX_ITEMS 篇）。 */
   function liveCards({ days = DEFAULT_LIVE_DAYS, limit = LIVE_FETCH_LIMIT } = {}) {
@@ -759,15 +841,24 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
   function readStandingRules() {
     const stored = readJson(rulesPath(), { rules: [] });
     const rules = Array.isArray(stored?.rules) ? stored.rules : [];
-    return rules.map(rule => ({
-      id: String(rule?.id ?? ''),
-      text: String(rule?.text ?? '').trim(),
-      status: RULE_STATUSES.has(rule?.status) ? rule.status : 'active',
-      source: RULE_SOURCES.has(rule?.source) ? rule.source : 'human',
-      sourceNote: String(rule?.sourceNote ?? '').slice(0, MAX_SOURCE_NOTE),
-      createdAt: rule?.createdAt ? String(rule.createdAt) : null,
-      updatedAt: rule?.updatedAt ? String(rule.updatedAt) : null,
-    })).filter(rule => rule.id && rule.text);
+    return rules.map(rule => {
+      const confidence = finiteNumber(rule?.confidence);
+      return {
+        id: String(rule?.id ?? ''),
+        text: String(rule?.text ?? '').trim(),
+        status: RULE_STATUSES.has(rule?.status) ? rule.status : 'active',
+        source: RULE_SOURCES.has(rule?.source) ? rule.source : 'human',
+        sourceNote: String(rule?.sourceNote ?? '').slice(0, MAX_SOURCE_NOTE),
+        confidence: confidence == null ? 1 : Math.min(1, Math.max(0, confidence)),
+        // AI 自动生效的规则会带这些标记，方便在 UI 上展示「AI 决策」并允许人工撤回。
+        autoActive: Boolean(rule?.autoActive),
+        promotedBy: rule?.promotedBy === 'agent' ? 'agent' : (rule?.promotedBy === 'human' ? 'human' : null),
+        promotedAt: rule?.promotedAt ? String(rule.promotedAt) : null,
+        decisionId: rule?.decisionId ? String(rule.decisionId) : null,
+        createdAt: rule?.createdAt ? String(rule.createdAt) : null,
+        updatedAt: rule?.updatedAt ? String(rule.updatedAt) : null,
+      };
+    }).filter(rule => rule.id && rule.text);
   }
 
   function writeStandingRules(rules) {
@@ -775,12 +866,64 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     return rules;
   }
 
-  function addStandingRule({ text, source = 'human', sourceNote = '', propose = false } = {}) {
+  /* ---------- AI 决策日志：自动生效 / 自动研判 / 人工覆盖都留痕 ---------- */
+
+  function readDecisions() {
+    const stored = readJson(decisionsPath(), { decisions: [] });
+    const list = Array.isArray(stored?.decisions) ? stored.decisions : [];
+    return list
+      .map(raw => { try { return normalizeDecision(raw); } catch { return null; } })
+      .filter(Boolean)
+      .slice(0, MAX_DECISIONS);
+  }
+
+  function writeDecisions(decisions) {
+    writeJsonAtomic(decisionsPath(), { decisions, updatedAt: new Date(nowMs()).toISOString() });
+    return decisions;
+  }
+
+  function appendDecision(input = {}) {
+    const stamp = new Date(nowMs()).toISOString();
+    const decision = normalizeDecision({ ...input, createdAt: input.createdAt ?? stamp });
+    const next = [decision, ...readDecisions()].slice(0, MAX_DECISIONS);
+    writeDecisions(next);
+    return decision;
+  }
+
+  /** 人工覆盖一条 AI 决策：把原决策标成 overridden，并追加一条 actor=human 的覆盖记录。 */
+  function markDecisionOverridden(decisionId, overriddenBy = 'human') {
+    if (!decisionId) return null;
+    const list = readDecisions();
+    const index = list.findIndex(item => item.id === decisionId);
+    if (index < 0) return null;
+    const original = { ...list[index], overridden: true };
+    list[index] = original;
+    const override = normalizeDecision({
+      type: original.type || 'override',
+      action: 'override',
+      actor: overriddenBy === 'ai' ? 'ai' : 'human',
+      target: original.target,
+      summary: `人工撤回了 AI 决策：${original.summary}`,
+      overrides: decisionId,
+      createdAt: new Date(nowMs()).toISOString(),
+    });
+    writeDecisions([override, ...list].slice(0, MAX_DECISIONS));
+    return override;
+  }
+
+  /**
+   * 新增一条全局记忆。AI 为主：
+   * - 人直接添加（source=human，非 propose）→ 立即 active。
+   * - Agent 提议（propose=true，source=rejection/repeated）且置信度达标 → 自动 active（AI 决策），
+   *   写入决策日志；人不认可时在页面停用/删除即覆盖。
+   * - 置信度不足的提议 → 保持 proposed，等人确认（仍记一条决策）。
+   */
+  function addStandingRule({ text, source = 'human', sourceNote = '', propose = false, confidence } = {}) {
     const body = String(text ?? '').replace(/\s+/g, ' ').trim();
     if (body.length < 4) throw evolutionError('全局记忆至少写 4 个字，并写成可以对照正文检查的句子', 'INVALID_EVOLUTION');
     if (body.length > MAX_RULE_TEXT) throw evolutionError('一条全局记忆请控制在 200 字以内', 'INVALID_EVOLUTION');
     const origin = RULE_SOURCES.has(source) ? source : 'human';
-    if (propose && origin === 'human') throw evolutionError('提议请标明来自拒稿或连续出现的措辞，确认后才会生效', 'INVALID_EVOLUTION');
+    if (propose && origin === 'human') throw evolutionError('提议请标明来自拒稿或连续出现的措辞', 'INVALID_EVOLUTION');
     const rules = readStandingRules();
     const hit = rules.find(rule => overlapsText(body, rule.text));
     if (hit) {
@@ -789,22 +932,62 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
         : '已经有一条相近的全局记忆', 'DUPLICATE_STANDING_RULE');
     }
     if (rules.length >= MAX_RULES) throw evolutionError(`全局记忆最多保留 ${MAX_RULES} 条`, 'INVALID_EVOLUTION');
+    const rawConfidence = finiteNumber(confidence);
+    const confidenceValue = rawConfidence == null
+      ? (origin === 'human' ? 1 : 0.6)
+      : Math.min(1, Math.max(0, rawConfidence));
+    // 证据来源 + 置信度达标 → AI 自动生效，不再等人确认。
+    const autoActive = Boolean(propose && origin !== 'human' && confidenceValue >= RULE_AUTO_ACTIVE_MIN_CONFIDENCE);
+    const status = autoActive ? 'active' : (propose ? 'proposed' : 'active');
     const now = new Date(nowMs()).toISOString();
     const rule = {
       id: randomUUID(),
       text: body,
-      status: propose ? 'proposed' : 'active',
+      status,
       source: origin,
       sourceNote: String(sourceNote ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_SOURCE_NOTE),
+      confidence: confidenceValue,
+      autoActive,
+      promotedBy: autoActive ? 'agent' : (origin === 'human' ? 'human' : null),
+      promotedAt: autoActive ? now : null,
+      decisionId: null,
       createdAt: now,
       updatedAt: now,
     };
     const next = [rule, ...rules];
     writeStandingRules(next);
+    if (autoActive) {
+      const decision = appendDecision({
+        type: 'rule',
+        action: 'auto_active',
+        actor: 'ai',
+        target: { kind: 'rule', id: rule.id, label: body },
+        summary: `AI 自动生效全局记忆：${body}`,
+        evidence: { source: origin, sourceNote: rule.sourceNote, confidence: confidenceValue },
+      });
+      rule.decisionId = decision.id;
+      const index = next.findIndex(item => item.id === rule.id);
+      next[index] = { ...rule };
+      writeStandingRules(next);
+    } else if (propose) {
+      const decision = appendDecision({
+        type: 'rule',
+        action: 'proposed',
+        actor: 'ai',
+        target: { kind: 'rule', id: rule.id, label: body },
+        summary: `AI 提议全局记忆（置信 ${Math.round(confidenceValue * 100)}%，待确认）：${body}`,
+        evidence: { source: origin, sourceNote: rule.sourceNote, confidence: confidenceValue },
+      });
+      rule.decisionId = decision.id;
+      const index = next.findIndex(item => item.id === rule.id);
+      next[index] = { ...rule };
+      writeStandingRules(next);
+    }
     return rule;
   }
 
-  function updateStandingRule(id, patch = {}) {
+  /** actor 标识这次改动来自 human（UI）还是 agent（MCP），用于决策日志归因。 */
+  function updateStandingRule(id, patch = {}, actor = 'human') {
     const rules = readStandingRules();
     const index = rules.findIndex(rule => rule.id === id);
     if (index < 0) throw evolutionError('没有这条全局记忆', 'STANDING_RULE_NOT_FOUND');
@@ -820,17 +1003,34 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     if (patch.status != null) {
       if (!RULE_STATUSES.has(patch.status) || patch.status === 'proposed') throw evolutionError('状态只能改成生效或停用', 'INVALID_EVOLUTION');
       next.status = patch.status;
+      // 人工停用 AI 自动生效的规则 → 覆盖那条 AI 决策。
+      if (current.autoActive && current.status === 'active' && patch.status === 'disabled' && current.decisionId) {
+        markDecisionOverridden(current.decisionId, actor);
+      }
+      // 人工确认 AI 提议（proposed → active）→ 记一条人工确认决策。
+      if (current.status === 'proposed' && patch.status === 'active' && current.promotedBy === 'agent') {
+        appendDecision({
+          type: 'rule', action: 'confirmed', actor,
+          target: { kind: 'rule', id: current.id, label: current.text },
+          summary: `人工确认生效全局记忆：${current.text}`,
+          evidence: { source: current.source, confidence: current.confidence },
+        });
+      }
     }
     rules[index] = next;
     writeStandingRules(rules);
     return next;
   }
 
-  function deleteStandingRule(id) {
+  function deleteStandingRule(id, actor = 'human') {
     const rules = readStandingRules();
+    const target = rules.find(rule => rule.id === id);
     const next = rules.filter(rule => rule.id !== id);
     if (next.length === rules.length) throw evolutionError('没有这条全局记忆', 'STANDING_RULE_NOT_FOUND');
     writeStandingRules(next);
+    if (target?.decisionId && (target.autoActive || target.promotedBy === 'agent')) {
+      markDecisionOverridden(target.decisionId, actor);
+    }
     return { id, deleted: true };
   }
 
@@ -997,6 +1197,12 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     const standingRules = readStandingRules();
     const items = published?.items ?? [];
     const rows = buildMetricRows(items);
+    const cohorts = buildCohortReport(rows);
+    // 给每条假设附上 cohort 自动研判（只读建议，状态仍由 Agent / 人在 UI 采纳）。
+    const hypotheses = readHypotheses().map(hypothesis => ({
+      ...hypothesis,
+      cohortEvidence: evaluateHypothesisAgainstCohorts(hypothesis, cohorts),
+    }));
     return {
       path: 'DATA_DIR/article-evolution',
       publishedRecent: published,
@@ -1005,8 +1211,10 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
       evolutionLog: readEvolutionLog(),
       evolutionLogLimit: MAX_LOG_ENTRIES,
       features: rows.map(row => row.features),
-      cohorts: buildCohortReport(rows),
-      hypotheses: readHypotheses(),
+      cohorts,
+      hypotheses,
+      aiSuggestions: buildAiSuggestions(hypotheses),
+      decisions: readDecisions(),
       updatedAt: {
         publishedRecent: published?.liveRefreshedAt ?? published?.syncedAt ?? diskPublished?.syncedAt ?? null,
         standingRules: fileMtimeIso(rulesPath()),
@@ -1014,8 +1222,28 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
         evolutionLog: fileMtimeIso(logPath()),
         features: fileMtimeIso(featuresPath()),
         hypotheses: fileMtimeIso(hypothesesPath()),
+        decisions: fileMtimeIso(decisionsPath()),
       },
     };
+  }
+
+  /** 从「AI 决策」页一键撤回：按决策类型执行对应的回退动作，并把原决策标为已覆盖。 */
+  function overrideDecision(decisionId, actor = 'human') {
+    const decision = readDecisions().find(item => item.id === decisionId);
+    if (!decision) throw evolutionError('没有这条 AI 决策', 'DECISION_NOT_FOUND');
+    if (decision.type === 'rule') {
+      const ruleId = decision.target?.id;
+      if (decision.action === 'auto_active') {
+        updateStandingRule(ruleId, { status: 'disabled' }, actor);
+      } else if (decision.action === 'proposed') {
+        deleteStandingRule(ruleId, actor);
+      } else {
+        markDecisionOverridden(decisionId, actor);
+      }
+    } else {
+      markDecisionOverridden(decisionId, actor);
+    }
+    return { id: decisionId, overridden: true, memory: getMemory() };
   }
 
   function savePublishedRecent(input = {}) {
@@ -1144,5 +1372,6 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     saveArticleFeatures,
     saveHypotheses,
     deleteHypothesis,
+    overrideDecision,
   };
 }

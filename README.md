@@ -164,12 +164,12 @@ MCP 读取本机数据 API，服务需要先运行。对外部署时把 `PUBLIC_
 | `wechat_upload_image` | 上传正文图片到本机素材库 |
 | `wechat_list_skills` / `wechat_get_skill` | 列出 Skill；按需拉取 `SKILL.md` 或 references（写稿前先调用） |
 | `wechat_list_rejected_feedback` | 最近拒稿原文与理由，供复盘 |
-| `wechat_get_evolution_memory` | 读取近作快照、全局记忆、本轮复盘、最近 12 轮措辞观察，以及 `features` / `cohorts` / `hypotheses` |
+| `wechat_get_evolution_memory` | 读取近作快照、全局记忆、本轮复盘、最近 12 轮措辞观察，以及 `features` / `cohorts` / `hypotheses`（含 `cohortEvidence` AI 建议）/ `aiSuggestions` / `decisions`（AI 决策日志） |
 | `wechat_save_published_memory` | 近作快照写入 `article-evolution`，对照基准由服务端重算，并按 `note` 生成结构化特征与分组统计 |
 | `wechat_save_evolution_analysis` | 本轮复盘覆盖写入；3 条措辞观察生成日志并只保留最近 12 轮 |
 | `wechat_save_article_features` | 纠正单篇结构化特征：选题 / 角度 / 框架 / 开篇 / 结尾 |
 | `wechat_save_hypotheses` | 写入选题/框架假设台账，跨轮保留并按同 claim 合并 |
-| `wechat_propose_standing_rule` | 提议一条全局记忆，确认前不会生效 |
+| `wechat_propose_standing_rule` | 提议一条全局记忆；证据充分（拒稿/连续出现 + 置信 ≥0.6）自动生效，否则待确认，人可在网页撤回 |
 | `wechat_submit_draft` | 把文章提交到网页「待审核」，不直接写公众号草稿 |
 | `wechat_upload_draft` | 旧工具名，兼容保留；行为改为提交待审核 |
 | `wechat_list_submissions` / `wechat_get_submission` | 查看投稿列表 / 单篇全文 |
@@ -177,7 +177,7 @@ MCP 读取本机数据 API，服务需要先运行。对外部署时把 `PUBLIC_
 | `wechat_list_drafts` | 已通过审核并写入公众号草稿箱的记录 |
 | `wechat_publisher_status` | 公众号接口配置状态与封面是否就绪 |
 
-查询工具只读。写操作限于：提交/修改/删除待审核投稿，把近作记忆写入数据盘，以及提议一条尚未生效的全局记忆。通过审核、确认全局记忆和写入草稿箱只能由用户在网页操作。没有发布、群发、修改已发表文章或触发采集的 MCP 工具。
+查询工具只读。写操作限于：提交/修改/删除待审核投稿，把近作记忆写入数据盘，以及提议全局记忆（证据充分的由 AI 自动生效）。通过审核与写入草稿箱只能由用户在网页操作；全局记忆以 AI 自主提议并自动生效为主，用户只在不认可时在网页停用/删除（覆盖 AI 决策）。没有发布、群发、修改已发表文章或触发采集的 MCP 工具。
 
 更完整的参数、返回字段与 Agent 使用示例见 [docs/mcp.md](docs/mcp.md)。
 
@@ -216,12 +216,13 @@ MCP 读取本机数据 API，服务需要先运行。对外部署时把 `PUBLIC_
 | GET | `/api/wechat/publisher` | 公众号接口配置状态 |
 | GET | `/api/wechat/covers` | 可用封面素材 |
 | POST | `/api/wechat/cover` / `/api/wechat/covers/import` | 上传 / 导入封面 |
-| GET | `/api/wechat/evolution` | 写稿进化记忆（含全局记忆） |
+| GET | `/api/wechat/evolution` | 写稿进化记忆（含全局记忆、`cohorts`、`hypotheses`、`aiSuggestions`、`decisions`） |
 | PUT | `/api/wechat/evolution/published-recent` | 覆盖近作快照 |
 | PUT | `/api/wechat/evolution/analysis` | 写入本轮复盘，并生成最近 12 轮内的一节措辞观察 |
-| POST | `/api/wechat/evolution/standing-rules` | 新增一条全局记忆；`propose=true` 时只进入待确认 |
-| PATCH | `/api/wechat/evolution/standing-rules/:id` | 确认、停用或改写一条全局记忆 |
+| POST | `/api/wechat/evolution/standing-rules` | 新增一条全局记忆；`propose=true` 且证据充分时 AI 自动生效 |
+| PATCH | `/api/wechat/evolution/standing-rules/:id` | 确认、停用或改写一条全局记忆（停用 AI 自动生效的规则会覆盖该 AI 决策） |
 | DELETE | `/api/wechat/evolution/standing-rules/:id` | 删除一条全局记忆 |
+| POST | `/api/wechat/evolution/decisions/:id/override` | 从「AI 决策」页一键撤回某条 AI 自主决策 |
 | GET | `/api/skills` | Skill 列表 |
 | GET | `/api/skills/:id` | Skill 元数据与文件列表 |
 | GET | `/api/update` | 整包服务更新状态。网页控制台不再提供入口 |

@@ -1728,8 +1728,11 @@ function evolutionRounds(markdown) {
 
 const RULE_SOURCE = { human: '人工', rejection: '拒稿', repeated: '连续出现' };
 const RULE_STATUS = { active: '生效', disabled: '停用', proposed: '待确认' };
-const HYPOTHESIS_DIMENSION = { topic: '选题', framework: '框架', wording: '措辞' };
+const HYPOTHESIS_DIMENSION = { topic: '选题', framework: '框架', angle: '角度', opening: '开篇', ending: '结尾', wording: '措辞' };
 const HYPOTHESIS_STATUS = { pending: '待验证', supported: '已验证', rejected: '已否定' };
+const FEATURE_DIMENSION_LABELS = [['topic', '选题'], ['angle', '角度'], ['framework', '框架'], ['opening', '开篇'], ['ending', '结尾']];
+const DECISION_ACTION_LABEL = { auto_active: '自动生效', proposed: '提议待确认', confirmed: '人工确认', override: '人工撤回' };
+const DECISION_TYPE_LABEL = { rule: '全局记忆', hypothesis: '假设', feature: '特征' };
 
 function EvolutionMemoryPage({ notify }) {
   const [memory, setMemory] = useState(null);
@@ -1765,6 +1768,9 @@ function EvolutionMemoryPage({ notify }) {
   const rules = memory?.standingRules ?? [];
   const cohorts = memory?.cohorts ?? null;
   const hypotheses = memory?.hypotheses ?? [];
+  const decisions = memory?.decisions ?? [];
+  const aiSuggestions = memory?.aiSuggestions ?? { pendingCount: 0, suggestedCount: 0, suggestedSupported: 0, suggestedRejected: 0 };
+  const features = memory?.features ?? [];
   const analysisMarkdown = memory?.latestAnalysis || '';
   const logMarkdown = memory?.evolutionLog || '';
   const analysisHtml = useMemo(() => renderMarkdownHtml(analysisMarkdown), [analysisMarkdown]);
@@ -1779,11 +1785,13 @@ function EvolutionMemoryPage({ notify }) {
     catch { notify?.('复制失败，请手动选择文本', 'error'); }
   };
   const emptyAll = !loading && !error && !published && !rules.length && !analysisMarkdown && !logMarkdown;
+  const activeAiDecisions = decisions.filter(d => d.actor === 'ai' && !d.overridden).length;
   const tabs = [
     { id: 'published', label: '近作快照', count: items.length || null },
-    { id: 'cohorts', label: '选题框架' },
+    { id: 'cohorts', label: '选题/框架' },
     { id: 'hypotheses', label: '假设台账', count: hypotheses.length || null },
     { id: 'rules', label: '全局记忆', count: rules.filter(rule => rule.status === 'active').length || null },
+    { id: 'decisions', label: 'AI 决策', count: activeAiDecisions || null },
     { id: 'analysis', label: '本轮复盘' },
     { id: 'log', label: '措辞观察' },
   ];
@@ -1796,7 +1804,9 @@ function EvolutionMemoryPage({ notify }) {
         ? (hypotheses.length ? JSON.stringify(hypotheses, null, 2) : '')
         : tab === 'rules'
           ? (rules.length ? JSON.stringify(rules, null, 2) : '')
-          : (tab === 'analysis' ? analysisMarkdown : logMarkdown);
+          : tab === 'decisions'
+            ? (decisions.length ? JSON.stringify(decisions, null, 2) : '')
+            : (tab === 'analysis' ? analysisMarkdown : logMarkdown);
   const applyRules = data => setMemory(current => ({ ...(current || {}), standingRules: data.standingRules || [] }));
   const addRule = async (text, extra = {}) => {
     const body = String(text || '').trim();
@@ -1836,6 +1846,45 @@ function EvolutionMemoryPage({ notify }) {
     } finally {
       setRuleBusy(false);
     }
+  };
+  const overrideDecision = async id => {
+    setRuleBusy(true);
+    try {
+      const data = await api(`/wechat/evolution/decisions/${encodeURIComponent(id)}/override`, { method: 'POST', body: { actor: 'human' } });
+      if (data?.memory) setMemory(data.memory); else await load();
+      notify?.('已撤回这条 AI 决策');
+    } catch (err) {
+      notify?.(err.message, 'error');
+    } finally {
+      setRuleBusy(false);
+    }
+  };
+  const [featureEditingId, setFeatureEditingId] = useState('');
+  const [featureDraft, setFeatureDraft] = useState({ topic: '', framework: '' });
+  const saveArticleFeature = async item => {
+    const topic = String(featureDraft.topic || '').trim();
+    const framework = String(featureDraft.framework || '').trim();
+    if (!topic && !framework) { setFeatureEditingId(''); return; }
+    setRuleBusy(true);
+    try {
+      const data = await api('/wechat/evolution/features', {
+        method: 'PUT',
+        body: { features: [{ id: item.id, title: item.title || item.id, topic, framework, confidence: 1, source: 'manual' }] },
+      });
+      if (data?.features) setMemory(current => ({ ...(current || {}), features: data.features }));
+      else await load();
+      notify?.('已覆盖 AI 打标');
+      setFeatureEditingId('');
+    } catch (err) {
+      notify?.(err.message, 'error');
+    } finally {
+      setRuleBusy(false);
+    }
+  };
+  const startFeatureEdit = item => {
+    const feat = features.find(f => f.id === item.id) || {};
+    setFeatureDraft({ topic: feat.topic || '', framework: feat.framework || '' });
+    setFeatureEditingId(item.id);
   };
   const patchHypothesis = async (hypothesis, status) => {
     setRuleBusy(true);
@@ -1912,13 +1961,22 @@ function EvolutionMemoryPage({ notify }) {
               <span>待验证 {hypotheses.filter(hypothesis => hypothesis.status === 'pending').length}</span>
               <span>已验证 {hypotheses.filter(hypothesis => hypothesis.status === 'supported').length}</span>
               <span>已否定 {hypotheses.filter(hypothesis => hypothesis.status === 'rejected').length}</span>
+              <span>AI 建议 {aiSuggestions.suggestedCount} 条（验证 {aiSuggestions.suggestedSupported} / 否定 {aiSuggestions.suggestedRejected}）</span>
             </div>
           ) : null}
           {tab === 'rules' ? (
             <div className="agent-panel-meta">
               <span>生效 {rules.filter(rule => rule.status === 'active').length} 条</span>
+              <span>其中 AI 自动生效 {rules.filter(rule => rule.autoActive && rule.status === 'active').length} 条</span>
               <span>待确认 {rules.filter(rule => rule.status === 'proposed').length} 条</span>
-              <span>确认后每篇都要遵守</span>
+              <span>AI 为主，不认可可在此撤回</span>
+            </div>
+          ) : null}
+          {tab === 'decisions' ? (
+            <div className="agent-panel-meta">
+              <span>未撤回 AI 决策 {activeAiDecisions} 条</span>
+              <span>人工已撤回 {decisions.filter(d => d.overridden || d.actor === 'human').length} 条</span>
+              <span>AI 自主决策，人可逐条撤回</span>
             </div>
           ) : null}
           {tab === 'log' && logRounds.length ? (
@@ -1972,6 +2030,37 @@ function EvolutionMemoryPage({ notify }) {
                               <strong>{item.title || item.id || '（无标题）'}</strong>
                               {item.note ? <span>{item.note}</span> : null}
                               {item.url ? <a href={item.url} target="_blank" rel="noreferrer">原文</a> : null}
+                              {(() => {
+                                const feat = features.find(f => f.id === item.id) || {};
+                                const editing = featureEditingId === item.id;
+                                return (
+                                  <div className="evolution-feature-cell">
+                                    {!editing ? (
+                                      <>
+                                        <span className="evolution-feature-tags">
+                                          {feat.topic ? <span className="evolution-pill is-topic">{feat.topic}</span> : null}
+                                          {feat.framework ? <span className="evolution-pill is-framework">{feat.framework}</span> : null}
+                                          {(!feat.topic && !feat.framework) ? <span className="evolution-feature-none">AI 未打标</span> : null}
+                                        </span>
+                                        <button type="button" className="button secondary-button tiny-button" disabled={ruleBusy} onClick={() => startFeatureEdit(item)}>覆盖打标</button>
+                                      </>
+                                    ) : (
+                                      <div className="evolution-feature-editor">
+                                        <select value={featureDraft.topic} onChange={e => setFeatureDraft(d => ({ ...d, topic: e.target.value }))}>
+                                          <option value="">选题…</option>
+                                          {(cohorts?.taxonomy?.topics || []).map(v => <option key={v} value={v}>{v}</option>)}
+                                        </select>
+                                        <select value={featureDraft.framework} onChange={e => setFeatureDraft(d => ({ ...d, framework: e.target.value }))}>
+                                          <option value="">框架…</option>
+                                          {(cohorts?.taxonomy?.frameworks || []).map(v => <option key={v} value={v}>{v}</option>)}
+                                        </select>
+                                        <button type="button" className="button" disabled={ruleBusy} onClick={() => saveArticleFeature(item)}>保存</button>
+                                        <button type="button" className="button secondary-button" onClick={() => setFeatureEditingId('')}>取消</button>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </div>
                           </td>
                           <td>{formatEvolutionTime(item.publishedAt, '—', { compact: true })}</td>
@@ -1989,7 +2078,7 @@ function EvolutionMemoryPage({ notify }) {
           ) : null}
           {!emptyAll && tab === 'cohorts' ? (
             <section className="evolution-section" aria-label="选题与框架">
-              {cohorts && (cohorts.dimensions.topic.groups.length || cohorts.dimensions.framework.groups.length) ? (
+              {cohorts && FEATURE_DIMENSION_LABELS.some(([dimension]) => cohorts.dimensions[dimension]?.groups?.length) ? (
                 <>
                   <div className="evolution-baseline">
                     <strong>对照说明</strong>
@@ -2001,41 +2090,54 @@ function EvolutionMemoryPage({ notify }) {
                       <div><span>可靠样本</span><strong>≥ {cohorts.dimensions.topic.minCohort} 篇</strong></div>
                     </div>
                   </div>
-                  {[['topic', '选题'], ['framework', '框架']].map(([dimension, label]) => (
-                    <div key={dimension} className="evolution-cohort-block">
-                      <h3 className="evolution-cohort-title">{label}</h3>
-                      {cohorts.dimensions[dimension].groups.length ? (
-                        <div className="article-table-wrap evolution-table-wrap">
-                          <table className="article-table evolution-table evolution-cohort-table">
-                            <thead>
-                              <tr>
-                                <th>{label}</th>
-                                <th>样本</th>
-                                <th>阅读中位</th>
-                                <th>相对基准</th>
-                                <th>可靠性</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {cohorts.dimensions[dimension].groups.map(group => (
-                                <tr key={group.value}>
-                                  <td><strong>{group.value}</strong></td>
-                                  <td>{group.count}</td>
-                                  <td>{formatMetric(group.medianReads)}</td>
-                                  <td className={group.lift > 0 ? 'is-up' : group.lift < 0 ? 'is-down' : ''}>
-                                    {group.lift == null ? '—' : `${group.lift > 0 ? '+' : ''}${Math.round(group.lift * 100)}%`}
-                                  </td>
-                                  <td>{group.reliable ? '可用' : '样本少'}</td>
+                  {FEATURE_DIMENSION_LABELS.map(([dimension, label]) => {
+                    const dim = cohorts.dimensions[dimension];
+                    return (
+                      <div key={dimension} className="evolution-cohort-block">
+                        <h3 className="evolution-cohort-title">{label}</h3>
+                        {dim?.groups?.length ? (
+                          <div className="article-table-wrap evolution-table-wrap">
+                            <table className="article-table evolution-table evolution-cohort-table">
+                              <thead>
+                                <tr>
+                                  <th>{label}</th>
+                                  <th>样本</th>
+                                  <th>阅读中位</th>
+                                  <th>相对基准</th>
+                                  <th>可靠性</th>
                                 </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      ) : <div className="empty-small">还没有{label}标签。可在 note 里写「选题:…；框架:…」。</div>}
-                    </div>
-                  ))}
+                              </thead>
+                              <tbody>
+                                {dim.groups.map(group => {
+                                  const pct = group.lift == null ? 0 : Math.round(group.lift * 100);
+                                  return (
+                                    <tr key={group.value}>
+                                      <td><strong>{group.value}</strong></td>
+                                      <td>{group.count}</td>
+                                      <td>{formatMetric(group.medianReads)}</td>
+                                      <td>
+                                        <div className="evolution-lift-cell">
+                                          <span className={group.lift > 0 ? 'is-up' : group.lift < 0 ? 'is-down' : ''}>
+                                            {group.lift == null ? '—' : `${group.lift > 0 ? '+' : ''}${pct}%`}
+                                          </span>
+                                          <span className="evolution-lift-bar" title={`相对基准 ${pct}%`}>
+                                            <span className={group.lift > 0 ? 'is-up' : group.lift < 0 ? 'is-down' : ''} style={{ width: `${Math.min(100, Math.abs(pct))}%` }} />
+                                          </span>
+                                        </div>
+                                      </td>
+                                      <td>{group.reliable ? '可用' : '样本少'}</td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        ) : <div className="empty-small">还没有{label}标签。可在近作 note 里写「{label}:…」，或在「近作快照」覆盖 AI 打标。</div>}
+                      </div>
+                    );
+                  })}
                 </>
-              ) : <div className="empty-small">还没有可统计的选题/框架标签。先让近作的 note 带上「选题:…；框架:…」。</div>}
+              ) : <div className="empty-small">还没有可统计的标签。先让近作的 note 带上「选题:…；框架:…」等结构化标签，或在「近作快照」覆盖 AI 打标。</div>}
             </section>
           ) : null}
           {!emptyAll && tab === 'hypotheses' ? (
@@ -2052,6 +2154,22 @@ function EvolutionMemoryPage({ notify }) {
                         </span>
                       </div>
                       <strong>{hypothesis.claim}</strong>
+                      {hypothesis.cohortEvidence ? (() => {
+                        const ev = hypothesis.cohortEvidence;
+                        const label = ev.suggestedStatus === 'supported' ? '支持' : ev.suggestedStatus === 'rejected' ? '否定' : '样本不足，先观察';
+                        const detail = ev.suggestedStatus !== 'pending'
+                          ? `${HYPOTHESIS_DIMENSION[ev.dimension] || ev.dimension}·${ev.value}，lift ${ev.lift > 0 ? '+' : ''}${Math.round(ev.lift * 100)}%，样本 ${ev.count}，置信 ${Math.round((ev.confidence ?? 0) * 100)}%`
+                          : `${ev.value} 样本 ${ev.count}${ev.reliable ? '' : '（偏少）'}`;
+                        return (
+                          <div className={`evolution-ai-suggestion is-${ev.suggestedStatus}`}>
+                            <span className="evolution-ai-suggest-label">AI 建议</span>
+                            <span className="evolution-ai-suggest-value">{label} · {detail}</span>
+                            {ev.suggestedStatus === 'supported' || ev.suggestedStatus === 'rejected'
+                              ? <button type="button" className="button" disabled={ruleBusy || hypothesis.status === ev.suggestedStatus} onClick={() => patchHypothesis(hypothesis, ev.suggestedStatus)}>采纳</button>
+                              : null}
+                          </div>
+                        );
+                      })() : null}
                       <div className="evolution-rule-actions">
                         {hypothesis.status !== 'supported' ? <button type="button" className="button" disabled={ruleBusy} onClick={() => patchHypothesis(hypothesis, 'supported')}>标记已验证</button> : null}
                         {hypothesis.status !== 'rejected' ? <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => patchHypothesis(hypothesis, 'rejected')}>标记已否定</button> : null}
@@ -2074,13 +2192,18 @@ function EvolutionMemoryPage({ notify }) {
               {rules.length ? (
                 <div className="evolution-rule-list">
                   {rules.map(rule => (
-                    <article className="evolution-rule" key={rule.id}>
+                    <article className={`evolution-rule ${rule.autoActive ? 'is-ai' : ''}`} key={rule.id}>
                       <div>
                         <strong>{rule.text}</strong>
-                        <span>{RULE_STATUS[rule.status] || rule.status} · {RULE_SOURCE[rule.source] || '人工'}{rule.sourceNote ? ` · ${rule.sourceNote}` : ''}</span>
+                        <span>
+                          {RULE_STATUS[rule.status] || rule.status} · {RULE_SOURCE[rule.source] || '人工'}{rule.sourceNote ? ` · ${rule.sourceNote}` : ''}
+                          {rule.autoActive ? <span className="evolution-badge is-ai">AI 自动生效</span> : null}
+                          {rule.promotedBy === 'agent' && rule.status === 'proposed' ? <span className="evolution-badge is-ai">AI 提议 · 置信 {Math.round((rule.confidence ?? 0) * 100)}%</span> : null}
+                        </span>
                       </div>
                       <div className="evolution-rule-actions">
                         {rule.status === 'proposed' ? <button type="button" className="button" disabled={ruleBusy} onClick={() => patchRule(rule.id, { status: 'active' }, '这条记忆已生效')}>确认生效</button> : null}
+                        {rule.autoActive && rule.status === 'active' && rule.decisionId ? <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => overrideDecision(rule.decisionId)}>撤回 AI 决策</button> : null}
                         {rule.status === 'active' ? <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => patchRule(rule.id, { status: 'disabled' }, '已停用')}>停用</button> : null}
                         {rule.status === 'disabled' ? <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => patchRule(rule.id, { status: 'active' }, '已重新生效')}>重新启用</button> : null}
                         <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => removeRule(rule.id)}>删除</button>
@@ -2100,6 +2223,36 @@ function EvolutionMemoryPage({ notify }) {
                   ))}
                 </div>
               ) : null}
+            </section>
+          ) : null}
+          {!emptyAll && tab === 'decisions' ? (
+            <section className="evolution-section" aria-label="AI 决策">
+              {decisions.length ? (
+                <div className="evolution-decision-list">
+                  {decisions.map(decision => (
+                    <article className={`evolution-decision ${decision.overridden ? 'is-overridden' : ''}`} key={decision.id}>
+                      <div className="evolution-decision-head">
+                        <span className={`evolution-pill is-${decision.actor}`}>{decision.actor === 'ai' ? 'AI' : '人工'}</span>
+                        <span className="evolution-decision-type">{DECISION_TYPE_LABEL[decision.type] || decision.type || '决策'}</span>
+                        <span className="evolution-decision-action">{DECISION_ACTION_LABEL[decision.action] || decision.action}</span>
+                        {decision.overridden ? <span className="evolution-badge is-muted">已撤回</span> : null}
+                      </div>
+                      <div className="evolution-decision-summary">{decision.summary}</div>
+                      {decision.evidence && Object.keys(decision.evidence).length ? (
+                        <div className="evolution-decision-evidence">
+                          {Object.entries(decision.evidence).map(([key, value]) => (
+                            <span key={key}>{key}: {String(value)}</span>
+                          ))}
+                        </div>
+                      ) : null}
+                      <div className="evolution-rule-actions">
+                        {decision.actor === 'ai' && !decision.overridden ? <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => overrideDecision(decision.id)}>撤回</button> : null}
+                        <span className="evolution-decision-time">{formatEvolutionTime(decision.createdAt, '')}</span>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              ) : <div className="empty-small">还没有 AI 决策记录。Agent 提议且证据充分的规则自动生效后，会出现在这里，可逐条撤回。</div>}
             </section>
           ) : null}
           {!emptyAll && tab === 'analysis' ? (
