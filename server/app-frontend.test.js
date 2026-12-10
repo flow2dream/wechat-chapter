@@ -328,3 +328,18 @@ test('evolution memory uses SSE changes with a 30 second fallback', () => {
   assert.match(page, /ruleBusy \|\| featureEditingId/);
   assert.match(page, /if \(!silent\) setLoading\(false\)/);
 });
+
+test('mobile evolution page uses SSE with absolute url, bearer query token and a 30 second fallback', () => {
+  const source = readFileSync(new URL('../src/app/main.jsx', import.meta.url), 'utf8');
+  const start = source.indexOf('function EvolutionPage');
+  const end = source.indexOf('\nfunction ', start + 1);
+  const page = source.slice(start, end);
+  assert.match(source, /<EvolutionPage active=/);
+  assert.match(page, /new EventSource\(/);
+  assert.match(page, /resolveApiUrl\('\/api\/wechat\/evolution\/events'\)/);
+  assert.match(page, /\?token=\$\{encodeURIComponent\(token\)\}/);
+  assert.match(page, /window\.setTimeout\(requestRefresh, 30_000\)/);
+  assert.match(page, /document\.visibilityState !== 'visible'/);
+  assert.match(page, /busy \|\| editingId/);
+  assert.match(page, /load\(\{ silent: true \}\)/);
+});
