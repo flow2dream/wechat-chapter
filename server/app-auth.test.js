@@ -216,3 +216,20 @@ test('password change drops other sessions on disk', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('readBearerToken accepts a token query parameter for headerless clients like EventSource', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'app-auth-sse-'));
+  try {
+    const auth = createAuthService({ dataDir: dir, envPassword: 'secret' });
+    const { token } = auth.login('secret');
+    const sseRequest = { query: { token }, headers: {}, get: () => '' };
+    assert.equal(auth.isAuthorized(sseRequest), true);
+    // 显式带了 Authorization 头就以头为准，不会回退到查询参数。
+    const headerWins = { query: { token }, headers: { authorization: 'Bearer wrong' }, get: name => (name.toLowerCase() === 'authorization' ? 'Bearer wrong' : '') };
+    assert.equal(auth.isAuthorized(headerWins), false);
+    assert.equal(auth.isAuthorized({ query: { token: 'not-a-token' }, headers: {}, get: () => '' }), false);
+    assert.equal(auth.isAuthorized({ query: {}, headers: {}, get: () => '' }), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

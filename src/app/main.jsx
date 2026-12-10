@@ -1005,6 +1005,7 @@ function EvolutionPage({ active, onOpenArticle }) {
   const [ruleText, setRuleText] = useState('');
   const [editingId, setEditingId] = useState('');
   const [draft, setDraft] = useState({ topic: '', framework: '' });
+  const wasActiveRef = useRef(false);
 
   const load = ({ silent = false } = {}) => {
     if (!silent) setLoading(true);
@@ -1021,6 +1022,63 @@ function EvolutionPage({ active, onOpenArticle }) {
     const timer = setTimeout(() => setNotice(''), 2400);
     return () => clearTimeout(timer);
   }, [notice]);
+
+  // 写稿记忆变动被动刷新：Agent 或其他端写入后推一条 changed，这里静默重拉；
+  // 30 秒兜底轮询防止 SSE 被中间层掐断。手机 App 走绝对地址 + 会话令牌查询参数，
+  // 因为 EventSource 不能带 Authorization 头、WebView 也不收跨站 Cookie。
+  useEffect(() => {
+    if (!active) { wasActiveRef.current = false; return undefined; }
+    let stopped = false;
+    let fallbackTimer;
+    let eventSource = null;
+    let refreshing = false;
+    let queued = false;
+
+    const scheduleFallback = () => {
+      window.clearTimeout(fallbackTimer);
+      fallbackTimer = window.setTimeout(requestRefresh, 30_000);
+    };
+    const requestRefresh = async () => {
+      if (stopped) return;
+      scheduleFallback();
+      if (document.visibilityState !== 'visible' || busy || editingId) return;
+      if (refreshing) { queued = true; return; }
+      refreshing = true;
+      do {
+        queued = false;
+        try { await load({ silent: true }); } catch { /* 保留现有内容，SSE 重连或兜底轮询会再试。 */ }
+      } while (queued && !stopped);
+      refreshing = false;
+    };
+    const connect = () => {
+      if (eventSource || stopped || document.visibilityState !== 'visible' || busy || editingId) return;
+      const token = getSessionToken();
+      const eventsUrl = resolveApiUrl('/api/wechat/evolution/events') + (token ? `?token=${encodeURIComponent(token)}` : '');
+      eventSource = new EventSource(eventsUrl);
+      eventSource.onmessage = () => { requestRefresh(); };
+    };
+    const disconnect = () => {
+      eventSource?.close();
+      eventSource = null;
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') { connect(); requestRefresh(); }
+      else disconnect();
+    };
+
+    connect();
+    scheduleFallback();
+    // 首次挂载已有 loading 请求；只有从其他菜单回来时才立即补一次。
+    if (wasActiveRef.current === false) requestRefresh();
+    wasActiveRef.current = true;
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      stopped = true;
+      window.clearTimeout(fallbackTimer);
+      disconnect();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [active, busy, editingId]);
 
   const run = async (action, message) => {
     setBusy(true);

@@ -133,7 +133,12 @@ export function readSessionToken(request) {
 export function readBearerToken(request) {
   const header = String(request?.get?.('authorization') ?? request?.headers?.authorization ?? '');
   const match = /^Bearer\s+([A-Za-z0-9_-]+)$/i.exec(header.trim());
-  return match ? match[1] : '';
+  if (match) return match[1];
+  if (header.trim()) return ''; // 显式带了 Authorization 头就以头为准，不再回退查询参数
+  // EventSource 无法自定义请求头：手机 App 的 SSE 长连接把会话令牌放在查询参数里。
+  // 仅在没有 Authorization 头时回退；令牌同样要过格式校验，避免脏值入会话表。
+  const queryToken = String(request?.query?.token ?? '');
+  return /^[A-Za-z0-9_-]+$/.test(queryToken) ? queryToken : '';
 }
 
 export function sessionCookieOptions({ secure = false, sameSite = 'Lax', maxAgeMs = SESSION_TTL_MS, clear = false } = {}) {
