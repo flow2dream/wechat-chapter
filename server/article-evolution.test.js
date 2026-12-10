@@ -148,6 +148,52 @@ test('fromLive builds snapshot from current articles and keeps notes', () => {
   }
 });
 
+test('fromLive 二次写入只传部分文章时，未覆盖文章的已有 note 不被擦除', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-fromlive-merge-'));
+  try {
+    const store = createArticleEvolutionStore(dir, {
+      now: () => FIXED_NOW,
+      listPublished: () => ({
+        items: [
+          { id: 'a', title: 'A', publishedAt: isoDaysAgo(1), reads: 10, likes: 1 },
+          { id: 'b', title: 'B', publishedAt: isoDaysAgo(2), reads: 5, likes: 0 },
+        ],
+      }),
+    });
+
+    // 第 1 轮：a、b 都带 note 写入，均已打标（note 非空即解析出 topic）。
+    store.savePublishedRecent({
+      fromLive: true,
+      items: [
+        { id: 'a', title: 'A', note: 'topic:工具更新' },
+        { id: 'b', title: 'B', note: 'topic:模型发布' },
+      ],
+    });
+    let memory = store.getMemory();
+    assert.equal(memory.cohorts.featureCoverage.missingNote, 0);
+    let featB = memory.features.find(f => f.id === 'b');
+    assert.equal(featB.source, 'note');
+    assert.ok(featB.topic);
+
+    // 第 2 轮：Agent 只回传了 a（更新 note），漏传 b。
+    // 旧实现会把 b 的 note 擦空 → b 变成“AI 未打标”；修复后应保留旧 note。
+    store.savePublishedRecent({
+      fromLive: true,
+      items: [{ id: 'a', title: 'A', note: 'topic:开源项目' }],
+    });
+    memory = store.getMemory();
+    const featA = memory.features.find(f => f.id === 'a');
+    featB = memory.features.find(f => f.id === 'b');
+    assert.equal(featA.note, 'topic:开源项目'); // 新值覆盖旧值
+    assert.equal(featB.note, 'topic:模型发布'); // 未被擦除
+    assert.equal(featB.source, 'note');          // 仍是 note 解析，而非 none
+    assert.ok(featB.topic);                       // 仍算已打标
+    assert.equal(memory.cohorts.featureCoverage.missingNote, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('近作快照只取最近 7 天，窗外旧作会被剔除', () => {
   const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-window-'));
   try {
