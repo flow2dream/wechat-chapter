@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const app = readFileSync(new URL('./app/main.jsx', import.meta.url), 'utf8');
+const web = readFileSync(new URL('./main.jsx', import.meta.url), 'utf8');
 const css = readFileSync(new URL('./app/app.css', import.meta.url), 'utf8');
 const markdown = readFileSync(new URL('./app/markdown.js', import.meta.url), 'utf8');
 
@@ -36,4 +37,18 @@ test('app article body is rendered as markdown and stays inside the screen', () 
   assert.match(markdown, /marked\.parse/);
   assert.match(markdown, /DOMPurify/);
   assert.doesNotMatch(app, /styles\.css/);
+});
+
+test('web refresh separates data from metadata and pauses global polling during manual collection', () => {
+  const dataStart = web.indexOf('const refreshData =');
+  const metaStart = web.indexOf('const refreshMeta =');
+  const dataBlock = web.slice(dataStart, metaStart);
+  assert.ok(dataStart >= 0 && metaStart > dataStart);
+  assert.match(dataBlock, /if \(dataRefreshRef\.current\) return dataRefreshRef\.current/);
+  assert.match(dataBlock, /overview\?days=30/);
+  assert.doesNotMatch(dataBlock, /browser\/status|api\('\/mcp'\)|api\('\/health'\)/);
+  assert.match(web, /Promise\.all\(\[refreshData\(\), refreshMeta\(\)\]\)/);
+  assert.match(web, /includes\(page\) \|\| wechatBusy/);
+  assert.match(web, /finally \{ if \(!cancelled\) timer = window\.setTimeout\(poll, 2500\); \}/);
+  assert.doesNotMatch(web, /api\('\/settings\/account'\)/);
 });

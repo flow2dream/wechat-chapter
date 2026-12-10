@@ -174,7 +174,6 @@ function AuthGate({ children }) {
 function App({ onAuthChange } = {}) {
   const [page, setPage] = useState(initialPage);
   const [visitedPages, setVisitedPages] = useState(() => new Set([initialPage()]));
-  const [account, setAccount] = useState(null);
   const [overview, setOverview] = useState(null);
   const [analyticsItems, setAnalyticsItems] = useState([]);
   const [topArticles, setTopArticles] = useState([]);
@@ -192,6 +191,7 @@ function App({ onAuthChange } = {}) {
   const [wechatError, setWechatError] = useState('');
   const [wechatProgress, setWechatProgress] = useState(null);
   const collectionSnapshotRef = useRef({ running: false, scheduled: false, status: 'idle' });
+  const dataRefreshRef = useRef(null);
   const sessionEnsureRef = useRef({ started: false, promise: null });
 
   const refreshWechatStatus = async ({ ensure = false } = {}) => {
@@ -222,29 +222,33 @@ function App({ onAuthChange } = {}) {
     return sessionEnsureRef.current.promise;
   };
 
-  const refresh = async () => {
-    const [overviewData, articleData, analog, runs, accountData, mcp, health, browser] = await Promise.all([
+  const refreshData = () => {
+    if (dataRefreshRef.current) return dataRefreshRef.current;
+    const request = Promise.all([
       api('/overview?days=30'),
       api('/wechat/articles?sort=reads&limit=6'),
       api('/wechat/content?limit=500'),
       api('/wechat/sync-runs?limit=10'),
-      api('/settings/account'),
-      api('/mcp'),
-      api('/health'),
-      api('/wechat/browser/status'),
-    ]);
-    setOverview(overviewData);
-    setTopArticles(articleData?.items ?? []);
-    setAnalyticsItems(analog?.items ?? []);
-    setSyncRuns(Array.isArray(runs) ? runs : (runs?.items ?? []));
-    setAccount(accountData);
+    ]).then(([overviewData, articleData, analog, runs]) => {
+      setOverview(overviewData);
+      setTopArticles(articleData?.items ?? []);
+      setAnalyticsItems(analog?.items ?? []);
+      setSyncRuns(Array.isArray(runs) ? runs : (runs?.items ?? []));
+    }).finally(() => {
+      if (dataRefreshRef.current === request) dataRefreshRef.current = null;
+    });
+    dataRefreshRef.current = request;
+    return request;
+  };
+
+  const refreshMeta = async () => {
+    const [mcp, health] = await Promise.all([api('/mcp'), api('/health')]);
     setMcpInfo(mcp);
     setServiceVersion(String(health?.version ?? ''));
-    if (browser) setWechatStatus(browser);
   };
 
   useEffect(() => {
-    refresh()
+    Promise.all([refreshData(), refreshMeta()])
       .then(() => ensureWechatSession().catch(() => {}))
       .catch(error => {
         if (error.status === 401 || error.authRequired) {
@@ -256,8 +260,10 @@ function App({ onAuthChange } = {}) {
   }, []);
   // 采集状态轮询：概览 / 文章 / 采集记录页都能感知定时任务结束并刷新数据。
   useEffect(() => {
-    if (!['overview', 'articles', 'sync'].includes(page)) return undefined;
+    // 手动采集自带顺序状态循环，忙碌期间不再开启第二条轮询链路。
+    if (!['overview', 'articles', 'sync'].includes(page) || wechatBusy) return undefined;
     let cancelled = false;
+    let timer;
     const poll = async () => {
       try {
         if (document.visibilityState !== 'visible') return;
@@ -274,19 +280,20 @@ function App({ onAuthChange } = {}) {
           } else if (state.collection?.status === 'failed') {
             setToast(`自动采集失败：${state.collection.error || '未知错误'}`, 'error');
           }
-          refresh().catch(() => {});
+          refreshData().catch(() => {});
         }
       } catch { /* 轮询失败不打断页面，下一轮继续 */ }
+      finally { if (!cancelled) timer = window.setTimeout(poll, 2500); }
     };
-    const timer = window.setInterval(poll, 2500);
-    return () => { cancelled = true; window.clearInterval(timer); };
-  }, [page]);
+    timer = window.setTimeout(poll, 2500);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [page, wechatBusy]);
   // 数据页轻量刷新：外部采集、导入或 MCP 改库后，无需整页刷新即可看到最新快照。
   useEffect(() => {
     if (!['overview', 'articles', 'sync'].includes(page)) return undefined;
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible' || wechatBusy) return;
-      refresh().catch(() => {});
+      refreshData().catch(() => {});
     }, 8000);
     return () => window.clearInterval(timer);
   }, [page, wechatBusy]);
@@ -365,7 +372,7 @@ function App({ onAuthChange } = {}) {
       if (state.collection?.status === 'failed') throw new Error(state.collection.error || '公众号采集失败');
       const result = state.collection?.result;
       if (!result) throw new Error('采集结束但没有返回结果');
-      await refresh();
+      await refreshData();
       const effectiveLimit = state.collection?.limit ?? limit;
       const effectiveDays = state.collection?.days ?? days;
       const scopeLabel = effectiveLimit ? `最近 ${effectiveLimit} 篇` : effectiveDays ? `最近 ${effectiveDays} 天` : '全部历史';
@@ -394,7 +401,7 @@ function App({ onAuthChange } = {}) {
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || '文件导入失败');
-      await refresh();
+      await refreshData();
       setToast(`导入完成：${data.itemCount ?? 0} 篇${data.filteredOutCount ? `，超出时间范围 ${data.filteredOutCount} 篇` : ''}${data.undatedCount ? `，日期未知 ${data.undatedCount} 篇` : ''}`);
     } catch (error) { setWechatError(error.message); }
     finally { setWechatBusy(false); }
@@ -415,14 +422,14 @@ function App({ onAuthChange } = {}) {
   }, [page]);
 
   const renderPage = id => {
-    if (id === 'overview') return <div className="page-scroll"><OverviewPage overview={overview} account={account} topArticles={topArticles} analyticsItems={analyticsItems} status={wechatStatus} onOpenArticle={setSelectedArticleId} onNavigate={choosePage} runs={syncRuns} /></div>;
-    if (id === 'articles') return <ArticlesPage externalQuery={query} onQueryChange={setQuery} busy={wechatBusy} active={page === 'articles'} refreshKey={`${overview?.latestCapturedAt ?? ''}:${overview?.snapshots ?? ''}`} onOpenArticle={setSelectedArticleId} onNavigate={choosePage} onRefreshApp={() => refresh().then(() => setToast('文章列表已刷新')).catch(error => setToast(error.message, 'error'))} />;
-    if (id === 'sync') return <SyncPage runs={syncRuns} status={wechatStatus} progress={wechatProgress} busy={wechatBusy} error={wechatError} hasArticles={(overview?.totalArticles ?? 0) > 0} onRefresh={() => refresh().then(() => setToast('采集数据已刷新')).catch(error => setToast(error.message, 'error'))} onOpenAdmin={() => choosePage('admin')} onSync={syncWechatPage} onImportCsv={importWechatCsv} onSaveSchedule={saveCollectSchedule} notify={setToast} />;
+    if (id === 'overview') return <div className="page-scroll"><OverviewPage overview={overview} topArticles={topArticles} analyticsItems={analyticsItems} status={wechatStatus} onOpenArticle={setSelectedArticleId} onNavigate={choosePage} runs={syncRuns} /></div>;
+    if (id === 'articles') return <ArticlesPage externalQuery={query} onQueryChange={setQuery} busy={wechatBusy} active={page === 'articles'} refreshKey={`${overview?.latestCapturedAt ?? ''}:${overview?.snapshots ?? ''}`} onOpenArticle={setSelectedArticleId} onNavigate={choosePage} onRefreshApp={() => refreshData().then(() => setToast('文章列表已刷新')).catch(error => setToast(error.message, 'error'))} />;
+    if (id === 'sync') return <SyncPage runs={syncRuns} status={wechatStatus} progress={wechatProgress} busy={wechatBusy} error={wechatError} hasArticles={(overview?.totalArticles ?? 0) > 0} onRefresh={() => refreshData().then(() => setToast('采集数据已刷新')).catch(error => setToast(error.message, 'error'))} onOpenAdmin={() => choosePage('admin')} onSync={syncWechatPage} onImportCsv={importWechatCsv} onSaveSchedule={saveCollectSchedule} notify={setToast} />;
     if (id === 'media') return <MediaPage notify={setToast} />;
     if (id === 'review') return <ReviewPage notify={setToast} active={page === 'review'} onOpenSettings={() => choosePage('settings')} />;
     if (id === 'skills') return <SkillsPage notify={setToast} />;
     if (id === 'evolution') return <EvolutionMemoryPage notify={setToast} />;
-    if (id === 'settings') return <div className="page-scroll"><SettingsPage mcpInfo={mcpInfo} notify={setToast} onOpenLogs={() => choosePage('logs')} onOpenSkills={() => choosePage('skills')} onOpenEvolution={() => choosePage('evolution')} onAuthChange={onAuthChange} /></div>;
+    if (id === 'settings') return <div className="page-scroll"><SettingsPage mcpInfo={mcpInfo} notify={setToast} onOpenLogs={() => choosePage('logs')} onOpenSkills={() => choosePage('skills')} onOpenEvolution={() => choosePage('evolution')} onAuthChange={data => { onAuthChange?.(data); refreshMeta().catch(() => {}); }} /></div>;
     if (id === 'logs') return <LogsPage active={page === 'logs'} />;
     if (id === 'admin') return <WechatAdminPage status={wechatStatus} error={wechatError} busy={wechatBusy} onOpen={openWechatLogin} onReload={reloadWechatLogin} onClose={closeWechat} onSignOut={signOutWechat} />;
     return null;
@@ -465,7 +472,7 @@ function StatCard({ label, value, note, icon: Icon }) {
   return <div className="metric metric-static"><div className="metric-top"><span>{label}</span>{Icon ? <span className="metric-icon"><Icon size={15} strokeWidth={1.75} /></span> : null}</div><div className="metric-value">{value === null || value === undefined ? '—' : Number(value).toLocaleString('zh-CN')}</div><div className="metric-note">{note}</div></div>;
 }
 
-function OverviewPage({ overview, account, topArticles, analyticsItems, status, onOpenArticle, onNavigate, runs }) {
+function OverviewPage({ overview, topArticles, analyticsItems, status, onOpenArticle, onNavigate, runs }) {
   const metrics = overview?.metrics ?? {};
   const coverage = metric => `${metric?.coverage ?? 0} 篇有数据`;
   const empty = !overview?.totalArticles;
