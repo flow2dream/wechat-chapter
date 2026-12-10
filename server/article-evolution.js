@@ -1599,9 +1599,13 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     const days = clampDays(input.days);
     let payload;
     if (fromLive) {
+      // 合并磁盘上已有的 note：仅传入本次 items 时，未覆盖到的旧文章 note 要保留，
+      // 否则一次漏传就会把已打标的文章擦成“AI 未打标”。buildFromLive 内部按
+      // id/title 建 Map 且后写覆盖前写，因此 existing 在前、input 在后即“新值胜”。
+      const existingItems = readJson(publishedPath(), null)?.items ?? [];
       payload = buildFromLive({
         days,
-        notes: hasItems ? input.items : [],
+        notes: hasItems ? [...existingItems, ...input.items] : existingItems,
         source: input.source ?? `live:listWechatArticles pageType=published sort=published days=${days}`,
       });
       if (!payload) throw evolutionError(`本机最近 ${days} 天暂无已发表文章，无法从 live 生成近作快照`, 'INVALID_EVOLUTION');

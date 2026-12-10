@@ -179,7 +179,8 @@ description: >-
 - **选题和框架结论写进 `latestAnalysis` 与 `hypotheses`，不要塞进 `points`**；服务端 `points` 只收措辞观察
 - 每轮复盘后调用 `wechat_save_hypotheses`：**参数名是 `hypotheses`（数组），不是 `items`**。每条包含 `dimension`（`topic` 或 `framework`，需要时可用 `angle` / `opening` / `ending`）、`claim`（4–240 字可验证判断）、`evidenceArticleIds`、`status`（`pending` / `supported` / `rejected`）；同 `dimension` + 同 `claim` 会自动合并。验证过的标 `supported`，被数据否掉的标 `rejected`。不要只写在 `latestAnalysis` 里
 - `cohorts` 是唯一统计口径。不要用账号总阅读量、总篇数或自己手算的中位数去替代它
-- 只有 `note` 解析不准时才调用 `wechat_save_article_features` 纠正个别字段；正常情况不要整批重写
+- `wechat_save_article_features` 只在两种情况调用：① `note` 解析不准时纠正个别字段；② 刚发布的新文 `note` 为空（进化页「AI 未打标」）时补齐标签。正常情况不要整批重写已打标的文章
+- **刚发布的新文必须当轮打标**：`publishedRecent` 里本篇 `note` 为空，或 `cohorts.featureCoverage.missingNote` 包含本篇时，立即用 `wechat_save_article_features` 按 `id` 或 `title` 补齐 `topic` / `framework` 等维度（值取自本篇 `rationale` 已选定的内容），`confidence: 1`；不得留到下一轮
 - 同一选题或框架规律连续 **≥2 轮**出现时，用 `wechat_propose_standing_rule` 提议一条（`source=repeated`，`sourceNote` 写清规律与出现轮次，`confidence` 默认 0.6）；证据充分的会自动生效，不必等人确认
 - `wechat_save_evolution_analysis` 传 `latestAnalysis`（完整归因 + 假设台账）、`points`（恰好 3 条措辞观察）、`apply`（本轮这 3 句怎么写进正文）；有 `pending` 假设时再传 `hypotheses`（可只带 `id` + 状态）。不要再传自由长文 `logEntry`
 - 服务端会拒绝两类 points：和已生效全局记忆重复；复述六段式、结尾三步、1800–2400 字、标题带上今天、开篇先给数字
@@ -199,11 +200,12 @@ description: >-
 | 步骤 | 动作 |
 | --- | --- |
 | 1 | 动笔前用 `wechat_save_predictions` 登记本轮预测：`{ dimension:"topic", claim:"工具更新 24h 阅读高于基准", expectedLift:0.2, note:"上轮 lift +15%" }`。claim 必须包含某个维度取值（选题 / 框架 / 标题句式等），服务端靠它匹配 cohort 分组 |
-| 2 | 下一篇发布后用 `wechat_get_evolution_memory` 看 `predictions[].evaluation`：`confirmed` 命中、`missed` 未中、`pending` 样本不足。已出结果的用 `wechat_save_predictions` 把 `status` 改成 `confirmed` / `missed` |
+| 2 | 下一篇发布后用 `wechat_get_evolution_memory` 看 `predictions[].evaluation`：`confirmed` 命中、`missed` 未中、`pending` 样本不足，已出结果的用 `wechat_save_predictions` 把 `status` 改成 `confirmed` / `missed`。**同步给刚发布的新文打标**：若本篇在 `publishedRecent` 中 `note` 为空（或 `cohorts.featureCoverage.missingNote > 0` / 进化页显示「AI 未打标」），立即用 `wechat_save_article_features` 按 `id` 或 `title` 写入本篇 `rationale` 已选定的 `topic` / `framework` / `angle` / `opening` / `ending` / `titleStyle` / `visual` / `emphasis`，`confidence: 1`；**不要留到下一轮** |
 | 3 | 提交前用 `wechat_analyze_wording` 自检正文：把返回的 `issues`（长句过多 / AI 过渡词 / hedging / 无强调）当修改清单；`aiSmell ≥ 50` 先改再提交 |
 
 - `hypotheses` 是跨轮「哪类更好」的规律台账；`predictions` 是「这一篇预期多少、发布后验证」的赌注。两者都要维护，别只做事后归因。
 - 预测的 `evaluation` 只是只读建议，最终 `status` 由 Agent（或人在进化页）确认。
+- 发布后打标是「写完即落盘」的闭环：新文不打标，下一轮 cohort 就少一个样本，选题/框架判断会偏。`wechat_save_article_features` 写的是手动覆盖，不会被后续 `wechat_save_published_memory(fromLive)` 擦除
 
 ---
 
