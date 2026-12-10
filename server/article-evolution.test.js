@@ -807,3 +807,25 @@ test('去 AI 味分析给出可数硬指标与问题清单', () => {
   assert.ok(smelly.issues.some(issue => issue.code === 'TRANSITIONS'));
   assert.ok(smelly.issues.some(issue => issue.code === 'HEDGES'));
 });
+
+test('进化写入合并成一次变更通知，退订后不再接收', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-events-'));
+  try {
+    const store = createArticleEvolutionStore(dir, { now: () => FIXED_NOW });
+    const events = [];
+    const unsubscribe = store.subscribe(event => events.push(event));
+    store.saveLatestAnalysis('# 本轮复盘\n内容');
+    store.addStandingRule({ text: '直接写事实，不写空泛判断', source: 'human' });
+    assert.equal(events.length, 0);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(events.length, 1);
+    assert.deepEqual(events[0].areas.sort(), ['latestAnalysis', 'standingRules']);
+    assert.ok(events[0].at);
+    unsubscribe();
+    store.saveLatestAnalysis('# 下一轮复盘\n内容');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(events.length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

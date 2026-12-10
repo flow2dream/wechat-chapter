@@ -642,6 +642,38 @@ app.put('/api/wechat/covers/default', (request, response) => {
 });
 
 // 写稿近作记忆：落在 DATA_DIR/article-evolution，供 MCP / 换机复用。
+app.get('/api/wechat/evolution/events', (request, response) => {
+  response.status(200);
+  response.set({
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+  response.flushHeaders?.();
+  response.write(': connected\n\n');
+  const write = chunk => {
+    if (response.destroyed || response.writableEnded) return false;
+    response.write(chunk);
+    return true;
+  };
+  const unsubscribe = articleEvolution.subscribe(event => {
+    write(`data: ${JSON.stringify({ type: 'changed', ...event })}\n\n`);
+  });
+  const heartbeat = setInterval(() => write(': ping\n\n'), 20_000);
+  heartbeat.unref?.();
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    clearInterval(heartbeat);
+    unsubscribe();
+  };
+  request.on('close', close);
+  response.on('close', close);
+  response.on('error', close);
+});
+
 app.get('/api/wechat/evolution', (_request, response) => response.json(articleEvolution.getMemory()));
 
 app.put('/api/wechat/evolution/published-recent', (request, response) => {

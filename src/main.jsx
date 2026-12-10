@@ -1751,6 +1751,7 @@ function EvolutionMemoryPage({ notify, active = true }) {
   const [ruleBusy, setRuleBusy] = useState(false);
   const [rejected, setRejected] = useState([]);
   const bodyRef = useRef(null);
+  const wasActiveRef = useRef(active);
 
   const load = async ({ silent = false } = {}) => {
     if (!silent) { setLoading(true); setError(''); }
@@ -1881,17 +1882,55 @@ function EvolutionMemoryPage({ notify, active = true }) {
   const [featureEditingId, setFeatureEditingId] = useState('');
   const [featureDraft, setFeatureDraft] = useState({ topic: '', framework: '' });
   useEffect(() => {
-    if (!active) return undefined;
+    if (!active) { wasActiveRef.current = false; return undefined; }
     let stopped = false;
-    let timer;
-    const tick = async () => {
-      if (document.visibilityState === 'visible' && !ruleBusy && !featureEditingId) {
-        try { await load({ silent: true }); } catch { /* 后台刷新失败时保留现有内容，下一轮再试。 */ }
-      }
-      if (!stopped) timer = window.setTimeout(tick, 5000);
+    let fallbackTimer;
+    let eventSource = null;
+    let refreshing = false;
+    let queued = false;
+
+    const scheduleFallback = () => {
+      window.clearTimeout(fallbackTimer);
+      fallbackTimer = window.setTimeout(requestRefresh, 30_000);
     };
-    timer = window.setTimeout(tick, 5000);
-    return () => { stopped = true; window.clearTimeout(timer); };
+    const requestRefresh = async () => {
+      if (stopped) return;
+      scheduleFallback();
+      if (document.visibilityState !== 'visible' || ruleBusy || featureEditingId) return;
+      if (refreshing) { queued = true; return; }
+      refreshing = true;
+      do {
+        queued = false;
+        try { await load({ silent: true }); } catch { /* 保留现有内容，SSE 重连或兜底轮询会再试。 */ }
+      } while (queued && !stopped);
+      refreshing = false;
+    };
+    const connect = () => {
+      if (eventSource || stopped || document.visibilityState !== 'visible' || ruleBusy || featureEditingId) return;
+      eventSource = new EventSource('/api/wechat/evolution/events');
+      eventSource.onmessage = () => { requestRefresh(); };
+    };
+    const disconnect = () => {
+      eventSource?.close();
+      eventSource = null;
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') { connect(); requestRefresh(); }
+      else disconnect();
+    };
+
+    connect();
+    scheduleFallback();
+    // 首次挂载已有 loading 请求；只有从其他菜单回来时才立即补一次。
+    if (wasActiveRef.current === false) requestRefresh();
+    wasActiveRef.current = true;
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      stopped = true;
+      window.clearTimeout(fallbackTimer);
+      disconnect();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [active, ruleBusy, featureEditingId]);
   const saveArticleFeature = async item => {
     const topic = String(featureDraft.topic || '').trim();

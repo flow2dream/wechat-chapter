@@ -508,3 +508,42 @@ test('MCP can upload a cover by base64 and bind it when submitting', async () =>
     assert.ok((listed.items ?? []).length >= 1);
   }, { thumbMediaId: '' });
 });
+
+test('evolution SSE pushes compact change events after a memory write', async () => {
+  await withDraftServer(async ({ base }) => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const response = await fetch(`${base}/api/wechat/evolution/events`, { signal: controller.signal });
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get('content-type'), /text\/event-stream/);
+      assert.equal(response.headers.get('x-accel-buffering'), 'no');
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let text = '';
+      const connected = await reader.read();
+      text += decoder.decode(connected.value, { stream: true });
+      assert.match(text, /: connected/);
+
+      const saved = await fetch(`${base}/api/wechat/evolution/standing-rules`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: '测试 SSE 变更通知规则', source: 'human' }),
+      });
+      assert.equal(saved.status, 201);
+      const deadline = Date.now() + 3000;
+      while (!text.includes('standingRules') && Date.now() < deadline) {
+        const next = await reader.read();
+        if (next.done) break;
+        text += decoder.decode(next.value, { stream: true });
+      }
+      assert.match(text, /"type":"changed"/);
+      assert.match(text, /"standingRules"/);
+      assert.doesNotMatch(text, /"cohorts"/);
+      await reader.cancel();
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
+    }
+  });
+});
