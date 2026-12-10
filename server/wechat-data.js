@@ -194,6 +194,7 @@ export function wechatOverview(store, { days = 30 } = {}) {
       runs: store.wechatSyncRuns({ limit: 5 }),
       lastRun: runs[0] ?? null,
     },
+    trendPoints: trend.points,
     trendSummary: {
       days: trend.points.length,
       dailyReads: trend.totals.dailyReads,

@@ -250,44 +250,109 @@ function LineChart({ caption, ariaLabel, series, valueLabel }) {
   </figure>;
 }
 
+const HOME_CACHE_KEY = `gaoxu_home_v1:${resolveApiUrl('/api/overview')}`;
+
+function readHomeCache() {
+  try {
+    const value = JSON.parse(localStorage.getItem(HOME_CACHE_KEY) || 'null');
+    if (!value?.data || typeof value.data !== 'object') return null;
+    return {
+      data: value.data,
+      trend: Array.isArray(value.trend) ? value.trend.slice(-30) : [],
+      pending: Math.max(0, Number(value.pending) || 0),
+      recent: Array.isArray(value.recent) ? value.recent.slice(0, 3) : [],
+      savedAt: Number(value.savedAt) || 0,
+    };
+  } catch { return null; }
+}
+
+function writeHomeCache(value) {
+  try { localStorage.setItem(HOME_CACHE_KEY, JSON.stringify(value)); } catch { /* 存储不可用时仍可正常刷新 */ }
+}
+
 function HomePage({ active, onOpen, onPending }) {
-  const [data, setData] = useState(null);
-  const [trend, setTrend] = useState([]);
-  const [pending, setPending] = useState(0);
-  const [recent, setRecent] = useState([]);
+  const [initialCache] = useState(readHomeCache);
+  const cacheRef = useRef(initialCache);
+  const [data, setData] = useState(initialCache?.data ?? null);
+  const [trend, setTrend] = useState(initialCache?.trend ?? []);
+  const [pending, setPending] = useState(initialCache?.pending ?? 0);
+  const [recent, setRecent] = useState(initialCache?.recent ?? []);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
+  useEffect(() => { onPending?.(pending); }, [pending, onPending]);
   useEffect(() => {
     if (!active) return undefined;
     let stopped = false;
-    api('/overview?days=30').then(next => { if (!stopped) { setData(next); setError(''); } }).catch(err => { if (!stopped) setError(err.message); });
-    api('/wechat/trend?days=30').then(next => { if (!stopped) setTrend(next.points || []); }).catch(() => {});
+    let remaining = 3;
+    setRefreshing(true);
+    setError('');
+    const finish = () => {
+      remaining -= 1;
+      if (!remaining && !stopped) setRefreshing(false);
+    };
+    const save = patch => {
+      const next = { ...(cacheRef.current || {}), ...patch, savedAt: Date.now() };
+      cacheRef.current = next;
+      writeHomeCache(next);
+    };
+    api('/overview?days=30').then(next => {
+      if (stopped) return;
+      setData(next);
+      setError('');
+      if (Array.isArray(next.trendPoints)) {
+        setTrend(next.trendPoints);
+        save({ data: next, trend: next.trendPoints });
+        return;
+      }
+      // 兼容尚未部署 trendPoints 的旧后端，正常版本不会多发这个请求。
+      save({ data: next });
+      remaining += 1;
+      api('/wechat/trend?days=30').then(trendNext => {
+        if (stopped) return;
+        const points = trendNext.points || [];
+        setTrend(points);
+        save({ trend: points });
+      }).catch(() => {}).finally(finish);
+    }).catch(err => {
+      // 有上次数据时保持原页面，后台更新失败不打断阅读。
+      if (!stopped && !cacheRef.current?.data) setError(err.message);
+    }).finally(finish);
     api('/wechat/submissions?status=pending&limit=1').then(next => {
       if (stopped) return;
       const count = next.counts?.pending || 0;
       setPending(count);
-      onPending?.(count);
-    }).catch(() => {});
-    api('/wechat/articles?limit=3&sort=published').then(next => { if (!stopped) setRecent(next.items || []); }).catch(() => {});
+      save({ pending: count });
+    }).catch(() => {}).finally(finish);
+    api('/wechat/articles?limit=3&sort=published').then(next => {
+      if (stopped) return;
+      const items = next.items || [];
+      setRecent(items);
+      save({ recent: items });
+    }).catch(() => {}).finally(finish);
     return () => { stopped = true; };
   }, [active]);
   if (!data && error) return <Screen><p className="app-error">{error}</p></Screen>;
-  if (!data) return <Screen><p className="app-empty">正在读取概览…</p></Screen>;
-  const reads = data.metrics?.reads?.value;
-  const empty = !(data.publishedArticles || data.totalArticles);
+  const hasOverview = Boolean(data);
+  const reads = data?.metrics?.reads?.value;
+  const empty = hasOverview && !(data.publishedArticles || data.totalArticles);
   const series = trend.map(point => ({ day: String(point.day || ''), value: Number(point.daily?.reads?.value) || 0 })).filter(point => point.day);
   return <Screen dock={empty ? <div className="app-dock">
     <button className="app-btn primary" type="button" onClick={() => onOpen('collect')}>去采集</button>
   </div> : null}>
-    <div className="app-hero">
+    <div className="app-hero" aria-busy={!hasOverview}>
       <p className="app-kicker">累计阅读</p>
-      <p className="app-hero-value">{formatCount(reads)}</p>
+      {hasOverview ? <p className="app-hero-value">{formatCount(reads)}</p> : <span className="app-skeleton app-skeleton-hero" />}
     </div>
     <div className="app-metrics two">
-      <div className="app-metric"><strong>{formatCount(data.publishedArticles ?? 0)}</strong><span>文章</span></div>
-      <div className="app-metric"><strong>{formatCount(data.recent?.articles ?? 0)}</strong><span>近 30 天</span></div>
+      <div className="app-metric">{hasOverview ? <strong>{formatCount(data.publishedArticles ?? 0)}</strong> : <span className="app-skeleton app-skeleton-number" />}<span>文章</span></div>
+      <div className="app-metric">{hasOverview ? <strong>{formatCount(data.recent?.articles ?? 0)}</strong> : <span className="app-skeleton app-skeleton-number" />}<span>近 30 天</span></div>
     </div>
-    <LineChart caption="近 30 天新增阅读" ariaLabel="近 30 天新增阅读折线" series={series} valueLabel="新增" />
-    <p className="app-note">最近采集 {formatWhen(data.latestCapturedAt)}。按住折线可看某一天的新增阅读。</p>
+    {hasOverview
+      ? <LineChart caption="近 30 天新增阅读" ariaLabel="近 30 天新增阅读折线" series={series} valueLabel="新增" />
+      : <span className="app-skeleton app-skeleton-chart" />}
+    <p className="app-note">{hasOverview
+      ? `最近采集 ${formatWhen(data.latestCapturedAt)}。${refreshing ? '正在更新…' : '按住折线可看某一天的新增阅读。'}`
+      : '正在读取概览…'}</p>
     {error ? <p className="app-error">{error}</p> : null}
     {pending ? <button className="app-banner" type="button" onClick={() => onOpen('review')}>
       <strong>{pending} 篇待审核</strong>

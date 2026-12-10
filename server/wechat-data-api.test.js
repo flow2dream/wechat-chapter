@@ -199,6 +199,7 @@ test('HTTP API serves article data, overview, trend and detail', async () => {
 
     const trend = await (await fetch(`${base}/api/wechat/trend?days=30`)).json();
     assert.ok(Array.isArray(trend.points));
+    assert.deepEqual(overview.trendPoints, trend.points);
 
     const browserStatus = await (await fetch(`${base}/api/wechat/browser/status`)).json();
     assert.equal(browserStatus.supported, true);

@@ -239,6 +239,21 @@ input::placeholder, textarea::placeholder { color: var(--muted-2); }
 .app-empty { text-align: center; display: flex; align-items: center; justify-content: center; gap: 8px; }
 .app-boot { padding: 40px 16px; }
 
+/* 概览首次加载：骨架与真实内容同尺寸，后续重启直接显示本地快照 */
+.app-skeleton {
+  display: block;
+  background: var(--fill-2);
+  border-radius: 6px;
+  animation: app-skeleton-pulse 1.1s ease-in-out infinite alternate;
+}
+.app-skeleton-hero { width: min(52%, 220px); height: 38px; margin-top: 8px; }
+.app-skeleton-number { width: 48px; height: 20px; margin: 2px 0 4px; }
+.app-skeleton-chart { height: 160px; margin-top: 12px; border-radius: var(--radius-sm); }
+@keyframes app-skeleton-pulse { from { opacity: 0.45; } to { opacity: 0.9; } }
+@media (prefers-reduced-motion: reduce) {
+  .app-skeleton { animation: none; }
+}
+
 /* ---------- 搜索（iOS 搜索框） ---------- */
 .app-search {
   display: flex;
