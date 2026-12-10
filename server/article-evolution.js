@@ -834,7 +834,10 @@ export function analyzeWording(input) {
   const hedges = countHits(AI_HEDGES);
   const transitionTotal = transitions.reduce((sum, item) => sum + item.count, 0);
   const hedgeTotal = hedges.reduce((sum, item) => sum + item.count, 0);
-  const emphasisMarks = (raw.match(/\*\*[^*]{1,80}\*\*/g) || []).length;
+  const emphasisMarks = [
+    ...(raw.match(/\*\*[^*]{1,80}\*\*/g) || []),
+    ...(raw.match(/<(strong|b|em|u|span)\b[^>]*>/gi) || []),
+  ].length;
   let penalty = 0;
   if (longSentenceRatio > 0.5) penalty += 30;
   else if (longSentenceRatio > 0.3) penalty += 18;
