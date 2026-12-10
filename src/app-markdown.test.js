@@ -18,6 +18,9 @@ test('app article body is rendered as markdown and stays inside the screen', () 
   assert.match(app, /trendPoints/);
   assert.match(app, /HOME_CACHE_KEY/);
   assert.match(app, /localStorage\.setItem\(HOME_CACHE_KEY/);
+  assert.match(app, /if \(statusRequest\.current\) return statusRequest\.current/);
+  assert.match(app, /timer = setTimeout\(poll, 2000\)/);
+  assert.doesNotMatch(app, /setInterval\(load, 2000\)/);
   assert.match(app, /近 30 天新增阅读折线/);
   assert.match(css, /text-align:\s*start/);
   assert.match(app, /<Markdown text=\{article\.summary\}/);

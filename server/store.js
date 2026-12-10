@@ -457,10 +457,13 @@ export const store = {
   wechatDailyAnalytics() {
     const records = db.prepare(`SELECT s.content_id, s.data, s.captured_at, c.data AS content_data
       FROM wechat_content_snapshots s JOIN wechat_contents c ON c.id = s.content_id
-      ORDER BY s.captured_at, s.created_at`).all().map(row => ({
-        ...JSON.parse(row.data), title: JSON.parse(row.content_data).title,
-        pageType: JSON.parse(row.content_data).pageType, contentId: row.content_id, capturedAt: row.captured_at,
-      }));
+      ORDER BY s.captured_at, s.created_at`).all().map(row => {
+        const content = JSON.parse(row.content_data);
+        return {
+          ...JSON.parse(row.data), title: content.title,
+          pageType: content.pageType, contentId: row.content_id, capturedAt: row.captured_at,
+        };
+      });
     return aggregateWechatDays(records);
   },
   topicResearchRuns() { return db.prepare('SELECT data FROM topic_research ORDER BY created_at DESC LIMIT 30').all().map(row=>JSON.parse(row.data)); },

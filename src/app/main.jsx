@@ -689,11 +689,23 @@ function CollectPage({ active, onOpenArticle }) {
   const openedRef = useRef(false);
   const daysTouched = useRef(false);
   const scheduleRequest = useRef(0);
-  const load = () => Promise.all([
-    api('/wechat/browser/status').then(setState).catch(err => setError(err.message)),
+  const statusRequest = useRef(null);
+  const loadStatus = () => {
+    if (statusRequest.current) return statusRequest.current;
+    const request = api('/wechat/browser/status')
+      .then(next => { setState(next); return next; })
+      .catch(err => { setError(err.message); return null; })
+      .finally(() => {
+        if (statusRequest.current === request) statusRequest.current = null;
+      });
+    statusRequest.current = request;
+    return request;
+  };
+  const loadDetails = () => Promise.all([
     api('/wechat/sync-runs?limit=4').then(data => setRuns(Array.isArray(data) ? data : (data.items || []))).catch(() => {}),
     api('/wechat/articles?limit=1').then(data => setHasArticles((data.total || 0) > 0)).catch(() => {}),
   ]);
+  const load = () => Promise.all([loadStatus(), loadDetails()]);
   const openLogin = async () => {
     setBusy(true);
     setError('');
@@ -724,10 +736,20 @@ function CollectPage({ active, onOpenArticle }) {
   }, [active, state?.loggedIn, state?.open]);
   useEffect(() => {
     if (!active) return undefined;
-    const shouldPoll = state?.collection?.status === 'running' || (state && !state.loggedIn);
+    const previousStatus = state?.collection?.status;
+    const shouldPoll = previousStatus === 'running' || (state && !state.loggedIn);
     if (!shouldPoll) return undefined;
-    const timer = setInterval(load, 2000);
-    return () => clearInterval(timer);
+    let stopped = false;
+    let timer;
+    const poll = async () => {
+      const next = await loadStatus();
+      if (stopped) return;
+      // 轮询只查状态；采集刚结束时再刷新记录和文章数。
+      if (next && previousStatus === 'running' && next.collection?.status !== 'running') await loadDetails();
+      if (!stopped) timer = setTimeout(poll, 2000);
+    };
+    timer = setTimeout(poll, 2000);
+    return () => { stopped = true; clearTimeout(timer); };
   }, [active, state?.loggedIn, state?.collection?.status]);
   useEffect(() => {
     if (!active || !state?.qrAvailable) {
@@ -794,7 +816,7 @@ function CollectPage({ active, onOpenArticle }) {
     try {
       const result = await api('/wechat/collect', { method: 'POST', body: { pageType: 'published', days } });
       setMessage(result.firstCollection ? '已开始采集全部历史' : `已开始采集最近 ${result.days || days} 天`);
-      await load();
+      await loadStatus();
     } catch (err) {
       setError(err.message);
       setState(current => current?.collection?.status === 'running' ? { ...current, collection: { ...current.collection, status: 'idle', phase: '' } } : current);

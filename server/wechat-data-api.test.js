@@ -89,7 +89,12 @@ test('listWechatArticles sorts by reads, filters drafts and paginates', () => {
 });
 
 test('overview and trend aggregate the same records without cross-article deduplication', () => {
-  const overview = wechatOverview(fakeStore(), { days: 30 });
+  const store = fakeStore();
+  const readRuns = store.wechatSyncRuns;
+  let syncQueries = 0;
+  store.wechatSyncRuns = options => { syncQueries += 1; return readRuns(options); };
+  const overview = wechatOverview(store, { days: 30 });
+  assert.equal(syncQueries, 1);
   assert.equal(overview.totalArticles, 3);
   assert.equal(overview.publishedArticles, 2);
   assert.equal(overview.metrics.reads.value, 1500);

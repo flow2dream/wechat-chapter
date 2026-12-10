@@ -150,8 +150,7 @@ export function wechatOverview(store, { days = 30 } = {}) {
   const records = store.wechatContentRecords();
   const published = records.filter(record => record.pageType !== 'drafts');
   const cards = published.map(toArticleCard);
-  const runLimit = 1;
-  const runs = store.wechatSyncRuns({ limit: runLimit });
+  const runs = store.wechatSyncRuns({ limit: 5 });
   const accountMap = new Map();
   for (const record of records) {
     const key = record.accountId || 'wechat-account';
@@ -191,7 +190,7 @@ export function wechatOverview(store, { days = 30 } = {}) {
     },
     accounts: [...accountMap.values()].sort((left, right) => right.articles - left.articles),
     sync: {
-      runs: store.wechatSyncRuns({ limit: 5 }),
+      runs,
       lastRun: runs[0] ?? null,
     },
     trendPoints: trend.points,
