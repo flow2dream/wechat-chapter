@@ -313,3 +313,16 @@ test('web console and app frontend do not share page modules', () => {
   assert.equal(server.includes('/api/app-frontend'), false);
   assert.match(server, /没有这个页面/);
 });
+
+test('evolution memory silently refreshes while visible and pauses during edits', () => {
+  const source = readFileSync(new URL('../src/main.jsx', import.meta.url), 'utf8');
+  const start = source.indexOf('function EvolutionMemoryPage');
+  const end = source.indexOf('\nfunction ', start + 1);
+  const page = source.slice(start, end);
+  assert.match(source, /<EvolutionMemoryPage notify=\{setToast\} active=\{page === 'evolution'\}/);
+  assert.match(page, /load\(\{ silent: true \}\)/);
+  assert.match(page, /document\.visibilityState === 'visible'/);
+  assert.match(page, /!ruleBusy && !featureEditingId/);
+  assert.match(page, /window\.setTimeout\(tick, 5000\)/);
+  assert.match(page, /if \(!silent\) setLoading\(false\)/);
+});

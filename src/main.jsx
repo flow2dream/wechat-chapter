@@ -428,7 +428,7 @@ function App({ onAuthChange } = {}) {
     if (id === 'media') return <MediaPage notify={setToast} />;
     if (id === 'review') return <ReviewPage notify={setToast} active={page === 'review'} onOpenSettings={() => choosePage('settings')} />;
     if (id === 'skills') return <SkillsPage notify={setToast} />;
-    if (id === 'evolution') return <EvolutionMemoryPage notify={setToast} />;
+    if (id === 'evolution') return <EvolutionMemoryPage notify={setToast} active={page === 'evolution'} />;
     if (id === 'settings') return <div className="page-scroll"><SettingsPage mcpInfo={mcpInfo} notify={setToast} onOpenLogs={() => choosePage('logs')} onOpenSkills={() => choosePage('skills')} onOpenEvolution={() => choosePage('evolution')} onAuthChange={data => { onAuthChange?.(data); refreshMeta().catch(() => {}); }} /></div>;
     if (id === 'logs') return <LogsPage active={page === 'logs'} />;
     if (id === 'admin') return <WechatAdminPage status={wechatStatus} error={wechatError} busy={wechatBusy} onOpen={openWechatLogin} onReload={reloadWechatLogin} onClose={closeWechat} onSignOut={signOutWechat} />;
@@ -1742,7 +1742,7 @@ const PREDICTION_STATUS = { pending: '待验证', confirmed: '命中', missed: '
 const DECISION_ACTION_LABEL = { auto_active: '自动生效', proposed: '提议待确认', confirmed: '人工确认', override: '人工撤回' };
 const DECISION_TYPE_LABEL = { rule: '全局记忆', hypothesis: '假设', feature: '特征' };
 
-function EvolutionMemoryPage({ notify }) {
+function EvolutionMemoryPage({ notify, active = true }) {
   const [memory, setMemory] = useState(null);
   const [tab, setTab] = useState('published');
   const [loading, setLoading] = useState(true);
@@ -1752,15 +1752,21 @@ function EvolutionMemoryPage({ notify }) {
   const [rejected, setRejected] = useState([]);
   const bodyRef = useRef(null);
 
-  const load = () => {
-    setLoading(true); setError('');
-    return api('/wechat/evolution')
-      .then(data => setMemory(data))
-      .catch(err => setError(err.message))
-      .finally(() => setLoading(false));
+  const load = async ({ silent = false } = {}) => {
+    if (!silent) { setLoading(true); setError(''); }
+    try {
+      const data = await api('/wechat/evolution');
+      setMemory(data);
+      return data;
+    } catch (err) {
+      if (!silent) setError(err.message);
+      throw err;
+    } finally {
+      if (!silent) setLoading(false);
+    }
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load().catch(() => {}); }, []);
   useEffect(() => { bodyRef.current?.scrollTo?.(0, 0); }, [tab]);
   useEffect(() => {
     if (tab !== 'rules') return undefined;
@@ -1874,6 +1880,19 @@ function EvolutionMemoryPage({ notify }) {
   };
   const [featureEditingId, setFeatureEditingId] = useState('');
   const [featureDraft, setFeatureDraft] = useState({ topic: '', framework: '' });
+  useEffect(() => {
+    if (!active) return undefined;
+    let stopped = false;
+    let timer;
+    const tick = async () => {
+      if (document.visibilityState === 'visible' && !ruleBusy && !featureEditingId) {
+        try { await load({ silent: true }); } catch { /* 后台刷新失败时保留现有内容，下一轮再试。 */ }
+      }
+      if (!stopped) timer = window.setTimeout(tick, 5000);
+    };
+    timer = window.setTimeout(tick, 5000);
+    return () => { stopped = true; window.clearTimeout(timer); };
+  }, [active, ruleBusy, featureEditingId]);
   const saveArticleFeature = async item => {
     const topic = String(featureDraft.topic || '').trim();
     const framework = String(featureDraft.framework || '').trim();
