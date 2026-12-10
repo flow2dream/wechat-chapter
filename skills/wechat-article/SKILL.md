@@ -118,8 +118,9 @@ description: >-
 | `article-evolution/evolution-log.md` | 最近 **12** 轮措辞观察（超出丢弃最旧的） | 同上的 `points` + `apply` |
 | `article-evolution/article-features.json` | 结构化特征纠正。`note` 解析不准时手写覆盖 | `wechat_save_article_features` |
 | `article-evolution/hypotheses.json` | 选题/框架假设台账，跨轮保留，不跟 12 轮丢掉 | `wechat_save_hypotheses` |
+| `article-evolution/predictions.json` | 写前预测台账（预期 lift → 发布后 verdict） | `wechat_save_predictions` |
 | `article-evolution/decisions.json` | AI 自主决策日志（自动生效的规则等），供人回看与撤回 | 服务端自动写入；人在「AI 决策」页撤回 |
-| （读取） | 一次拿回全局记忆、本轮复盘、最近 12 轮措辞观察、`features`、`cohorts`、`hypotheses`（含 `cohortEvidence` AI 建议）、`aiSuggestions`、`decisions`（AI 决策日志） | `wechat_get_evolution_memory` |
+| （读取） | 一次拿回全局记忆、本轮复盘、最近 12 轮措辞观察、`features`、`cohorts`（含 `featureCoverage`）、`hypotheses`（含 `cohortEvidence`）、`predictions`（含 `evaluation`）、`aiSuggestions`、`predictionSummary`、`decisions` | `wechat_get_evolution_memory` |
 
 不要写到本机 workspace 冒充已完成；**必须以 MCP 写入线上**为准。
 
@@ -149,10 +150,10 @@ description: >-
 `note` 是下一轮做选题/框架对照的唯一稳定线索，**不要留空**，统一写成：
 
 ```text
-选题:<题材/问题域>；角度:<从哪个切口进入>；框架:<结构模板>；开篇:<开篇方式>；结尾:<收束动作>
+选题:<题材/问题域>；角度:<从哪个切口进入>；框架:<结构模板>；开篇:<开篇方式>；结尾:<收束动作>；标题句式:<问句/数字/对比/悬念/直述>；配图:<无图/1-2图/3图+>；强调:<无/少量/密集>
 ```
 
-例：`选题:AI 编程工具更新；角度:普通用户当天能用什么；框架:问题-方案-清单；开篇:具体冲突；结尾:3 步动作`。没有把握的字段写 `待定`，不要省略整段。
+例：`选题:模型发布；角度:普通用户当天能用什么；框架:问题-方案-清单；开篇:具体冲突；结尾:3 步动作；标题句式:问句式；配图:1-2图；强调:少量`。没有把握的字段写 `待定`，不要省略整段。后三个字段（标题句式 / 配图 / 强调）是可量化结构特征，用来验证「带图、有强调、标题句式」是否真的涨阅读；没填的篇目会让对应维度覆盖率偏低，结论不采信。
 
 `wechat_get_evolution_memory` 返回的 `publishedRecent` 会按本机最新采集刷新指标，`baseline` 是服务端按最近 7 天重算的篇数、累计阅读中位、点赞中位。`cohorts.dimensions.*.baseline` 是归一化口径（`cohorts.basis`）下的中位，两者不要交叉比较。不要把 `wechat_overview` 的账号总篇数或总阅读量写进快照或日志。
 
@@ -190,6 +191,19 @@ description: >-
 
 若 MCP 暂不可用：说明无法落盘与复盘，**停止写稿**。  
 若近作指标多为 `null`/0（刚发或未采集）：仍要落盘，并在分析中写明「数据不足，本轮按结构/选题基线进化」，不得假装已有高置信结论。
+
+### 1.4 写前预测与措辞自检（补上「事前」这一半）
+
+复盘是事后归因；预测是事前下注。只有两者都在，AI 才能被验证「判断准不准」，而不是永远事后正确。
+
+| 步骤 | 动作 |
+| --- | --- |
+| 1 | 动笔前用 `wechat_save_predictions` 登记本轮预测：`{ dimension:"topic", claim:"工具更新 24h 阅读高于基准", expectedLift:0.2, note:"上轮 lift +15%" }`。claim 必须包含某个维度取值（选题 / 框架 / 标题句式等），服务端靠它匹配 cohort 分组 |
+| 2 | 下一篇发布后用 `wechat_get_evolution_memory` 看 `predictions[].evaluation`：`confirmed` 命中、`missed` 未中、`pending` 样本不足。已出结果的用 `wechat_save_predictions` 把 `status` 改成 `confirmed` / `missed` |
+| 3 | 提交前用 `wechat_analyze_wording` 自检正文：把返回的 `issues`（长句过多 / AI 过渡词 / hedging / 无强调）当修改清单；`aiSmell ≥ 50` 先改再提交 |
+
+- `hypotheses` 是跨轮「哪类更好」的规律台账；`predictions` 是「这一篇预期多少、发布后验证」的赌注。两者都要维护，别只做事后归因。
+- 预测的 `evaluation` 只是只读建议，最终 `status` 由 Agent（或人在进化页）确认。
 
 ---
 
@@ -280,6 +294,14 @@ MCP **无**热搜工具；必须搜索 / 抓取，再和账号数据、全局记
 ## 4. 选题定角度（第一优先级）
 
 先选题，再定框架，最后才考虑句子。选题平庸时，句子再好也不写。
+
+### 4.0 先定位「谁在说话」
+
+动笔前先答一句：这篇是谁在说话。没有主体人格，选题再对也只是信息汇总，成不了爆款。
+
+- **本号是个人号**（作者 BANG，AI / 开发工具垂类）：第一人称在场、真诚不表演、局部锋利。情绪默认低强度着色（「挺有意思」「有点反常」），不要「太炸裂」「颠覆行业」。
+- **若换成官号 / 机构号 / 产品号**：人格锚点改为品牌调性（权威克制 / 专业有厚度 / 品牌性格），个人色彩收。
+- 一句话写进 `rationale`：`人格：BANG 个人号，犀利但克制`。一条稿子谁来写都一样，说明还没写到位。
 
 ### 4.1 选题打分（必做）
 
@@ -537,7 +559,10 @@ high detail, natural or soft studio light
 - [ ] **已调用** `wechat_get_evolution_memory`，读过最近 12 轮要点、`cohorts` 与 `hypotheses`，留意了 `aiSuggestions` / `decisions`，并接着上一轮台账  
 - [ ] **已调用** `wechat_save_published_memory`（`fromLive=true`，未自填 baseline，`note` 已按结构化标签填写）  
 - [ ] **已调用** `wechat_save_evolution_analysis`（`latestAnalysis` 含选题归因、框架归因、跨轮假设台账；`points` 恰好 3 条措辞观察；`apply` 非空）  
-- [ ] 已写回本轮选题/框架假设（`wechat_save_hypotheses`，或在保存复盘时传 `hypotheses`；有 pending 时必须传）  
+- [ ] 已写回本轮选题/框架假设（`wechat_save_hypotheses`，或在保存复盘时传 `hypotheses`；有 pending 时必须传）
+- [ ] 动笔前已用 `wechat_save_predictions` 登记本轮写前预测，claim 含维度取值（§1.4）
+- [ ] 提交前已用 `wechat_analyze_wording` 自检正文，`aiSmell` 高或 issues 未处理完不提交（§1.4）
+- [ ] `rationale` 已写「谁在说话」的人格定位（§4.0）  
 - [ ] 已列出 3 个候选选题并打分，选中项 ≥14 分且写明原因（§4.1）  
 - [ ] 已选定框架并写进 `rationale`，正文小标题与框架对得上（§4.3）  
 - [ ] 同一选题或框架规律连续 ≥2 轮出现时，已用 `wechat_propose_standing_rule` 提议（证据充分的自动生效）（§1.3）  

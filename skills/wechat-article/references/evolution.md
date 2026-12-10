@@ -14,6 +14,7 @@
 - `latestAnalysis`：上一轮完整复盘。**先读它的选题归因、框架归因和假设台账**，再决定本轮选题与框架；措辞观察放最后。
 - `publishedRecent`：近作指标按本机最新采集刷新。`baseline.publishedCount` / `medianReads` / `medianLikes` 由服务端按最近 7 天重算。条目上的 `note` 是选题/框架归因的稳定标签，务必用固定格式。
 - `hypotheses` / `aiSuggestions`：跨轮假设台账；每条带 `cohortEvidence`（AI 按 cohort 给出的建议状态，只读参考），`aiSuggestions` 汇总有明确建议的 pending 数。
+- `predictions` / `predictionSummary`：写前预测台账；每条带 `evaluation`（cohort 判定 `confirmed` / `missed` / `pending`），`predictionSummary` 汇总命中与未中数量。`cohorts.featureCoverage` 给出各维度打标覆盖率，低于 50% 的维度不下结论。
 - `decisions`：AI 自主决策日志（自动生效的规则等），人可在进化记忆页「AI 决策」页撤回。
 
 ## 1. `wechat_save_published_memory`（覆盖写入 published-recent.json）
@@ -23,7 +24,7 @@
   "fromLive": true,
   "days": 7,
   "items": [
-    { "id": "article-id", "title": "标题", "note": "选题:AI 编程工具更新；角度:普通用户当天能用什么；框架:问题-方案-清单；开篇:具体冲突；结尾:3 步动作" }
+    { "id": "article-id", "title": "标题", "note": "选题:模型发布；角度:普通用户当天能用什么；框架:问题-方案-清单；开篇:具体冲突；结尾:3 步动作；标题句式:问句式；配图:1-2图；强调:少量" }
   ]
 }
 ```
@@ -139,3 +140,34 @@
 - 一句话角度：…
 - 选定框架：…（正文小标题如何对应）
 ```
+
+## 4. 写前预测与措辞自检
+
+### 4.1 预测台账 `wechat_save_predictions`
+
+写稿前登记一条本轮的「预期 → 验证」，`claim` **必须包含某个维度取值**（选题 / 框架 / 标题句式等），服务端靠它匹配 cohort 分组：
+
+```json
+{
+  "predictions": [
+    { "dimension": "topic", "claim": "工具更新 24h 阅读高于基准", "expectedLift": 0.2, "note": "上轮 cohort lift +15%" }
+  ]
+}
+```
+
+发布后调用 `wechat_get_evolution_memory`，看 `predictions[].evaluation.suggestedStatus`：
+
+- `confirmed`：lift 达到 `expectedLift`，命中；
+- `missed`：lift ≤ 0，未中；
+- `pending`：样本不足或落在中间区间，继续观察。
+
+出结果后用同一工具把 `status` 改成 `confirmed` / `missed`（可只传 `id` + `status`）。`hypotheses` 记跨轮规律，`predictions` 记单篇赌注，两者都要维护。
+
+### 4.2 措辞自检 `wechat_analyze_wording`
+
+提交前把正文传给 `wechat_analyze_wording`，返回：
+
+- `aiSmell`：0-100，越高越像 AI 稿（≥50 先改）；
+- `issues`：`LONG_SENTENCES`（长句比例高）、`TRANSITIONS`（与此同时 / 不难发现…）、`HEDGES`（在一定程度上…）、`NO_EMPHASIS`（没有加粗等重音）。
+
+把 `issues` 当修改清单，改完再 `wechat_submit_draft`。这一步补的是「措辞」维度过去只能靠主观 3 条观察的问题。

@@ -177,7 +177,7 @@ npm start        # http://127.0.0.1:3001
 
 ### `wechat_get_evolution_memory`
 
-无参数。读取线上数据盘 `DATA_DIR/article-evolution`：近作快照（指标和对照基准按最近 7 天重算）、`standingRules`（长期全局记忆，只遵守 `status=active`；AI 提议且证据充分的会自动生效，`autoActive=true`）、本轮复盘、最近 12 轮措辞观察，以及 `features`（逐篇结构化标签）、`cohorts`（选题/框架等维度的样本数、阅读中位、lift）、`hypotheses`（假设台账，每条带 `cohortEvidence`=AI 按 cohort 给出的建议状态）、`aiSuggestions`（有明确 AI 建议的 pending 假设数）和 `decisions`（AI 自主决策日志，人可在进化页撤回）。写稿前先调用。
+无参数。读取线上数据盘 `DATA_DIR/article-evolution`：近作快照（指标和对照基准按最近 7 天重算）、`standingRules`（长期全局记忆，只遵守 `status=active`；AI 提议且证据充分的会自动生效，`autoActive=true`）、本轮复盘、最近 12 轮措辞观察，以及 `features`（逐篇结构化标签：选题/角度/框架/开篇/结尾 + 标题句式/配图/强调）、`cohorts`（各维度的样本数、阅读中位、lift、`featureCoverage` 打标覆盖率）、`hypotheses`（假设台账，每条带 `cohortEvidence`）、`predictions`（写前预测台账，每条带 `evaluation`）、`aiSuggestions`、`predictionSummary` 和 `decisions`（AI 自主决策日志，人可在进化页撤回）。写稿前先调用。
 
 ### `wechat_save_published_memory`
 
@@ -189,11 +189,19 @@ npm start        # http://127.0.0.1:3001
 
 ### `wechat_save_article_features`
 
-参数：`items`（数组）。按 `id` 或 `title` 写入或覆盖单篇结构化特征：`topic` / `angle` / `framework` / `opening` / `ending`，可选 `confidence`。用于纠正 `note` 解析不准的情况；不传的字段保留 `note` 解析结果。
+参数：`items`（数组）。按 `id` 或 `title` 写入或覆盖单篇结构化特征：`topic` / `angle` / `framework` / `opening` / `ending`，以及可量化结构特征 `titleStyle`（问句式/数字式/对比式/悬念式/直述式）、`visual`（无图/1-2图/3图+）、`emphasis`（无强调/少量强调/密集强调），可选 `confidence`。用于纠正 `note` 解析不准的情况；不传的字段保留 `note` 解析结果。
+
+### `wechat_save_predictions`
+
+参数：`predictions`（数组）。每条含 `dimension`（同特征维度）、`claim`（4–240 字，需包含维度取值）、`expectedLift`（默认 0.2=+20%）、`status`（`pending` / `confirmed` / `missed`）、`evidenceArticleIds`、`note`。写稿前登记本轮「预期→验证」，发布后服务端按 cohort 计算 lift 并在 `evaluation` 里给出建议；按 `id` 或同 `dimension` + 同 `claim` 合并。
+
+### `wechat_analyze_wording`
+
+参数：`text`（正文）。纯统计，不做修改：返回句数、平均句长、40 字长句比例、AI 过渡词与 hedging 频次、强调标记数、`aiSmell`（0-100）和 `issues` 修改清单（`LONG_SENTENCES` / `TRANSITIONS` / `HEDGES` / `NO_EMPHASIS`）。提交前自检用，`aiSmell ≥ 50` 先改。
 
 ### `wechat_save_hypotheses`
 
-参数：`hypotheses`（数组）。每条含 `dimension`（`topic` / `framework` / `angle` / `opening` / `ending`）、`claim`（4–240 字）、`status`（`pending` / `supported` / `rejected`，默认 `pending`）、`evidenceArticleIds`、`confidence`、`nextCheckAt`。按 `id` 或同 `dimension` + 同 `claim` 合并，用于跨轮保存选题/框架假设。
+参数：`hypotheses`（数组）。每条含 `dimension`（`topic` / `framework` / `angle` / `opening` / `ending` / `titleStyle` / `visual` / `emphasis` / `wording`）、`claim`（4–240 字）、`status`（`pending` / `supported` / `rejected`，默认 `pending`）、`evidenceArticleIds`、`confidence`、`nextCheckAt`。按 `id` 或同 `dimension` + 同 `claim` 合并，用于跨轮保存选题/框架假设。
 
 ### `wechat_propose_standing_rule`
 
@@ -218,11 +226,13 @@ npm start        # http://127.0.0.1:3001
 6. wechat_save_published_memory            → 近作快照写入数据盘（自动解析 note → features/cohorts）
 7. wechat_save_evolution_analysis          → 低阅读/低点赞复盘写入数据盘
 8. wechat_save_hypotheses                  → 选题/框架假设写回台账（同 claim 合并）
-9. wechat_save_article_features            → 仅在 note 解析不准时纠正个别篇
-10. wechat_publisher_status                → 提交前确认接口与封面
-11. wechat_submit_draft                    → 提交到网页待审核，不写公众号
-12. wechat_update_submission / delete      → 用户要求改稿或撤稿时就地处理
-13. 用户在网页「待审核」预览并点通过        → 才写入公众号草稿箱
+9. wechat_save_predictions                 → 写前预测登记（预期 lift → 发布后 verdict）
+10. wechat_save_article_features           → 仅在 note 解析不准时纠正个别篇
+11. wechat_analyze_wording                 → 提交前自检 AI 味，按 issues 改稿
+12. wechat_publisher_status                → 提交前确认接口与封面
+13. wechat_submit_draft                    → 提交到网页待审核，不写公众号
+14. wechat_update_submission / delete      → 用户要求改稿或撤稿时就地处理
+15. 用户在网页「待审核」预览并点通过        → 才写入公众号草稿箱
 ```
 
 ### `wechat_list_skills` / `wechat_get_skill`

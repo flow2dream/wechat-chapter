@@ -36,7 +36,7 @@ import {
   requestWantsSecureCookie,
 } from './app-auth.js';
 import { dataKeyStatus } from './data-key.js';
-import { createArticleEvolutionStore } from './article-evolution.js';
+import { createArticleEvolutionStore, analyzeWording } from './article-evolution.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -755,6 +755,45 @@ app.delete('/api/wechat/evolution/hypotheses/:id', (request, response) => {
   } catch (error) {
     const status = error.code === 'HYPOTHESIS_NOT_FOUND' ? 404 : 400;
     return response.status(status).json({ error: error.message, code: error.code ?? '' });
+  }
+});
+
+// 写前预测：写稿前登记，发布后按 cohort 判定命中/未中。
+app.put('/api/wechat/evolution/predictions', (request, response) => {
+  try {
+    const predictions = articleEvolution.savePredictions(request.body?.predictions ?? request.body?.items);
+    return response.json({ ok: true, predictions, memory: articleEvolution.getMemory() });
+  } catch (error) {
+    return response.status(400).json({ error: error.message, code: error.code ?? '' });
+  }
+});
+
+app.post('/api/wechat/evolution/predictions/:id/resolve', (request, response) => {
+  try {
+    const prediction = articleEvolution.resolvePrediction(request.params.id, request.body?.status);
+    return response.json({ ok: true, prediction, memory: articleEvolution.getMemory() });
+  } catch (error) {
+    const status = error.code === 'PREDICTION_NOT_FOUND' ? 404 : 400;
+    return response.status(status).json({ error: error.message, code: error.code ?? '' });
+  }
+});
+
+app.delete('/api/wechat/evolution/predictions/:id', (request, response) => {
+  try {
+    const result = articleEvolution.deletePrediction(request.params.id);
+    return response.json({ ok: true, ...result, memory: articleEvolution.getMemory() });
+  } catch (error) {
+    const status = error.code === 'PREDICTION_NOT_FOUND' ? 404 : 400;
+    return response.status(status).json({ error: error.message, code: error.code ?? '' });
+  }
+});
+
+// 去 AI 味量化：纯统计，供 Agent 提交前自检，也供进化页展示。
+app.post('/api/wechat/evolution/wording-check', (request, response) => {
+  try {
+    return response.json({ ok: true, ...analyzeWording(request.body?.text ?? request.body?.content ?? '') });
+  } catch (error) {
+    return response.status(400).json({ error: error.message, code: error.code ?? '' });
   }
 });
 
