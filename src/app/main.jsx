@@ -261,7 +261,6 @@ function readHomeCache() {
       trend: Array.isArray(value.trend) ? value.trend.slice(-30) : [],
       pending: Math.max(0, Number(value.pending) || 0),
       recent: Array.isArray(value.recent) ? value.recent.slice(0, 3) : [],
-      savedAt: Number(value.savedAt) || 0,
     };
   } catch { return null; }
 }
@@ -291,14 +290,13 @@ function HomePage({ active, onOpen, onPending }) {
       if (!remaining && !stopped) setRefreshing(false);
     };
     const save = patch => {
-      const next = { ...(cacheRef.current || {}), ...patch, savedAt: Date.now() };
+      const next = { ...(cacheRef.current || {}), ...patch };
       cacheRef.current = next;
       writeHomeCache(next);
     };
     api('/overview?days=30').then(next => {
       if (stopped) return;
       setData(next);
-      setError('');
       if (Array.isArray(next.trendPoints)) {
         setTrend(next.trendPoints);
         save({ data: next, trend: next.trendPoints });
@@ -353,7 +351,6 @@ function HomePage({ active, onOpen, onPending }) {
     <p className="app-note">{hasOverview
       ? `最近采集 ${formatWhen(data.latestCapturedAt)}。${refreshing ? '正在更新…' : '按住折线可看某一天的新增阅读。'}`
       : '正在读取概览…'}</p>
-    {error ? <p className="app-error">{error}</p> : null}
     {pending ? <button className="app-banner" type="button" onClick={() => onOpen('review')}>
       <strong>{pending} 篇待审核</strong>
       <span>去处理</span>
