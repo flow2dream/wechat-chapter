@@ -969,6 +969,29 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
   const hypothesesPath = () => join(root(), 'hypotheses.json');
   const predictionsPath = () => join(root(), 'predictions.json');
   const decisionsPath = () => join(root(), 'decisions.json');
+  const changeListeners = new Set();
+  const pendingAreas = new Set();
+  let changeQueued = false;
+
+  function subscribe(listener) {
+    changeListeners.add(listener);
+    return () => changeListeners.delete(listener);
+  }
+
+  // 同一轮保存可能写多个文件；合并成一次通知，避免页面重复拉取完整记忆。
+  function notifyChange(area) {
+    pendingAreas.add(area);
+    if (changeQueued) return;
+    changeQueued = true;
+    queueMicrotask(() => {
+      changeQueued = false;
+      const event = { areas: [...pendingAreas], at: new Date(nowMs()).toISOString() };
+      pendingAreas.clear();
+      for (const listener of changeListeners) {
+        try { listener(event); } catch { /* 页面通知失败不能回滚已经完成的写入。 */ }
+      }
+    });
+  }
 
   /** 取最近 days 天内发布的文章卡片（按 publishedAt 降序，最多 MAX_ITEMS 篇）。 */
   function liveCards({ days = DEFAULT_LIVE_DAYS, limit = LIVE_FETCH_LIMIT } = {}) {
@@ -1091,6 +1114,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
 
   function writeStandingRules(rules) {
     writeJsonAtomic(rulesPath(), { rules });
+    notifyChange('standingRules');
     return rules;
   }
 
@@ -1107,6 +1131,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
 
   function writeDecisions(decisions) {
     writeJsonAtomic(decisionsPath(), { decisions, updatedAt: new Date(nowMs()).toISOString() });
+    notifyChange('decisions');
     return decisions;
   }
 
@@ -1300,6 +1325,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     }
     const normalized = merged.slice(0, MAX_FEATURES);
     writeJsonAtomic(featuresPath(), { items: normalized, updatedAt: stamp });
+    notifyChange('features');
     return normalized;
   }
 
@@ -1408,6 +1434,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
       .sort((left, right) => String(right.updatedAt || '').localeCompare(String(left.updatedAt || '')))
       .slice(0, MAX_HYPOTHESES);
     writeJsonAtomic(hypothesesPath(), { hypotheses: next, updatedAt: stamp });
+    notifyChange('hypotheses');
     return next;
   }
 
@@ -1416,6 +1443,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     const next = list.filter(hypothesis => hypothesis.id !== id);
     if (next.length === list.length) throw evolutionError('没有这条假设', 'HYPOTHESIS_NOT_FOUND');
     writeJsonAtomic(hypothesesPath(), { hypotheses: next, updatedAt: new Date(nowMs()).toISOString() });
+    notifyChange('hypotheses');
     return { id, deleted: true };
   }
 
@@ -1481,6 +1509,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
       .sort((left, right) => String(right.updatedAt || '').localeCompare(String(left.updatedAt || '')))
       .slice(0, MAX_PREDICTIONS);
     writeJsonAtomic(predictionsPath(), { predictions: next, updatedAt: stamp });
+    notifyChange('predictions');
     return next;
   }
 
@@ -1489,6 +1518,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     const next = list.filter(prediction => prediction.id !== id);
     if (next.length === list.length) throw evolutionError('没有这条预测', 'PREDICTION_NOT_FOUND');
     writeJsonAtomic(predictionsPath(), { predictions: next, updatedAt: new Date(nowMs()).toISOString() });
+    notifyChange('predictions');
     return { id, deleted: true };
   }
 
@@ -1586,6 +1616,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
       });
     }
     writeJsonAtomic(publishedPath(), payload);
+    notifyChange('publishedRecent');
     return payload;
   }
 
@@ -1600,6 +1631,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     });
     if (!payload) return null;
     writeJsonAtomic(publishedPath(), payload);
+    notifyChange('publishedRecent');
     return payload;
   }
 
@@ -1607,6 +1639,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     const text = clipText(markdown, MAX_ANALYSIS).trim();
     if (!text) throw evolutionError('latest-analysis 不能为空', 'INVALID_EVOLUTION');
     writeTextAtomic(analysisPath(), `${text}\n`);
+    notifyChange('latestAnalysis');
     return { bytes: Buffer.byteLength(`${text}\n`, 'utf8') };
   }
 
@@ -1624,6 +1657,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     const kept = entries.slice(-MAX_LOG_ENTRIES);
     const text = renderLog(kept);
     writeTextAtomic(logPath(), text);
+    notifyChange('evolutionLog');
     return {
       bytes: Buffer.byteLength(text, 'utf8'),
       appended: !replaced,
@@ -1674,6 +1708,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
 
   return {
     root: () => root(),
+    subscribe,
     getMemory,
     savePublishedRecent,
     refreshPublishedFromLive,

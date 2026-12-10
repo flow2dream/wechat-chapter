@@ -428,7 +428,7 @@ function App({ onAuthChange } = {}) {
     if (id === 'media') return <MediaPage notify={setToast} />;
     if (id === 'review') return <ReviewPage notify={setToast} active={page === 'review'} onOpenSettings={() => choosePage('settings')} />;
     if (id === 'skills') return <SkillsPage notify={setToast} />;
-    if (id === 'evolution') return <EvolutionMemoryPage notify={setToast} />;
+    if (id === 'evolution') return <EvolutionMemoryPage notify={setToast} active={page === 'evolution'} />;
     if (id === 'settings') return <div className="page-scroll"><SettingsPage mcpInfo={mcpInfo} notify={setToast} onOpenLogs={() => choosePage('logs')} onOpenSkills={() => choosePage('skills')} onOpenEvolution={() => choosePage('evolution')} onAuthChange={data => { onAuthChange?.(data); refreshMeta().catch(() => {}); }} /></div>;
     if (id === 'logs') return <LogsPage active={page === 'logs'} />;
     if (id === 'admin') return <WechatAdminPage status={wechatStatus} error={wechatError} busy={wechatBusy} onOpen={openWechatLogin} onReload={reloadWechatLogin} onClose={closeWechat} onSignOut={signOutWechat} />;
@@ -1742,7 +1742,7 @@ const PREDICTION_STATUS = { pending: '待验证', confirmed: '命中', missed: '
 const DECISION_ACTION_LABEL = { auto_active: '自动生效', proposed: '提议待确认', confirmed: '人工确认', override: '人工撤回' };
 const DECISION_TYPE_LABEL = { rule: '全局记忆', hypothesis: '假设', feature: '特征' };
 
-function EvolutionMemoryPage({ notify }) {
+function EvolutionMemoryPage({ notify, active = true }) {
   const [memory, setMemory] = useState(null);
   const [tab, setTab] = useState('published');
   const [loading, setLoading] = useState(true);
@@ -1751,16 +1751,23 @@ function EvolutionMemoryPage({ notify }) {
   const [ruleBusy, setRuleBusy] = useState(false);
   const [rejected, setRejected] = useState([]);
   const bodyRef = useRef(null);
+  const wasActiveRef = useRef(active);
 
-  const load = () => {
-    setLoading(true); setError('');
-    return api('/wechat/evolution')
-      .then(data => setMemory(data))
-      .catch(err => setError(err.message))
-      .finally(() => setLoading(false));
+  const load = async ({ silent = false } = {}) => {
+    if (!silent) { setLoading(true); setError(''); }
+    try {
+      const data = await api('/wechat/evolution');
+      setMemory(data);
+      return data;
+    } catch (err) {
+      if (!silent) setError(err.message);
+      throw err;
+    } finally {
+      if (!silent) setLoading(false);
+    }
   };
 
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load().catch(() => {}); }, []);
   useEffect(() => { bodyRef.current?.scrollTo?.(0, 0); }, [tab]);
   useEffect(() => {
     if (tab !== 'rules') return undefined;
@@ -1874,6 +1881,57 @@ function EvolutionMemoryPage({ notify }) {
   };
   const [featureEditingId, setFeatureEditingId] = useState('');
   const [featureDraft, setFeatureDraft] = useState({ topic: '', framework: '' });
+  useEffect(() => {
+    if (!active) { wasActiveRef.current = false; return undefined; }
+    let stopped = false;
+    let fallbackTimer;
+    let eventSource = null;
+    let refreshing = false;
+    let queued = false;
+
+    const scheduleFallback = () => {
+      window.clearTimeout(fallbackTimer);
+      fallbackTimer = window.setTimeout(requestRefresh, 30_000);
+    };
+    const requestRefresh = async () => {
+      if (stopped) return;
+      scheduleFallback();
+      if (document.visibilityState !== 'visible' || ruleBusy || featureEditingId) return;
+      if (refreshing) { queued = true; return; }
+      refreshing = true;
+      do {
+        queued = false;
+        try { await load({ silent: true }); } catch { /* 保留现有内容，SSE 重连或兜底轮询会再试。 */ }
+      } while (queued && !stopped);
+      refreshing = false;
+    };
+    const connect = () => {
+      if (eventSource || stopped || document.visibilityState !== 'visible' || ruleBusy || featureEditingId) return;
+      eventSource = new EventSource('/api/wechat/evolution/events');
+      eventSource.onmessage = () => { requestRefresh(); };
+    };
+    const disconnect = () => {
+      eventSource?.close();
+      eventSource = null;
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') { connect(); requestRefresh(); }
+      else disconnect();
+    };
+
+    connect();
+    scheduleFallback();
+    // 首次挂载已有 loading 请求；只有从其他菜单回来时才立即补一次。
+    if (wasActiveRef.current === false) requestRefresh();
+    wasActiveRef.current = true;
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      stopped = true;
+      window.clearTimeout(fallbackTimer);
+      disconnect();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [active, ruleBusy, featureEditingId]);
   const saveArticleFeature = async item => {
     const topic = String(featureDraft.topic || '').trim();
     const framework = String(featureDraft.framework || '').trim();
