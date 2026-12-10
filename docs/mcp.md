@@ -177,7 +177,7 @@ npm start        # http://127.0.0.1:3001
 
 ### `wechat_get_evolution_memory`
 
-无参数。读取线上数据盘 `DATA_DIR/article-evolution`：近作快照（指标和对照基准按最近 7 天重算）、`standingRules`（长期全局记忆，只遵守 `status=active`）、本轮复盘、最近 12 轮措辞观察，以及 `features`（逐篇结构化标签）、`cohorts`（选题/框架等维度的样本数、阅读中位、lift）和 `hypotheses`（假设台账）。写稿前先调用。
+无参数。读取线上数据盘 `DATA_DIR/article-evolution`：近作快照（指标和对照基准按最近 7 天重算）、`standingRules`（长期全局记忆，只遵守 `status=active`；AI 提议且证据充分的会自动生效，`autoActive=true`）、本轮复盘、最近 12 轮措辞观察，以及 `features`（逐篇结构化标签）、`cohorts`（选题/框架等维度的样本数、阅读中位、lift）、`hypotheses`（假设台账，每条带 `cohortEvidence`=AI 按 cohort 给出的建议状态）、`aiSuggestions`（有明确 AI 建议的 pending 假设数）和 `decisions`（AI 自主决策日志，人可在进化页撤回）。写稿前先调用。
 
 ### `wechat_save_published_memory`
 
@@ -197,7 +197,7 @@ npm start        # http://127.0.0.1:3001
 
 ### `wechat_propose_standing_rule`
 
-参数：`text`（必填）、`source`（`rejection` 或 `repeated`）、`sourceNote`。每次只提议一条全局记忆，状态为 `proposed`，不会立即生效，也不能覆盖已有记忆。确认在进化记忆页完成。
+参数：`text`（必填）、`source`（`rejection` 或 `repeated`）、`sourceNote`、可选 `confidence`（0–1，默认 0.6）。AI 为主：`source` 为拒稿或连续出现、且 `confidence ≥ 0.6` 的提议会**自动生效**并写入 `decisions` 日志，不必等人确认；置信度不足的保持 `proposed` 等人确认。每次只新增一条，不能覆盖已有记忆；人不认可时在进化记忆页停用/删除即覆盖该 AI 决策。
 
 ### `wechat_list_drafts`
 

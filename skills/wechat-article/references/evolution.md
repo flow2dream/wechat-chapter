@@ -9,10 +9,12 @@
 
 调用 `wechat_get_evolution_memory`。
 
-- `standingRules`：长期全局记忆。只遵守 `status=active`。`proposed` 还在等人确认。这些记忆不跟 12 轮丢掉。
+- `standingRules`：长期全局记忆。只遵守 `status=active`（含 `autoActive=true` 的 AI 自动生效规则）。`proposed` 是证据不足、仍待确认的，不要当成已通过。这些记忆不跟 12 轮丢掉。
 - `evolutionLog`：最近 12 轮措辞观察。样本摘要里的篇数和中位数是写入当时的服务端数字，只用来看当时的判断，不要抄进下一轮。
 - `latestAnalysis`：上一轮完整复盘。**先读它的选题归因、框架归因和假设台账**，再决定本轮选题与框架；措辞观察放最后。
 - `publishedRecent`：近作指标按本机最新采集刷新。`baseline.publishedCount` / `medianReads` / `medianLikes` 由服务端按最近 7 天重算。条目上的 `note` 是选题/框架归因的稳定标签，务必用固定格式。
+- `hypotheses` / `aiSuggestions`：跨轮假设台账；每条带 `cohortEvidence`（AI 按 cohort 给出的建议状态，只读参考），`aiSuggestions` 汇总有明确建议的 pending 数。
+- `decisions`：AI 自主决策日志（自动生效的规则等），人可在进化记忆页「AI 决策」页撤回。
 
 ## 1. `wechat_save_published_memory`（覆盖写入 published-recent.json）
 
@@ -42,9 +44,9 @@
 
 **选题和框架的结论不要塞进 `points`**，服务端只收措辞观察。和已生效全局记忆重复、或复述六段式 / 结尾三步 / 字数 / 「标题带上今天」的 points 会被拒绝。结构已经写在 `SKILL.md`，本轮 points 只记语言文字上的新问题。
 
-若同一选题或框架规律连续 **≥2 轮**出现，用 `wechat_propose_standing_rule` 提议一条全局记忆（`source=repeated`，`sourceNote` 写清规律与轮次），等人确认。
+若同一选题或框架规律连续 **≥2 轮**出现，用 `wechat_propose_standing_rule` 提议一条全局记忆（`source=repeated`，`sourceNote` 写清规律与轮次，`confidence` 默认 0.6）；证据充分的会**自动生效**，不必等人确认。
 
-全局记忆由人在进化记忆页确认。Agent 只能调用 `wechat_propose_standing_rule` 提议一条，不能直接生效，也不能覆盖整份文件。
+全局记忆**以 AI 为主**：Agent 提议且证据充分（拒稿 / 连续 ≥2 轮 + `confidence ≥ 0.6`）的自动生效并写入 `decisions` 日志；Agent 不直接停用或删除已生效规则（那是人工干预）。人不认可时在进化记忆页停用/删除，即覆盖该 AI 决策。
 
 同一分钟内重复保存会替换最后一节，不会再追加一条。超过 12 轮时丢掉最旧的。
 
@@ -92,7 +94,7 @@
 3. …
 ```
 
-写台账时先读 `hypotheses` 里 `pending` 的条目，逐条更新状态，只新增本轮假设；不要把上一轮还没验证的假设删掉。同一轮用 `wechat_save_hypotheses` 写回，或在保存复盘时一并传 `hypotheses`（有 `pending` 时必须传）：`dimension` 用 `topic` / `framework`，`claim` 一句可验证判断，`evidenceArticleIds` 放证据文章 id，状态用 `pending` / `supported` / `rejected`。`latestAnalysis` 里保留这份人可读版本。
+写台账时先读 `hypotheses` 里 `pending` 的条目，**优先参考每条的 `cohortEvidence`（AI 已按 cohort 给出的建议状态）**，逐条更新状态，只新增本轮假设；不要把上一轮还没验证的假设删掉。同一轮用 `wechat_save_hypotheses` 写回，或在保存复盘时一并传 `hypotheses`（有 `pending` 时必须传）：`dimension` 用 `topic` / `framework`，`claim` 一句可验证判断，`evidenceArticleIds` 放证据文章 id，状态用 `pending` / `supported` / `rejected`。`latestAnalysis` 里保留这份人可读版本。
 
 ### `points` 与 `apply`
 

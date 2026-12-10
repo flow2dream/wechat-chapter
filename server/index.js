@@ -699,7 +699,7 @@ app.post('/api/wechat/evolution/standing-rules', (request, response) => {
 
 app.patch('/api/wechat/evolution/standing-rules/:id', (request, response) => {
   try {
-    const rule = articleEvolution.updateStandingRule(request.params.id, request.body ?? {});
+    const rule = articleEvolution.updateStandingRule(request.params.id, request.body ?? {}, request.body?.actor);
     return response.json({ ok: true, rule, standingRules: articleEvolution.getMemory().standingRules });
   } catch (error) {
     const status = error.code === 'STANDING_RULE_NOT_FOUND' ? 404 : 400;
@@ -709,10 +709,21 @@ app.patch('/api/wechat/evolution/standing-rules/:id', (request, response) => {
 
 app.delete('/api/wechat/evolution/standing-rules/:id', (request, response) => {
   try {
-    const result = articleEvolution.deleteStandingRule(request.params.id);
+    const result = articleEvolution.deleteStandingRule(request.params.id, request.body?.actor);
     return response.json({ ok: true, ...result, standingRules: articleEvolution.getMemory().standingRules });
   } catch (error) {
     const status = error.code === 'STANDING_RULE_NOT_FOUND' ? 404 : 400;
+    return response.status(status).json({ error: error.message, code: error.code ?? '' });
+  }
+});
+
+// 从「AI 决策」页一键撤回某条 AI 自主决策（停用自动生效的规则等），并把原决策标为已覆盖。
+app.post('/api/wechat/evolution/decisions/:id/override', (request, response) => {
+  try {
+    const result = articleEvolution.overrideDecision(request.params.id, request.body?.actor ?? 'human');
+    return response.json({ ok: true, ...result });
+  } catch (error) {
+    const status = error.code === 'DECISION_NOT_FOUND' ? 404 : 400;
     return response.status(status).json({ error: error.message, code: error.code ?? '' });
   }
 });

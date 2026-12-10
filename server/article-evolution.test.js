@@ -587,16 +587,22 @@ test('全局记忆长期保留，重复的措辞观察会被拒绝', () => {
   const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-rules-'));
   try {
     const store = createArticleEvolutionStore(dir, { now: () => FIXED_NOW });
-    const proposed = store.addStandingRule({
+    // AI 为主：Agent 提议 + 证据来源（连续出现）+ 默认置信 0.6 → 自动生效，不等人确认。
+    const auto = store.addStandingRule({
       text: '少用「这意味着」「不难发现」这类先下判断的句子',
       source: 'repeated',
       sourceNote: '连续三篇开篇',
       propose: true,
     });
-    assert.equal(proposed.status, 'proposed');
-    assert.equal(store.getMemory().standingRules[0].status, 'proposed');
-    const active = store.updateStandingRule(proposed.id, { status: 'active' });
-    assert.equal(active.status, 'active');
+    assert.equal(auto.status, 'active');
+    assert.equal(auto.autoActive, true);
+    assert.equal(auto.promotedBy, 'agent');
+    assert.ok(auto.promotedAt);
+    assert.ok(auto.decisionId);
+    const afterAuto = store.getMemory();
+    assert.equal(afterAuto.standingRules[0].status, 'active');
+    assert.equal(afterAuto.decisions[0].action, 'auto_active');
+    assert.equal(afterAuto.decisions[0].actor, 'ai');
     const human = store.addStandingRule({ text: '开篇第一句写带主体和时间的事实', source: 'human' });
     assert.equal(human.status, 'active');
     assert.equal(human.source, 'human');
@@ -632,6 +638,68 @@ test('全局记忆长期保留，重复的措辞观察会被拒绝', () => {
     assert.match(saved.memory.evolutionLog, /判断开头/);
     store.deleteStandingRule(human.id);
     assert.equal(store.getMemory().standingRules.length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Agent 低置信提议保持待确认，人工撤回 AI 自动生效的规则会留痕', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-autonomy-'));
+  try {
+    const store = createArticleEvolutionStore(dir, { now: () => FIXED_NOW });
+    // 低置信 → 不自动生效，保持 proposed 等人确认。
+    const weak = store.addStandingRule({ text: '标题尽量短一点', source: 'repeated', sourceNote: '只出现一轮', propose: true, confidence: 0.3 });
+    assert.equal(weak.status, 'proposed');
+    assert.equal(weak.autoActive, false);
+    assert.equal(store.getMemory().decisions[0].action, 'proposed');
+    // 拒稿来源 + 默认置信 0.6 → 自动生效。
+    const auto = store.addStandingRule({ text: '不要在正文出现制作说明', source: 'rejection', sourceNote: '拒稿：含 AI 生成字样', propose: true });
+    assert.equal(auto.status, 'active');
+    assert.equal(auto.autoActive, true);
+    // 人工一键撤回 → 规则被停用，原决策标为已覆盖，并多一条 human 覆盖记录。
+    const before = store.getMemory();
+    const decision = before.decisions.find(item => item.action === 'auto_active');
+    assert.ok(decision);
+    const result = store.overrideDecision(decision.id, 'human');
+    assert.equal(result.overridden, true);
+    const rule = result.memory.standingRules.find(item => item.id === auto.id);
+    assert.equal(rule.status, 'disabled');
+    const after = store.getMemory();
+    const marked = after.decisions.find(item => item.id === decision.id);
+    assert.equal(marked.overridden, true);
+    assert.ok(after.decisions.some(item => item.actor === 'human' && item.overrides === decision.id));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('pending 假设会和 cohort 比对，给出 AI 建议状态与 aiSuggestions', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-suggest-'));
+  try {
+    const items = [
+      { id: 'h1', title: '工具更新一', publishedAt: isoDaysAgo(1), reads: 1000, note: '选题:工具更新；框架:问题-方案-清单' },
+      { id: 'h2', title: '工具更新二', publishedAt: isoDaysAgo(2), reads: 900, note: '选题:工具更新；框架:问题-方案-清单' },
+      { id: 'h3', title: '工具更新三', publishedAt: isoDaysAgo(3), reads: 800, note: '选题:工具更新；框架:问题-方案-清单' },
+      { id: 'l1', title: '案例复盘一', publishedAt: isoDaysAgo(4), reads: 100, note: '选题:案例复盘' },
+      { id: 'l2', title: '案例复盘二', publishedAt: isoDaysAgo(5), reads: 50, note: '选题:案例复盘' },
+    ];
+    const store = createArticleEvolutionStore(dir, {
+      now: () => FIXED_NOW,
+      listPublished: () => ({ items }),
+      listSnapshots: () => [],
+    });
+    store.savePublishedRecent({ fromLive: true, days: 7, items: items.map(({ id, title, note }) => ({ id, title, note })) });
+    store.saveHypotheses([{ dimension: 'topic', claim: '工具更新的阅读更高', status: 'pending' }]);
+    const memory = store.getMemory();
+    const hypothesis = memory.hypotheses[0];
+    assert.ok(hypothesis.cohortEvidence);
+    assert.equal(hypothesis.cohortEvidence.dimension, 'topic');
+    assert.equal(hypothesis.cohortEvidence.value, '工具更新');
+    assert.equal(hypothesis.cohortEvidence.reliable, true);
+    assert.equal(hypothesis.cohortEvidence.suggestedStatus, 'supported');
+    assert.equal(memory.aiSuggestions.pendingCount, 1);
+    assert.equal(memory.aiSuggestions.suggestedCount, 1);
+    assert.equal(memory.aiSuggestions.suggestedSupported, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
