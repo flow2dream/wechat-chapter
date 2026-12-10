@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createArticleEvolutionStore } from './article-evolution.js';
+import { createArticleEvolutionStore, analyzeWording } from './article-evolution.js';
 
 // 固定“当前时刻”，让“最近 7 天”的判定不随真实日期漂移。
 const FIXED_NOW = Date.parse('2026-12-06T00:00:00.000Z');
@@ -403,13 +403,13 @@ test('手写特征按 id 合并，不会覆盖其他文章的纠正', () => {
       listPublished: () => ({ items }),
     });
     store.savePublishedRecent({ fromLive: true, days: 7, items: items.map(({ id, title, note }) => ({ id, title, note })) });
-    store.saveArticleFeatures([{ id: 'a3', topic: '行业事件', framework: '时间线-影响-动作', confidence: 1 }]);
+    store.saveArticleFeatures([{ id: 'a3', topic: '行业政策', framework: '时间线-影响-动作', confidence: 1 }]);
     store.saveArticleFeatures([{ id: 'a1', topic: '方法效率' }]);
     store.saveArticleFeatures([{ id: 'a3', angle: '谁受影响' }]);
     const memory = store.getMemory();
     const a3 = memory.features.find(item => item.id === 'a3');
     const a1 = memory.features.find(item => item.id === 'a1');
-    assert.equal(a3.topic, '行业事件');
+    assert.equal(a3.topic, '行业政策');
     assert.equal(a3.framework, '时间线-影响-动作');
     assert.equal(a3.angle, '谁受影响');
     assert.equal(a3.confidence, 1);
@@ -703,4 +703,107 @@ test('pending 假设会和 cohort 比对，给出 AI 建议状态与 aiSuggestio
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('标题句式/图文/强调从 note 解析成受控值，并进入 cohort', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-struct-'));
+  try {
+    const items = [
+      { id: 's1', title: 'A', publishedAt: isoDaysAgo(1), reads: 300, note: '选题:工具更新；标题句式:问句式；配图:无；强调:密集' },
+      { id: 's2', title: 'B', publishedAt: isoDaysAgo(2), reads: 200, note: '选题:模型发布；标题句式:数字式；配图:3张；强调:少量' },
+      { id: 's3', title: 'C', publishedAt: isoDaysAgo(3), reads: 100, note: '选题:案例复盘；标题句式:对比式；配图:2图；强调:无' },
+    ];
+    const store = createArticleEvolutionStore(dir, {
+      now: () => FIXED_NOW,
+      listPublished: () => ({ items }),
+      listSnapshots: () => [],
+    });
+    store.savePublishedRecent({ fromLive: true, days: 7, items: items.map(({ id, title, note }) => ({ id, title, note })) });
+    const memory = store.getMemory();
+    const s1 = memory.features.find(feature => feature.id === 's1');
+    assert.equal(s1.titleStyle, '问句式');
+    assert.equal(s1.visual, '无图');
+    assert.equal(s1.emphasis, '密集强调');
+    assert.equal(memory.features.find(feature => feature.id === 's2').visual, '3图+');
+    assert.ok(memory.cohorts.taxonomy.titleStyles.includes('问句式'));
+    assert.ok(memory.cohorts.taxonomy.visuals.includes('无图'));
+    assert.equal(memory.cohorts.dimensions.visual.groups.find(group => group.value === '无图').count, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('note 覆盖率暴露缺失篇目，低覆盖维度不下结论', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-coverage-'));
+  try {
+    const items = [
+      { id: 'c1', title: 'A', publishedAt: isoDaysAgo(1), reads: 300, note: '选题:工具更新' },
+      { id: 'c2', title: 'B', publishedAt: isoDaysAgo(2), reads: 200 },
+    ];
+    const store = createArticleEvolutionStore(dir, {
+      now: () => FIXED_NOW,
+      listPublished: () => ({ items }),
+      listSnapshots: () => [],
+    });
+    store.savePublishedRecent({ fromLive: true, days: 7, items: items.map(({ id, title, note }) => ({ id, title, note })) });
+    const memory = store.getMemory();
+    assert.equal(memory.cohorts.featureCoverage.total, 2);
+    assert.equal(memory.cohorts.featureCoverage.missingNote, 1);
+    assert.equal(memory.cohorts.featureCoverage.byDimension.topic, 0.5);
+    assert.equal(memory.cohorts.dimensions.topic.coverage, 0.5);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('写前预测按 cohort 判定命中/未中，并可显式解决', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-predict-'));
+  try {
+    const items = [
+      { id: 'p1', title: '工具更新一', publishedAt: isoDaysAgo(1), reads: 1000, note: '选题:工具更新' },
+      { id: 'p2', title: '工具更新二', publishedAt: isoDaysAgo(2), reads: 900, note: '选题:工具更新' },
+      { id: 'p3', title: '工具更新三', publishedAt: isoDaysAgo(3), reads: 800, note: '选题:工具更新' },
+      { id: 'p4', title: '案例复盘一', publishedAt: isoDaysAgo(4), reads: 100, note: '选题:案例复盘' },
+      { id: 'p5', title: '案例复盘二', publishedAt: isoDaysAgo(5), reads: 50, note: '选题:案例复盘' },
+      { id: 'p6', title: '案例复盘三', publishedAt: isoDaysAgo(6), reads: 30, note: '选题:案例复盘' },
+    ];
+    const store = createArticleEvolutionStore(dir, {
+      now: () => FIXED_NOW,
+      listPublished: () => ({ items }),
+      listSnapshots: () => [],
+    });
+    store.savePublishedRecent({ fromLive: true, days: 7, items: items.map(({ id, title, note }) => ({ id, title, note })) });
+    const saved = store.savePredictions([
+      { dimension: 'topic', claim: '工具更新的阅读更高', expectedLift: 0.1 },
+      { dimension: 'topic', claim: '案例复盘的阅读更高', expectedLift: 0.1 },
+    ]);
+    assert.equal(saved.length, 2);
+    const memory = store.getMemory();
+    const hit = memory.predictions.find(item => item.claim.includes('工具更新'));
+    const miss = memory.predictions.find(item => item.claim.includes('案例复盘'));
+    assert.equal(hit.evaluation.suggestedStatus, 'confirmed');
+    assert.equal(miss.evaluation.suggestedStatus, 'missed');
+    assert.equal(memory.predictionSummary.pendingCount, 2);
+    assert.equal(memory.predictionSummary.suggestedConfirmed, 1);
+    assert.equal(memory.predictionSummary.suggestedMissed, 1);
+    const resolved = store.resolvePrediction(hit.id, 'confirmed');
+    assert.equal(resolved.status, 'confirmed');
+    assert.ok(resolved.resolvedAt);
+    assert.throws(() => store.resolvePrediction(hit.id, 'weird'), /pending \/ confirmed \/ missed/);
+    store.deletePrediction(hit.id);
+    assert.equal(store.getMemory().predictions.length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('去 AI 味分析给出可数硬指标与问题清单', () => {
+  const clean = analyzeWording('模型今天更新了。我先试了三个功能。第二个最有用。');
+  assert.equal(clean.transitions.length, 0);
+  assert.equal(clean.verdict, 'low');
+  assert.ok(clean.issues.some(issue => issue.code === 'NO_EMPHASIS'));
+  const smelly = analyzeWording('与此同时，不难发现这个方向值得关注。\n\n值得注意的是，在一定程度上这是一次升级。');
+  assert.ok(smelly.aiSmell > clean.aiSmell);
+  assert.ok(smelly.issues.some(issue => issue.code === 'TRANSITIONS'));
+  assert.ok(smelly.issues.some(issue => issue.code === 'HEDGES'));
 });

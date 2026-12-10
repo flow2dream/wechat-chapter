@@ -35,27 +35,43 @@ const MAX_DECISION_SUMMARY = 160;
 const RULE_AUTO_ACTIVE_MIN_CONFIDENCE = 0.6;
 // cohort lift 达到该幅度才让 AI 给出 supported / rejected 建议，否则只当线索。
 const COHORT_LIFT_THRESHOLD = 0.1;
-const FEATURE_DIMENSIONS = ['topic', 'angle', 'framework', 'opening', 'ending'];
+// 特征维度：选题/角度/框架/开篇/结尾，加上三条可量化结构特征（标题句式 / 图文 / 强调）。
+// 搜的是「结构底线」而不是句子：它们能客观统计，能进 cohort 验证「带图是否真的涨阅读」。
+const FEATURE_DIMENSIONS = ['topic', 'angle', 'framework', 'opening', 'ending', 'titleStyle', 'visual', 'emphasis'];
 const HYPOTHESIS_DIMENSIONS = new Set([...FEATURE_DIMENSIONS, 'wording']);
 const HYPOTHESIS_STATUSES = new Set(['pending', 'supported', 'rejected']);
+// 预测台账：写稿前登记「预计 this 组 24h 阅读 ≥ baseline×1.2」，发布后按 cohort 自动判定命中/未中。
+const MAX_PREDICTIONS = 60;
+const MAX_PREDICTION_CLAIM = 240;
+const PREDICTION_STATUSES = new Set(['pending', 'confirmed', 'missed']);
+const DEFAULT_EXPECTED_LIFT = 0.2;
 const NOTE_FEATURE_KEYS = {
   选题: 'topic', 题材: 'topic', topic: 'topic',
   角度: 'angle', angle: 'angle',
   框架: 'framework', 结构: 'framework', framework: 'framework',
   开篇: 'opening', opening: 'opening',
   结尾: 'ending', ending: 'ending',
+  标题: 'titleStyle', 标题句式: 'titleStyle', titlestyle: 'titleStyle',
+  配图: 'visual', 图文: 'visual', visual: 'visual',
+  强调: 'emphasis', 强调密度: 'emphasis', emphasis: 'emphasis',
 };
-// 选题/框架的受控词表：把自由文本收成稳定分组，避免「工具更新」和「AI 工具更新」被拆开。
+// 选题的受控词表：把自由文本收成稳定分组。AI/工具垂类优先细分到「模型发布 / 工具更新 / 开源项目 / 行业政策」，
+// 顺序即优先级，先命中先生效（案例复盘放最前，避免被「实测」类词抢走）。
 const TOPIC_RULES = [
-  ['工具更新', /工具|产品|模型|插件|版本|功能|更新|升级/],
-  ['行业事件', /行业|公司|厂商|融资|政策|事件|新闻|收购|发布会/],
-  ['方法效率', /方法|效率|流程|技巧|自动化|工作流|提示词|模板/],
   ['案例复盘', /案例|复盘|实测|经验|踩坑/],
+  ['工具更新', /工具|插件|版本|功能|更新|升级/],
+  ['模型发布', /模型|大模型|GPT|Claude|Gemini|Llama|发布|上新/],
+  ['开源项目', /开源|GitHub|仓库|repo/i],
+  ['行业政策', /政策|监管|法规|合规|融资|收购|公司|行业|厂商/],
+  ['方法效率', /方法|效率|流程|技巧|自动化|工作流|提示词|模板/],
   ['观点判断', /观点|判断|趋势|预测|看法|评论/],
 ];
 const TOPIC_VALUES = [...TOPIC_RULES.map(([name]) => name), '其他'];
 const FRAMEWORKS = ['问题-方案-清单', '时间线-影响-动作', '对比-取舍-建议', '案例-拆解-复用'];
 const FRAMEWORK_VALUES = [...FRAMEWORKS, '其他'];
+const TITLE_STYLES = ['问句式', '数字式', '对比式', '悬念式', '直述式'];
+const VISUAL_VALUES = ['无图', '1-2图', '3图+', '其他'];
+const EMPHASIS_VALUES = ['无强调', '少量强调', '密集强调', '其他'];
 
 function canonicalTopic(value) {
   const text = String(value ?? '').replace(/[—–－~～]/g, '-').replace(/\s+/g, '').trim();
@@ -63,6 +79,56 @@ function canonicalTopic(value) {
   if (text === '待定') return '待定';
   const hit = TOPIC_RULES.find(([, pattern]) => pattern.test(text));
   return hit ? hit[0] : '其他';
+}
+
+function canonicalTitleStyle(value) {
+  const text = String(value ?? '').replace(/\s+/g, '').trim();
+  if (!text) return '';
+  if (text === '待定') return '待定';
+  if (TITLE_STYLES.includes(text)) return text;
+  if (/[?？]|吗$|如何|为什么|怎么|是什么/.test(text)) return '问句式';
+  if (/\d/.test(text)) return '数字式';
+  if (/对比|还是|vs|VS|与|比较|相比|取舍/.test(text)) return '对比式';
+  if (/悬念|反转|揭秘|真相|没想到|竟然/.test(text)) return '悬念式';
+  if (/直述|陈述|事实|通告|告知/.test(text)) return '直述式';
+  return '其他';
+}
+
+function canonicalVisual(value) {
+  const text = String(value ?? '').replace(/\s+/g, '').trim();
+  if (!text) return '';
+  if (text === '待定') return '待定';
+  if (VISUAL_VALUES.includes(text)) return text;
+  if (/无|没有|零|0\s*(?:张|图)/.test(text)) return '无图';
+  const num = text.match(/\d+/);
+  if (num) {
+    const count = Number(num[0]);
+    if (count <= 0) return '无图';
+    return count >= 3 ? '3图+' : '1-2图';
+  }
+  if (/多|密集|大量|很多/.test(text)) return '3图+';
+  if (/少|一张|首图|一张图/.test(text)) return '1-2图';
+  return '其他';
+}
+
+function canonicalEmphasis(value) {
+  const text = String(value ?? '').replace(/\s+/g, '').trim();
+  if (!text) return '';
+  if (text === '待定') return '待定';
+  if (EMPHASIS_VALUES.includes(text)) return text;
+  if (/无|没有|零|0/.test(text)) return '无强调';
+  if (/多|密集|多处|充分|很多|频繁/.test(text)) return '密集强调';
+  if (/少|局部|适量|一|两|1|2/.test(text)) return '少量强调';
+  return '其他';
+}
+
+function canonicalizeFeatures(features) {
+  features.topic = canonicalTopic(features.topic);
+  features.framework = canonicalFramework(features.framework);
+  features.titleStyle = canonicalTitleStyle(features.titleStyle);
+  features.visual = canonicalVisual(features.visual);
+  features.emphasis = canonicalEmphasis(features.emphasis);
+  return features;
 }
 
 function canonicalFramework(value) {
@@ -484,7 +550,10 @@ function renderStructuredEntry({ points, apply, baseline, windowDays, now }) {
 
 function parseNoteFeatures(note) {
   const text = String(note ?? '').trim();
-  const features = { topic: '', angle: '', framework: '', opening: '', ending: '' };
+  const features = {
+    topic: '', angle: '', framework: '', opening: '', ending: '',
+    titleStyle: '', visual: '', emphasis: '',
+  };
   if (!text) return features;
   let hits = 0;
   for (const part of text.split(/[；;\n]/)) {
@@ -500,9 +569,7 @@ function parseNoteFeatures(note) {
   }
   // 兼容旧 note：没有标签时把整句当题材，至少在 cohort 里可见。
   if (!hits) features.topic = text.slice(0, MAX_FEATURE_VALUE);
-  features.topic = canonicalTopic(features.topic);
-  features.framework = canonicalFramework(features.framework);
-  return features;
+  return canonicalizeFeatures(features);
 }
 
 function normalizeFeatureValue(value) {
@@ -516,8 +583,7 @@ function normalizeFeatureInput(raw = {}) {
   };
   if (!feature.id && !feature.title) throw evolutionError('每条特征至少要有 id 或 title', 'INVALID_EVOLUTION');
   for (const key of FEATURE_DIMENSIONS) feature[key] = normalizeFeatureValue(raw[key]);
-  feature.topic = canonicalTopic(feature.topic);
-  feature.framework = canonicalFramework(feature.framework);
+  canonicalizeFeatures(feature);
   const filled = FEATURE_DIMENSIONS.filter(key => feature[key]).length;
   const confidence = finiteNumber(raw.confidence);
   feature.confidence = confidence == null
@@ -567,9 +633,12 @@ function normalizedMetric(item, snapshots) {
 
 function buildCohort(rows, dimension) {
   const groups = new Map();
+  let filled = 0;
   for (const row of rows) {
     const value = String(row.features?.[dimension] ?? '').trim();
-    if (!value || value === '待定' || !Number.isFinite(row.metric)) continue;
+    if (!value || value === '待定') continue;
+    filled += 1;
+    if (!Number.isFinite(row.metric)) continue;
     if (!groups.has(value)) groups.set(value, []);
     groups.get(value).push(row.metric);
   }
@@ -587,7 +656,15 @@ function buildCohort(rows, dimension) {
       };
     })
     .sort((left, right) => (right.medianReads ?? -1) - (left.medianReads ?? -1));
-  return { dimension, baseline, minCohort: MIN_COHORT_SIZE, groups: groupsList };
+  return {
+    dimension,
+    baseline,
+    minCohort: MIN_COHORT_SIZE,
+    // 该维度的打标覆盖率：分母是全部近作，作为「这个维度能不能下结论」的护栏。
+    coverage: rows.length ? Math.round((filled / rows.length) * 100) / 100 : 0,
+    filled,
+    groups: groupsList,
+  };
 }
 
 /** 同一轮 cohort 只用一个指标口径：优先全员 24h，其次 72h，不足再用累计。 */
@@ -606,11 +683,19 @@ function buildCohortReport(rows) {
   const { basis, rows: cohortRows } = pickCohortBasis(rows);
   const dimensions = {};
   for (const dimension of FEATURE_DIMENSIONS) dimensions[dimension] = buildCohort(cohortRows, dimension);
+  const byDimension = {};
+  for (const dimension of FEATURE_DIMENSIONS) byDimension[dimension] = dimensions[dimension].coverage;
   return {
     metric: 'reads@24h > 72h > total',
     basis,
     basisCount: cohortRows.length,
-    taxonomy: { topics: TOPIC_VALUES, frameworks: FRAMEWORK_VALUES },
+    taxonomy: {
+      topics: TOPIC_VALUES,
+      frameworks: FRAMEWORK_VALUES,
+      titleStyles: TITLE_STYLES,
+      visuals: VISUAL_VALUES,
+      emphases: EMPHASIS_VALUES,
+    },
     coverage: {
       total: rows.length,
       featured: rows.filter(row => row.featureCount > 0).length,
@@ -619,8 +704,29 @@ function buildCohortReport(rows) {
       totalFallback: rows.filter(row => row.basis === 'total').length,
       unknown: rows.filter(row => row.basis === 'unknown').length,
     },
+    // 打标覆盖率：note 缺失、维度没填的篇目越多，越不该据此下结论。
+    featureCoverage: {
+      total: rows.length,
+      missingNote: rows.filter(row => !String(row.item?.note ?? '').trim()).length,
+      byDimension,
+    },
     dimensions,
   };
+}
+
+/** 在 cohort 里找 claim 提到的那个维度取值分组；找不到返回 null。 */
+function findCohortGroup(text, cohorts) {
+  const claim = String(text ?? '');
+  if (!claim) return null;
+  const dimensions = cohorts?.dimensions ?? {};
+  for (const dimension of FEATURE_DIMENSIONS) {
+    for (const group of dimensions[dimension]?.groups ?? []) {
+      const value = String(group.value ?? '');
+      if (!value || value === '其他' || value === '待定') continue;
+      if (claim.includes(value)) return { dimension, group, coverage: dimensions[dimension]?.coverage ?? 0 };
+    }
+  }
+  return null;
 }
 
 /**
@@ -631,19 +737,9 @@ function buildCohortReport(rows) {
 function evaluateHypothesisAgainstCohorts(hypothesis, cohorts) {
   const text = String(hypothesis?.claim ?? '');
   if (!text) return null;
-  const dimensions = cohorts?.dimensions ?? {};
-  let hit = null;
-  for (const dimension of FEATURE_DIMENSIONS) {
-    const groups = dimensions[dimension]?.groups ?? [];
-    for (const group of groups) {
-      const value = String(group.value ?? '');
-      if (!value || value === '其他' || value === '待定') continue;
-      if (text.includes(value)) { hit = { dimension, group }; break; }
-    }
-    if (hit) break;
-  }
+  const hit = findCohortGroup(text, cohorts);
   if (!hit) return null;
-  const { dimension, group } = hit;
+  const { dimension, group, coverage } = hit;
   const base = {
     dimension,
     value: group.value,
@@ -651,8 +747,10 @@ function evaluateHypothesisAgainstCohorts(hypothesis, cohorts) {
     medianReads: group.medianReads,
     lift: group.lift,
     reliable: Boolean(group.reliable),
+    coverage,
   };
-  if (!group.reliable || group.lift == null) {
+  // 覆盖率过低时 lift 不可信，只当线索。
+  if (!group.reliable || group.lift == null || coverage < 0.5) {
     return { ...base, suggestedStatus: 'pending', confidence: 0.3 };
   }
   const positive = /更高|更好|有效|提升|多于|优于|带来|高于|增长|管用|表现好/.test(text);
@@ -663,6 +761,109 @@ function evaluateHypothesisAgainstCohorts(hypothesis, cohorts) {
   if (negative && lift <= -COHORT_LIFT_THRESHOLD) return { ...base, suggestedStatus: 'supported', confidence: 0.75 };
   if (negative && lift >= COHORT_LIFT_THRESHOLD) return { ...base, suggestedStatus: 'rejected', confidence: 0.7 };
   return { ...base, suggestedStatus: 'pending', confidence: 0.4 };
+}
+
+/**
+ * 把一条写前预测和 cohort 比对：claim 命中某组时，lift 达到 expectedLift 算命中，<=0 算未中。
+ * 只读建议，状态由 Agent / 人最终确认。
+ */
+function evaluatePredictionAgainstCohorts(prediction, cohorts) {
+  const hit = findCohortGroup(prediction?.claim, cohorts);
+  if (!hit) return null;
+  const { dimension, group, coverage } = hit;
+  const expectedLift = finiteNumber(prediction?.expectedLift) ?? DEFAULT_EXPECTED_LIFT;
+  const base = {
+    dimension,
+    value: group.value,
+    count: group.count,
+    medianReads: group.medianReads,
+    lift: group.lift,
+    expectedLift,
+    reliable: Boolean(group.reliable),
+    coverage,
+  };
+  if (!group.reliable || group.lift == null || coverage < 0.5) {
+    return { ...base, suggestedStatus: 'pending', confidence: 0.3 };
+  }
+  if (group.lift >= expectedLift) return { ...base, suggestedStatus: 'confirmed', confidence: 0.8 };
+  if (group.lift <= 0) return { ...base, suggestedStatus: 'missed', confidence: 0.7 };
+  return { ...base, suggestedStatus: 'pending', confidence: 0.4 };
+}
+
+function buildPredictionSummary(predictions) {
+  const pending = predictions.filter(item => item.status === 'pending');
+  const withSuggestion = pending.filter(item =>
+    item.evaluation && item.evaluation.suggestedStatus && item.evaluation.suggestedStatus !== 'pending');
+  return {
+    pendingCount: pending.length,
+    confirmedCount: predictions.filter(item => item.status === 'confirmed').length,
+    missedCount: predictions.filter(item => item.status === 'missed').length,
+    suggestedCount: withSuggestion.length,
+    suggestedConfirmed: withSuggestion.filter(item => item.evaluation.suggestedStatus === 'confirmed').length,
+    suggestedMissed: withSuggestion.filter(item => item.evaluation.suggestedStatus === 'missed').length,
+  };
+}
+
+// 去 AI 味量化：把「读起来像 AI」拆成可数的硬指标，供 Agent 在提交前自检，也供进化页展示。
+const AI_TRANSITIONS = ['与此同时', '不仅如此', '值得注意的是', '综上所述', '不难发现', '众所周知', '毋庸置疑', '总而言之', '换言之', '换句话说'];
+const AI_HEDGES = ['在一定程度上', '或许可以认为', '相对而言', '某种程度上', '可以说'];
+
+/**
+ * 分析一段正文的「AI 味」：句长结构、长句比例、禁用过渡词与 hedging 频次。
+ * 只做确定性统计，不做主观判断；返回的 aiSmell 0-100 越高越像 AI 稿。
+ */
+export function analyzeWording(input) {
+  const raw = String(input ?? '');
+  const text = raw.replace(/\r\n/g, '\n').trim();
+  const paragraphs = text.split(/\n\s*\n|\n/).map(part => part.trim()).filter(Boolean);
+  const sentences = text
+    .split(/[。！？!?；;\n]/)
+    .map(part => part.replace(/\s+/g, '').trim())
+    .filter(part => part.length >= 2);
+  const lengths = sentences.map(part => part.length);
+  const total = lengths.reduce((sum, value) => sum + value, 0);
+  const chars = text.replace(/\s+/g, '').length;
+  const avgSentenceLength = lengths.length ? Math.round((total / lengths.length) * 10) / 10 : 0;
+  const longSentences = lengths.filter(value => value >= 40).length;
+  const shortSentences = lengths.filter(value => value <= 6).length;
+  const longSentenceRatio = lengths.length ? Math.round((longSentences / lengths.length) * 100) / 100 : 0;
+  const countHits = terms => terms
+    .map(term => ({ term, count: raw.split(term).length - 1 }))
+    .filter(item => item.count > 0);
+  const transitions = countHits(AI_TRANSITIONS);
+  const hedges = countHits(AI_HEDGES);
+  const transitionTotal = transitions.reduce((sum, item) => sum + item.count, 0);
+  const hedgeTotal = hedges.reduce((sum, item) => sum + item.count, 0);
+  const emphasisMarks = (raw.match(/\*\*[^*]{1,80}\*\*/g) || []).length;
+  let penalty = 0;
+  if (longSentenceRatio > 0.5) penalty += 30;
+  else if (longSentenceRatio > 0.3) penalty += 18;
+  if (avgSentenceLength > 35) penalty += 15;
+  else if (avgSentenceLength > 25) penalty += 8;
+  penalty += Math.min(transitionTotal, 5) * 8;
+  penalty += Math.min(hedgeTotal, 5) * 6;
+  if (paragraphs.length && chars / paragraphs.length > 120) penalty += 10;
+  const aiSmell = Math.max(0, Math.min(100, Math.round(penalty)));
+  const issues = [];
+  if (longSentenceRatio > 0.3) issues.push({ code: 'LONG_SENTENCES', label: `${Math.round(longSentenceRatio * 100)}% 的句子超过 40 字，长短没交错` });
+  if (transitionTotal) issues.push({ code: 'TRANSITIONS', label: `出现 ${transitionTotal} 处 AI 过渡词：${transitions.map(item => item.term).join('、')}` });
+  if (hedgeTotal) issues.push({ code: 'HEDGES', label: `出现 ${hedgeTotal} 处 hedging：${hedges.map(item => item.term).join('、')}` });
+  if (!emphasisMarks) issues.push({ code: 'NO_EMPHASIS', label: '正文没有加粗等强调，重音句没跳出来' });
+  return {
+    chars,
+    paragraphs: paragraphs.length,
+    sentences: sentences.length,
+    avgSentenceLength,
+    longSentences,
+    shortSentences,
+    longSentenceRatio,
+    emphasisMarks,
+    transitions,
+    hedges,
+    aiSmell,
+    verdict: aiSmell >= 50 ? 'high' : (aiSmell >= 25 ? 'medium' : 'low'),
+    issues,
+  };
 }
 
 function buildAiSuggestions(hypotheses) {
@@ -719,6 +920,29 @@ function normalizeHypothesis(raw = {}) {
   };
 }
 
+function normalizePrediction(raw = {}) {
+  const claim = String(raw.claim ?? raw.text ?? '').replace(/\s+/g, ' ').trim();
+  if (claim.length < 4 || claim.length > MAX_PREDICTION_CLAIM) {
+    throw evolutionError('预测写成 4 到 240 字的可验证判断，例如「工具更新 24h 阅读高于基准 20%」', 'INVALID_EVOLUTION');
+  }
+  const dimension = FEATURE_DIMENSIONS.includes(raw.dimension) ? raw.dimension : 'topic';
+  const status = PREDICTION_STATUSES.has(raw.status) ? raw.status : 'pending';
+  const evidence = Array.isArray(raw.evidenceArticleIds)
+    ? raw.evidenceArticleIds.map(id => String(id).trim()).filter(Boolean).slice(0, 20)
+    : [];
+  const expectedLift = finiteNumber(raw.expectedLift);
+  return {
+    id: String(raw.id ?? '').trim() || randomUUID(),
+    dimension,
+    claim,
+    status,
+    expectedLift: expectedLift == null ? DEFAULT_EXPECTED_LIFT : Math.min(5, Math.max(0, expectedLift)),
+    evidenceArticleIds: evidence,
+    note: clipText(raw.note, 200),
+    resolvedAt: raw.resolvedAt == null ? null : String(raw.resolvedAt),
+  };
+}
+
 /**
  * @param {string} dataDir
  * @param {{
@@ -740,6 +964,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
   const rulesPath = () => join(root(), 'standing-rules.json');
   const featuresPath = () => join(root(), 'article-features.json');
   const hypothesesPath = () => join(root(), 'hypotheses.json');
+  const predictionsPath = () => join(root(), 'predictions.json');
   const decisionsPath = () => join(root(), 'decisions.json');
 
   /** 取最近 days 天内发布的文章卡片（按 publishedAt 降序，最多 MAX_ITEMS 篇）。 */
@@ -1191,6 +1416,84 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     return { id, deleted: true };
   }
 
+  /* ---------- 写前预测台账：写稿前登记，发布后按 cohort 判定命中/未中 ---------- */
+
+  function readPredictions() {
+    const stored = readJson(predictionsPath(), { predictions: [] });
+    const list = Array.isArray(stored?.predictions) ? stored.predictions : [];
+    return list.map(raw => {
+      let normalized;
+      try { normalized = normalizePrediction(raw); } catch { return null; }
+      return {
+        ...normalized,
+        createdAt: raw?.createdAt ? String(raw.createdAt) : null,
+        updatedAt: raw?.updatedAt ? String(raw.updatedAt) : null,
+      };
+    }).filter(Boolean).slice(0, MAX_PREDICTIONS);
+  }
+
+  /** 按 id 或同维度同 claim 合并；状态明确改成 confirmed/missed 时补 resolvedAt。 */
+  function savePredictions(items) {
+    if (!Array.isArray(items)) throw evolutionError('predictions 需要数组', 'INVALID_EVOLUTION');
+    const map = new Map(readPredictions().map(prediction => [prediction.id, prediction]));
+    const stamp = new Date(nowMs()).toISOString();
+    for (const raw of items) {
+      const rawId = String(raw?.id ?? '').trim();
+      let target = rawId ? map.get(rawId) : null;
+      let normalized = null;
+      if (!target) {
+        const claimText = String(raw?.claim ?? raw?.text ?? '').trim();
+        if (!claimText) throw evolutionError('更新预测需要 id，或提供 dimension + claim', 'INVALID_EVOLUTION');
+        normalized = normalizePrediction(raw);
+        target = [...map.values()].find(prediction =>
+          prediction.dimension === normalized.dimension
+          && compactComparable(prediction.claim) === compactComparable(normalized.claim)) || null;
+      }
+      if (!target) {
+        map.set(normalized.id, {
+          ...normalized,
+          resolvedAt: normalized.status === 'pending' ? null : stamp,
+          createdAt: stamp,
+          updatedAt: stamp,
+        });
+        continue;
+      }
+      const patch = {};
+      for (const [key, value] of Object.entries(raw ?? {})) {
+        if (value !== undefined) patch[key] = value;
+      }
+      const mergedRaw = { ...target, ...patch, id: target.id };
+      if (raw?.text !== undefined && raw?.claim === undefined) mergedRaw.claim = raw.text;
+      const merged = normalizePrediction(mergedRaw);
+      map.set(target.id, {
+        ...target,
+        ...merged,
+        id: target.id,
+        resolvedAt: merged.status === 'pending' ? null : (target.resolvedAt || stamp),
+        createdAt: target.createdAt || stamp,
+        updatedAt: stamp,
+      });
+    }
+    const next = [...map.values()]
+      .sort((left, right) => String(right.updatedAt || '').localeCompare(String(left.updatedAt || '')))
+      .slice(0, MAX_PREDICTIONS);
+    writeJsonAtomic(predictionsPath(), { predictions: next, updatedAt: stamp });
+    return next;
+  }
+
+  function deletePrediction(id) {
+    const list = readPredictions();
+    const next = list.filter(prediction => prediction.id !== id);
+    if (next.length === list.length) throw evolutionError('没有这条预测', 'PREDICTION_NOT_FOUND');
+    writeJsonAtomic(predictionsPath(), { predictions: next, updatedAt: new Date(nowMs()).toISOString() });
+    return { id, deleted: true };
+  }
+
+  function resolvePrediction(id, status) {
+    if (!PREDICTION_STATUSES.has(status)) throw evolutionError('预测状态只能是 pending / confirmed / missed', 'INVALID_EVOLUTION');
+    return savePredictions([{ id, status }]).find(prediction => prediction.id === id) || null;
+  }
+
   function getMemory() {
     const diskPublished = readJson(publishedPath(), null);
     const published = withLiveRefresh(diskPublished);
@@ -1203,6 +1506,11 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
       ...hypothesis,
       cohortEvidence: evaluateHypothesisAgainstCohorts(hypothesis, cohorts),
     }));
+    // 写前预测同样附 cohort 研判：lift 是否达到 expectedLift。
+    const predictions = readPredictions().map(prediction => ({
+      ...prediction,
+      evaluation: evaluatePredictionAgainstCohorts(prediction, cohorts),
+    }));
     return {
       path: 'DATA_DIR/article-evolution',
       publishedRecent: published,
@@ -1214,6 +1522,8 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
       cohorts,
       hypotheses,
       aiSuggestions: buildAiSuggestions(hypotheses),
+      predictions,
+      predictionSummary: buildPredictionSummary(predictions),
       decisions: readDecisions(),
       updatedAt: {
         publishedRecent: published?.liveRefreshedAt ?? published?.syncedAt ?? diskPublished?.syncedAt ?? null,
@@ -1222,6 +1532,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
         evolutionLog: fileMtimeIso(logPath()),
         features: fileMtimeIso(featuresPath()),
         hypotheses: fileMtimeIso(hypothesesPath()),
+        predictions: fileMtimeIso(predictionsPath()),
         decisions: fileMtimeIso(decisionsPath()),
       },
     };
@@ -1372,6 +1683,9 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     saveArticleFeatures,
     saveHypotheses,
     deleteHypothesis,
+    savePredictions,
+    deletePrediction,
+    resolvePrediction,
     overrideDecision,
   };
 }

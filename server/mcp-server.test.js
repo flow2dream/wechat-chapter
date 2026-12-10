@@ -26,9 +26,9 @@ test('tools/list exposes WeChat data tools and the draft upload tool', async () 
   const response = await server.handle({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
   assert.deepEqual(response.result.tools.map(tool => tool.name).sort(), names);
   assert.deepEqual(names, [
-    'wechat_delete_submission', 'wechat_get_account', 'wechat_get_article', 'wechat_get_evolution_memory', 'wechat_get_skill', 'wechat_get_submission', 'wechat_list_articles', 'wechat_list_covers',
+    'wechat_analyze_wording', 'wechat_delete_submission', 'wechat_get_account', 'wechat_get_article', 'wechat_get_evolution_memory', 'wechat_get_skill', 'wechat_get_submission', 'wechat_list_articles', 'wechat_list_covers',
     'wechat_list_drafts', 'wechat_list_rejected_feedback', 'wechat_list_skills', 'wechat_list_submissions', 'wechat_list_sync_runs', 'wechat_overview',
-    'wechat_propose_standing_rule', 'wechat_publisher_status', 'wechat_save_article_features', 'wechat_save_evolution_analysis', 'wechat_save_hypotheses', 'wechat_save_published_memory', 'wechat_submit_draft', 'wechat_top_articles', 'wechat_trend',
+    'wechat_propose_standing_rule', 'wechat_publisher_status', 'wechat_save_article_features', 'wechat_save_evolution_analysis', 'wechat_save_hypotheses', 'wechat_save_predictions', 'wechat_save_published_memory', 'wechat_submit_draft', 'wechat_top_articles', 'wechat_trend',
     'wechat_update_submission', 'wechat_upload_cover', 'wechat_upload_draft', 'wechat_upload_image',
   ]);
   for (const tool of response.result.tools) {
@@ -302,4 +302,29 @@ test('createApiRequest surfaces server error fields and parses JSON', async () =
     assert.equal(error.action, '检查文章 ID');
     return true;
   });
+});
+
+test('prediction and wording tools are wired', async () => {
+  const calls = [];
+  const request = async (method, path, body) => {
+    calls.push({ method, path, body });
+    if (method === 'PUT' && path === '/api/wechat/evolution/predictions') {
+      return { ok: true, predictions: body.predictions };
+    }
+    throw new Error(`unexpected ${method} ${path}`);
+  };
+  const server = createMcpServer({ tools: mcpTools });
+  const saved = await server.handle({
+    jsonrpc: '2.0', id: 40, method: 'tools/call',
+    params: { name: 'wechat_save_predictions', arguments: { predictions: [{ dimension: 'topic', claim: '工具更新阅读更高', expectedLift: 0.2 }] } },
+  }, { request });
+  assert.equal(JSON.parse(saved.result.content[0].text).predictions[0].claim, '工具更新阅读更高');
+  const wording = await server.handle({
+    jsonrpc: '2.0', id: 41, method: 'tools/call',
+    params: { name: 'wechat_analyze_wording', arguments: { text: '与此同时，不难发现这个方向值得关注。' } },
+  }, { request });
+  const wordingPayload = JSON.parse(wording.result.content[0].text);
+  assert.ok(wordingPayload.aiSmell >= 0);
+  assert.ok(wordingPayload.issues.some(issue => issue.code === 'TRANSITIONS'));
+  assert.deepEqual(calls.map(call => `${call.method} ${call.path}`), ['PUT /api/wechat/evolution/predictions']);
 });

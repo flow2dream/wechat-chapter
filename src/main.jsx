@@ -1728,9 +1728,10 @@ function evolutionRounds(markdown) {
 
 const RULE_SOURCE = { human: '人工', rejection: '拒稿', repeated: '连续出现' };
 const RULE_STATUS = { active: '生效', disabled: '停用', proposed: '待确认' };
-const HYPOTHESIS_DIMENSION = { topic: '选题', framework: '框架', angle: '角度', opening: '开篇', ending: '结尾', wording: '措辞' };
+const HYPOTHESIS_DIMENSION = { topic: '选题', framework: '框架', angle: '角度', opening: '开篇', ending: '结尾', titleStyle: '标题句式', visual: '配图', emphasis: '强调', wording: '措辞' };
 const HYPOTHESIS_STATUS = { pending: '待验证', supported: '已验证', rejected: '已否定' };
-const FEATURE_DIMENSION_LABELS = [['topic', '选题'], ['angle', '角度'], ['framework', '框架'], ['opening', '开篇'], ['ending', '结尾']];
+const FEATURE_DIMENSION_LABELS = [['topic', '选题'], ['angle', '角度'], ['framework', '框架'], ['opening', '开篇'], ['ending', '结尾'], ['titleStyle', '标题句式'], ['visual', '配图'], ['emphasis', '强调']];
+const PREDICTION_STATUS = { pending: '待验证', confirmed: '命中', missed: '未中' };
 const DECISION_ACTION_LABEL = { auto_active: '自动生效', proposed: '提议待确认', confirmed: '人工确认', override: '人工撤回' };
 const DECISION_TYPE_LABEL = { rule: '全局记忆', hypothesis: '假设', feature: '特征' };
 
@@ -1768,6 +1769,8 @@ function EvolutionMemoryPage({ notify }) {
   const rules = memory?.standingRules ?? [];
   const cohorts = memory?.cohorts ?? null;
   const hypotheses = memory?.hypotheses ?? [];
+  const predictions = memory?.predictions ?? [];
+  const predictionSummary = memory?.predictionSummary ?? { pendingCount: 0, suggestedCount: 0, confirmedCount: 0, missedCount: 0 };
   const decisions = memory?.decisions ?? [];
   const aiSuggestions = memory?.aiSuggestions ?? { pendingCount: 0, suggestedCount: 0, suggestedSupported: 0, suggestedRejected: 0 };
   const features = memory?.features ?? [];
@@ -1790,6 +1793,7 @@ function EvolutionMemoryPage({ notify }) {
     { id: 'published', label: '近作快照', count: items.length || null },
     { id: 'cohorts', label: '选题/框架' },
     { id: 'hypotheses', label: '假设台账', count: hypotheses.length || null },
+    { id: 'predictions', label: '写前预测', count: predictions.length || null },
     { id: 'rules', label: '全局记忆', count: rules.filter(rule => rule.status === 'active').length || null },
     { id: 'decisions', label: 'AI 决策', count: activeAiDecisions || null },
     { id: 'analysis', label: '本轮复盘' },
@@ -1802,6 +1806,8 @@ function EvolutionMemoryPage({ notify }) {
       ? (cohorts ? JSON.stringify(cohorts, null, 2) : '')
       : tab === 'hypotheses'
         ? (hypotheses.length ? JSON.stringify(hypotheses, null, 2) : '')
+        : tab === 'predictions'
+          ? (predictions.length ? JSON.stringify(predictions, null, 2) : '')
         : tab === 'rules'
           ? (rules.length ? JSON.stringify(rules, null, 2) : '')
           : tab === 'decisions'
@@ -1901,8 +1907,34 @@ function EvolutionMemoryPage({ notify }) {
       setRuleBusy(false);
     }
   };
+  const resolvePrediction = async (prediction, status) => {
+    setRuleBusy(true);
+    try {
+      const data = await api(`/wechat/evolution/predictions/${encodeURIComponent(prediction.id)}/resolve`, {
+        method: 'POST',
+        body: { status },
+      });
+      if (data?.memory) setMemory(data.memory); else await load();
+      notify?.(`预测已标记为${PREDICTION_STATUS[status] || status}`);
+    } catch (err) {
+      notify?.(err.message, 'error');
+    } finally {
+      setRuleBusy(false);
+    }
+  };
+  const removePrediction = async id => {
+    setRuleBusy(true);
+    try {
+      const data = await api(`/wechat/evolution/predictions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (data?.memory) setMemory(data.memory); else await load();
+      notify?.('已删除这条预测');
+    } catch (err) {
+      notify?.(err.message, 'error');
+    } finally {
+      setRuleBusy(false);
+    }
+  };
   const canCopy = Boolean(copyPayload);
-
   return <div className="wechat-page evolution-page">
     {error ? <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div> : null}
     {loading ? <div className="empty-small"><LoaderCircle size={17} className="spin" />正在读取进化记忆…</div> : null}
@@ -2089,6 +2121,9 @@ function EvolutionMemoryPage({ notify }) {
                       <div><span>已打标</span><strong>{cohorts.coverage.featured}/{cohorts.coverage.total}</strong></div>
                       <div><span>可靠样本</span><strong>≥ {cohorts.dimensions.topic.minCohort} 篇</strong></div>
                     </div>
+                    {cohorts.featureCoverage?.missingNote > 0 ? (
+                      <p className="evolution-coverage-note">有 {cohorts.featureCoverage.missingNote} 篇近作没填 note，这些维度样本会偏少，覆盖率低于 50% 时不给结论。</p>
+                    ) : null}
                   </div>
                   {FEATURE_DIMENSION_LABELS.map(([dimension, label]) => {
                     const dim = cohorts.dimensions[dimension];
@@ -2179,6 +2214,51 @@ function EvolutionMemoryPage({ notify }) {
                   ))}
                 </div>
               ) : <div className="empty-small">还没有假设。写稿 Agent 会按选题/框架归因写入台账。</div>}
+            </section>
+          ) : null}
+          {!emptyAll && tab === 'predictions' ? (
+            <section className="evolution-section" aria-label="写前预测">
+              {predictions.length ? (
+                <div className="evolution-hypothesis-list">
+                  {predictions.map(prediction => {
+                    const ev = prediction.evaluation;
+                    const status = prediction.status;
+                    return (
+                      <article className="evolution-hypothesis" key={prediction.id}>
+                        <div className="evolution-hypothesis-head">
+                          <span className={`evolution-pill is-${status === 'confirmed' ? 'supported' : status === 'missed' ? 'rejected' : 'pending'}`}>{PREDICTION_STATUS[status] || status}</span>
+                          <span className="evolution-hypothesis-dim">{HYPOTHESIS_DIMENSION[prediction.dimension] || prediction.dimension}</span>
+                          <span className="evolution-hypothesis-meta">
+                            预期 ≥ +{Math.round((prediction.expectedLift ?? 0.2) * 100)}%
+                            {ev?.lift != null ? ` · 实际 ${ev.lift > 0 ? '+' : ''}${Math.round(ev.lift * 100)}%` : ''}
+                          </span>
+                        </div>
+                        <strong>{prediction.claim}</strong>
+                        {ev ? (
+                          <div className={`evolution-ai-suggestion is-${ev.suggestedStatus}`}>
+                            <span className="evolution-ai-suggest-label">cohort 研判</span>
+                            <span className="evolution-ai-suggest-value">
+                              {ev.suggestedStatus === 'confirmed' ? '命中' : ev.suggestedStatus === 'missed' ? '未中' : '样本不足，先观察'}
+                              {' · '}
+                              {ev.value} 样本 {ev.count}，lift {ev.lift == null ? '—' : `${ev.lift > 0 ? '+' : ''}${Math.round(ev.lift * 100)}%`}
+                              {ev.reliable ? '' : '（样本少）'}
+                            </span>
+                            {ev.suggestedStatus !== 'pending' && status === 'pending'
+                              ? <button type="button" className="button" disabled={ruleBusy} onClick={() => resolvePrediction(prediction, ev.suggestedStatus)}>采纳</button>
+                              : null}
+                          </div>
+                        ) : null}
+                        <div className="evolution-rule-actions">
+                          {status !== 'confirmed' ? <button type="button" className="button" disabled={ruleBusy} onClick={() => resolvePrediction(prediction, 'confirmed')}>标记命中</button> : null}
+                          {status !== 'missed' ? <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => resolvePrediction(prediction, 'missed')}>标记未中</button> : null}
+                          {status !== 'pending' ? <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => resolvePrediction(prediction, 'pending')}>退回待验证</button> : null}
+                          <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => removePrediction(prediction.id)}>删除</button>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : <div className="empty-small">还没有写前预测。写稿前登记「预计某类选题/框架的 24h 阅读高于基准多少」，发布后服务端会按 cohort 自动判定命中还是未中。</div>}
             </section>
           ) : null}
           {tab === 'rules' ? (

@@ -2668,6 +2668,7 @@ details[open] > :not(summary) { animation: workspace-enter .22s ease-out; }
 .evolution-feature-editor { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .evolution-feature-editor select { max-width: 130px; }
 .tiny-button { padding: 2px 8px; font-size: 11px; }
+.evolution-coverage-note { margin: 10px 0 0; font-size: 12px; line-height: 1.5; color: #b45309; }
 .evolution-body:has(.evolution-empty) {
   display: flex;
   align-items: center;

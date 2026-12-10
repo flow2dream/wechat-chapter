@@ -164,11 +164,13 @@ MCP 读取本机数据 API，服务需要先运行。对外部署时把 `PUBLIC_
 | `wechat_upload_image` | 上传正文图片到本机素材库 |
 | `wechat_list_skills` / `wechat_get_skill` | 列出 Skill；按需拉取 `SKILL.md` 或 references（写稿前先调用） |
 | `wechat_list_rejected_feedback` | 最近拒稿原文与理由，供复盘 |
-| `wechat_get_evolution_memory` | 读取近作快照、全局记忆、本轮复盘、最近 12 轮措辞观察，以及 `features` / `cohorts` / `hypotheses`（含 `cohortEvidence` AI 建议）/ `aiSuggestions` / `decisions`（AI 决策日志） |
+| `wechat_get_evolution_memory` | 读取近作快照、全局记忆、本轮复盘、最近 12 轮措辞观察，以及 `features` / `cohorts`（含 `featureCoverage`）/ `hypotheses`（含 `cohortEvidence`）/ `predictions`（含 `evaluation`）/ `aiSuggestions` / `predictionSummary` / `decisions` |
 | `wechat_save_published_memory` | 近作快照写入 `article-evolution`，对照基准由服务端重算，并按 `note` 生成结构化特征与分组统计 |
 | `wechat_save_evolution_analysis` | 本轮复盘覆盖写入；3 条措辞观察生成日志并只保留最近 12 轮 |
-| `wechat_save_article_features` | 纠正单篇结构化特征：选题 / 角度 / 框架 / 开篇 / 结尾 |
+| `wechat_save_article_features` | 纠正单篇结构化特征：选题 / 角度 / 框架 / 开篇 / 结尾 / 标题句式 / 配图 / 强调 |
 | `wechat_save_hypotheses` | 写入选题/框架假设台账，跨轮保留并按同 claim 合并 |
+| `wechat_save_predictions` | 写前预测台账：登记预期 lift，发布后按 cohort 判定命中/未中 |
+| `wechat_analyze_wording` | 提交前自检 AI 味：长句比例、过渡词、hedging、强调，返回 `aiSmell` 与修改清单 |
 | `wechat_propose_standing_rule` | 提议一条全局记忆；证据充分（拒稿/连续出现 + 置信 ≥0.6）自动生效，否则待确认，人可在网页撤回 |
 | `wechat_submit_draft` | 把文章提交到网页「待审核」，不直接写公众号草稿 |
 | `wechat_upload_draft` | 旧工具名，兼容保留；行为改为提交待审核 |
@@ -216,9 +218,12 @@ MCP 读取本机数据 API，服务需要先运行。对外部署时把 `PUBLIC_
 | GET | `/api/wechat/publisher` | 公众号接口配置状态 |
 | GET | `/api/wechat/covers` | 可用封面素材 |
 | POST | `/api/wechat/cover` / `/api/wechat/covers/import` | 上传 / 导入封面 |
-| GET | `/api/wechat/evolution` | 写稿进化记忆（含全局记忆、`cohorts`、`hypotheses`、`aiSuggestions`、`decisions`） |
+| GET | `/api/wechat/evolution` | 写稿进化记忆（含全局记忆、`cohorts`+`featureCoverage`、`hypotheses`、`predictions`、`aiSuggestions`、`predictionSummary`、`decisions`） |
 | PUT | `/api/wechat/evolution/published-recent` | 覆盖近作快照 |
 | PUT | `/api/wechat/evolution/analysis` | 写入本轮复盘，并生成最近 12 轮内的一节措辞观察 |
+| PUT | `/api/wechat/evolution/predictions` | 写入/合并写前预测台账 |
+| POST | `/api/wechat/evolution/predictions/:id/resolve` | 把一条预测标记为 `confirmed` / `missed` / `pending` |
+| POST | `/api/wechat/evolution/wording-check` | 对正文做去 AI 味量化（纯统计，不落盘） |
 | POST | `/api/wechat/evolution/standing-rules` | 新增一条全局记忆；`propose=true` 且证据充分时 AI 自动生效 |
 | PATCH | `/api/wechat/evolution/standing-rules/:id` | 确认、停用或改写一条全局记忆（停用 AI 自动生效的规则会覆盖该 AI 决策） |
 | DELETE | `/api/wechat/evolution/standing-rules/:id` | 删除一条全局记忆 |
