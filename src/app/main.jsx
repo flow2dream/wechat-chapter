@@ -528,7 +528,7 @@ function ReviewPage({ active, onPending }) {
       setBusy(false);
     }
   };
-  const dock = !selected ? null : selected.status !== 'pending' ? <div className="app-dock">
+  const dock = !selected ? null : selected.status !== 'pending' ? <div className="app-dock is-end">
     <button className="app-btn" type="button" disabled={busy} onClick={() => run(`/wechat/submissions/${selected.id}/reopen`, {}, '已退回待审核')}>退回待审核</button>
   </div> : rejecting ? <div className="app-dock">
     <button className="app-btn" type="button" disabled={busy} onClick={() => setRejecting(false)}>取消</button>
@@ -857,7 +857,7 @@ function UpdatePage({ active, onBack, onLogout, onAuthError }) {
       setProgress('');
     }
   };
-  return <Screen dock={<div className="app-dock">
+  return <Screen dock={<div className="app-dock is-bottom">
     <button className="app-btn" type="button" disabled={busy} onClick={check}>{busy && !progress ? '检查中…' : '检查更新'}</button>
     {newer && release?.hasApk ? <button className="app-btn primary" type="button" disabled={busy} onClick={update}>{progress || (busy ? '正在更新…' : '更新')}</button> : null}
   </div>}>

@@ -39,7 +39,7 @@
   --shadow: 0 8px 24px rgba(20, 20, 25, 0.10);
   --shadow-lg: 0 18px 48px rgba(20, 20, 25, 0.22);
   --tabbar-bg: rgba(250, 250, 252, 0.92);
-  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font: "SF Pro Text", "SF Pro Display", "PingFang SC", "MiSans", "HarmonyOS Sans SC", "OPPO Sans", "vivo Sans", "HONOR Sans", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
 }
 
@@ -94,10 +94,13 @@ input::placeholder, textarea::placeholder { color: var(--muted-2); }
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 16px 16px 28px;
+  padding: 0 16px 28px;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
 }
+/* 顶栏自己覆盖顶部，所以滚动容器不留顶部内边距，避免内容从顶栏上方露出 */
+.app-screen-scroll > :first-child { margin-top: 16px; }
+.app-screen-scroll > .app-detail-bar:first-child { margin-top: 0; }
 .app-screen-scroll::-webkit-scrollbar { display: none; }
 .app-screen-scroll[hidden] { display: none; }
 
@@ -370,7 +373,7 @@ input::placeholder, textarea::placeholder { color: var(--muted-2); }
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 16px;
+  padding: 7px 16px;
   margin: 0 -16px 12px;
   background: var(--tabbar-bg);
   backdrop-filter: saturate(180%) blur(20px);
@@ -436,7 +439,7 @@ input::placeholder, textarea::placeholder { color: var(--muted-2); }
   max-width: 100%;
   color: var(--body);
   font-size: 16px;
-  line-height: 1.72;
+  line-height: 1.68;
   letter-spacing: 0;
   overflow-wrap: break-word;
 }
@@ -470,13 +473,13 @@ input::placeholder, textarea::placeholder { color: var(--muted-2); }
 .app-markdown h4 { font-size: 14px; margin: 12px 0 6px; color: var(--ink); }
 .app-markdown p,
 .app-markdown li,
-.app-markdown blockquote { text-align: justify; text-justify: inter-character; }
+.app-markdown blockquote { text-align: start; }
 .app-markdown p,
 .app-markdown ul,
 .app-markdown ol,
 .app-markdown blockquote,
 .app-markdown pre,
-.app-markdown table { margin: 8px 0 14px; }
+.app-markdown table { margin: 8px 0 12px; }
 .app-markdown ul,
 .app-markdown ol { padding-left: 1.4em; }
 .app-markdown li { margin: 6px 0; min-width: 0; overflow-wrap: break-word; }
@@ -710,12 +713,14 @@ input::placeholder, textarea::placeholder { color: var(--muted-2); }
   flex: 0 0 auto;
   display: flex;
   gap: 8px;
-  padding: 8px 14px calc(8px + env(safe-area-inset-bottom));
+  padding: 8px 14px;
   background: var(--tabbar-bg);
   backdrop-filter: saturate(180%) blur(20px);
   -webkit-backdrop-filter: saturate(180%) blur(20px);
   border-top: 0.5px solid var(--sep);
 }
+/* 无底部 Tab 的页面（如更新页）由操作栏自己兜住安全区 */
+.app-dock.is-bottom { padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
 .app-btn {
   display: inline-flex;
   flex: 1;
@@ -739,6 +744,20 @@ input::placeholder, textarea::placeholder { color: var(--muted-2); }
   box-shadow: none;
 }
 .app-btn.quiet { background: transparent; color: var(--danger); }
+/* 单个次要操作：靠右的紧凑按钮，避免整行空条 */
+.app-dock.is-end { justify-content: flex-end; border-top-color: transparent; background: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; }
+.app-dock.is-end .app-btn {
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--body);
+  font-size: 14px;
+  font-weight: 500;
+}
+.app-dock.is-end .app-btn:active { background: var(--fill); opacity: 1; }
 .app-btn:active { opacity: 0.7; }
 .app-btn:disabled { opacity: 0.35; box-shadow: none; }
 .app-text {
