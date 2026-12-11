@@ -545,6 +545,23 @@ export const store = {
       .all(contentId, safeLimit)
       .map(row => ({ ...JSON.parse(row.data), capturedAt: row.captured_at, createdAt: row.created_at }));
   },
+  // 批量版：一次查回多个文章的快照，避免进化记忆按篇调用造成的 N+1。
+  wechatContentSnapshotsBatch(contentIds, { limit = 100 } = {}) {
+    const ids = [...new Set((Array.isArray(contentIds) ? contentIds : []).map(id => String(id ?? '')).filter(Boolean))];
+    const result = new Map(ids.map(id => [id, []]));
+    if (!ids.length) return result;
+    const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
+    const placeholders = ids.map(() => '?').join(',');
+    const rows = db.prepare(`SELECT content_id, data, captured_at, created_at FROM wechat_content_snapshots
+      WHERE content_id IN (${placeholders}) ORDER BY content_id, captured_at DESC`).all(...ids);
+    for (const row of rows) {
+      const list = result.get(row.content_id);
+      if (list && list.length < safeLimit) {
+        list.push({ ...JSON.parse(row.data), capturedAt: row.captured_at, createdAt: row.created_at });
+      }
+    }
+    return result;
+  },
   saveWechatSync(normalizedPayload, runId) {
     const createdAt = new Date().toISOString();
     const run = {

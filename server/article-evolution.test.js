@@ -451,13 +451,13 @@ test('手写特征按 id 合并，不会覆盖其他文章的纠正', () => {
     store.savePublishedRecent({ fromLive: true, days: 7, items: items.map(({ id, title, note }) => ({ id, title, note })) });
     store.saveArticleFeatures([{ id: 'a3', topic: '行业政策', framework: '时间线-影响-动作', confidence: 1 }]);
     store.saveArticleFeatures([{ id: 'a1', topic: '方法效率' }]);
-    store.saveArticleFeatures([{ id: 'a3', angle: '谁受影响' }]);
+    store.saveArticleFeatures([{ id: 'a3', angle: '亲测上手' }]);
     const memory = store.getMemory();
     const a3 = memory.features.find(item => item.id === 'a3');
     const a1 = memory.features.find(item => item.id === 'a1');
     assert.equal(a3.topic, '行业政策');
     assert.equal(a3.framework, '时间线-影响-动作');
-    assert.equal(a3.angle, '谁受影响');
+    assert.equal(a3.angle, '亲测体验');
     assert.equal(a3.confidence, 1);
     assert.equal(a1.topic, '方法效率');
     assert.equal(a1.source, 'manual');
@@ -1001,6 +1001,167 @@ test('去 AI 味分析给出可数硬指标与问题清单', () => {
   assert.ok(smelly.aiSmell > clean.aiSmell);
   assert.ok(smelly.issues.some(issue => issue.code === 'TRANSITIONS'));
   assert.ok(smelly.issues.some(issue => issue.code === 'HEDGES'));
+  // 单个换行是段内换行，只有空行才算新段落。
+  assert.equal(analyzeWording('第一句。\n第二句。').paragraphs, 1);
+  assert.equal(analyzeWording('第一段。\n\n第二段。').paragraphs, 2);
+});
+
+test('coverage 分母是全部近作，而不是缩小后的 cohort 子集', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-coverage-denom-'));
+  try {
+    const items = [
+      { id: 'n1', title: '有 24h 快照 1', publishedAt: isoDaysAgo(1), reads: 120, note: '选题:工具更新' },
+      { id: 'n2', title: '有 24h 快照 2', publishedAt: isoDaysAgo(2), reads: 110, note: '选题:工具更新' },
+      { id: 'o1', title: '累计口径 1', publishedAt: isoDaysAgo(4), reads: 900 },
+      { id: 'o2', title: '累计口径 2', publishedAt: isoDaysAgo(5), reads: 700 },
+      { id: 'o3', title: '累计口径 3', publishedAt: isoDaysAgo(6), reads: 500, note: '选题:工具更新' },
+    ];
+    const store = createArticleEvolutionStore(dir, {
+      now: () => FIXED_NOW,
+      listPublished: () => ({ items }),
+      listSnapshots: id => (['n1', 'n2'].includes(id) ? [{
+        capturedAt: new Date(Date.parse(items.find(item => item.id === id).publishedAt) + 24 * 3600000).toISOString(),
+        reads: 100,
+      }] : []),
+    });
+    store.savePublishedRecent({ fromLive: true, days: 7, items: items.map(({ id, title, note }) => ({ id, title, note })) });
+    const memory = store.getMemory();
+    assert.equal(memory.cohorts.basis, 'total');
+    assert.equal(memory.cohorts.basisCount, 3);
+    // 全部 5 篇里有 3 篇打了 topic 标签；分母是 5，而不是 cohort 子集的 3。
+    assert.equal(memory.cohorts.coverage.total, 5);
+    assert.equal(memory.cohorts.dimensions.topic.coverage, 0.6);
+    assert.equal(memory.cohorts.featureCoverage.byDimension.topic, 0.6);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('「待定」不算已打标，不抬 confidence 与覆盖率', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-pending-value-'));
+  try {
+    const note = '选题:待定；角度:待定；框架:待定；开篇:待定；结尾:待定；标题句式:待定；配图:待定；强调:待定';
+    const items = [{ id: 'd1', title: '全部待定', publishedAt: isoDaysAgo(1), reads: 100, note }];
+    const store = createArticleEvolutionStore(dir, {
+      now: () => FIXED_NOW,
+      listPublished: () => ({ items }),
+      listSnapshots: () => [],
+    });
+    store.savePublishedRecent({ fromLive: true, days: 7, items: items.map(({ id, title }) => ({ id, title, note })) });
+    const memory = store.getMemory();
+    const feature = memory.features.find(item => item.id === 'd1');
+    assert.equal(feature.confidence, 0);
+    assert.equal(feature.source, 'none');
+    assert.equal(memory.cohorts.coverage.featured, 0);
+    assert.equal(memory.cohorts.featureCoverage.byDimension.topic, 0);
+    assert.equal(memory.cohorts.dimensions.topic.coverage, 0);
+    store.saveArticleFeatures([{ id: 'd1', title: '全部待定', topic: '待定' }]);
+    assert.equal(store.getMemory().features.find(item => item.id === 'd1').confidence, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('角度 / 开篇 / 结尾自由文本收成受控词表', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-text-taxonomy-'));
+  try {
+    const items = [
+      { id: 'x1', title: 'A', publishedAt: isoDaysAgo(1), reads: 300, note: '选题:工具更新；角度:亲测体验；开篇:冲突开场；结尾:行动清单' },
+      { id: 'x2', title: 'B', publishedAt: isoDaysAgo(2), reads: 200, note: '选题:工具更新；角度:对比评测；开篇:数字 3；结尾:号召关注' },
+      { id: 'x3', title: 'C', publishedAt: isoDaysAgo(3), reads: 100, note: '选题:工具更新；角度:教程方法；开篇:提问；结尾:预告下篇' },
+    ];
+    const store = createArticleEvolutionStore(dir, {
+      now: () => FIXED_NOW,
+      listPublished: () => ({ items }),
+      listSnapshots: () => [],
+    });
+    store.savePublishedRecent({ fromLive: true, days: 7, items: items.map(({ id, title, note }) => ({ id, title, note })) });
+    const memory = store.getMemory();
+    assert.equal(memory.features.find(item => item.id === 'x2').opening, '数字开场');
+    assert.equal(memory.features.find(item => item.id === 'x3').opening, '提问开场');
+    assert.equal(memory.features.find(item => item.id === 'x3').ending, '预告下篇');
+    for (const value of ['angles', 'openings', 'endings']) {
+      assert.ok(Array.isArray(memory.cohorts.taxonomy[value]));
+    }
+    assert.ok(memory.cohorts.taxonomy.angles.includes('亲测体验'));
+    assert.ok(memory.cohorts.taxonomy.openings.includes('数字开场'));
+    assert.ok(memory.cohorts.taxonomy.endings.includes('行动清单'));
+    const topics = memory.cohorts.dimensions.angle.groups.map(group => group.value).sort();
+    assert.deepEqual(topics, ['亲测体验', '对比评测', '教程方法']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('近作数据未变时 updatedAt.publishedRecent 不再每次 GET 变化', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-updated-at-'));
+  try {
+    let clock = FIXED_NOW;
+    const live = { items: [{ id: 'u1', title: 'U1', publishedAt: isoDaysAgo(1), reads: 10 }] };
+    const store = createArticleEvolutionStore(dir, {
+      now: () => clock,
+      listPublished: () => ({ items: live.items }),
+    });
+    store.savePublishedRecent({ fromLive: true, days: 7 });
+    clock += 60_000;
+    const first = store.getMemory().updatedAt.publishedRecent;
+    clock += 60_000;
+    const second = store.getMemory().updatedAt.publishedRecent;
+    assert.equal(second, first);
+    // 指标真的变化时才顶新刷新时间。
+    live.items[0].reads = 11;
+    clock += 60_000;
+    assert.notEqual(store.getMemory().updatedAt.publishedRecent, second);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('显式传不存在的 id 返回 NOT_FOUND，而不是悄悄新建', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-not-found-'));
+  try {
+    const store = createArticleEvolutionStore(dir, { now: () => FIXED_NOW });
+    assert.throws(() => store.saveHypotheses([{ id: 'missing', status: 'supported' }]),
+      error => error.code === 'HYPOTHESIS_NOT_FOUND');
+    assert.throws(() => store.savePredictions([{ id: 'missing', status: 'confirmed' }]),
+      error => error.code === 'PREDICTION_NOT_FOUND');
+    assert.throws(() => store.resolvePrediction('missing', 'confirmed'),
+      error => error.code === 'PREDICTION_NOT_FOUND');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('批量快照接口只查一次，避免逐篇查询', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-batch-snapshots-'));
+  try {
+    const items = [
+      { id: 'b1', title: 'B1', publishedAt: isoDaysAgo(1), reads: 100, note: '选题:工具更新' },
+      { id: 'b2', title: 'B2', publishedAt: isoDaysAgo(2), reads: 80, note: '选题:工具更新' },
+      { id: 'b3', title: 'B3', publishedAt: isoDaysAgo(3), reads: 60, note: '选题:工具更新' },
+    ];
+    const calls = [];
+    const store = createArticleEvolutionStore(dir, {
+      now: () => FIXED_NOW,
+      listPublished: () => ({ items }),
+      listSnapshots: () => { throw new Error('不应逐篇查询快照'); },
+      listSnapshotsBatch: ids => {
+        calls.push(ids);
+        const reads = { b1: 90, b2: 70, b3: 50 };
+        return new Map(ids.map(id => [id, [{
+          capturedAt: new Date(Date.parse(items.find(item => item.id === id).publishedAt) + 24 * 3600000).toISOString(),
+          reads: reads[id],
+        }]]));
+      },
+    });
+    store.savePublishedRecent({ fromLive: true, days: 7, items: items.map(({ id, title, note }) => ({ id, title, note })) });
+    const memory = store.getMemory();
+    assert.equal(calls.length, 1);
+    assert.equal(memory.cohorts.basis, '24h');
+    assert.equal(memory.cohorts.coverage.at24h, 3);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('进化写入合并成一次变更通知，退订后不再接收', async () => {

@@ -2,6 +2,9 @@
 // 只负责「何时触发」，实际整合由传入的 compact 回调（store.compactWechatSnapshots）完成。
 const DEFAULT_TIME_ZONE = 'Asia/Shanghai';
 const DEFAULT_INTERVAL_MS = 10 * 60_000;
+// 进化记忆按「发布后 24h / 72h」归一口径，需要保留近 7 天的小时级快照；
+// 因此只折叠 8 天前的历史，留一天缓冲，避免 72h 读数被按天折叠后失真。
+const DEFAULT_RETAIN_DAYS = 8;
 
 function localClock(value, timeZone) {
   const time = new Date(value);
@@ -33,6 +36,7 @@ export function createDailyCompactionScheduler({
   minute = 10,
   timeZone = DEFAULT_TIME_ZONE,
   intervalMs = DEFAULT_INTERVAL_MS,
+  retainDays = DEFAULT_RETAIN_DAYS,
   now = () => new Date(),
   logger = null,
   enabled = true,
@@ -43,6 +47,9 @@ export function createDailyCompactionScheduler({
   const targetMinute = clamp(minute, 0, 59);
   const targetMinutes = targetHour * 60 + targetMinute;
   const tickMs = Number(intervalMs) > 0 ? Number(intervalMs) : DEFAULT_INTERVAL_MS;
+  const keepDays = Number.isFinite(Number(retainDays)) && Number(retainDays) >= 0
+    ? Math.round(Number(retainDays))
+    : DEFAULT_RETAIN_DAYS;
 
   let active = Boolean(enabled);
   let timer = null;
@@ -56,6 +63,7 @@ export function createDailyCompactionScheduler({
       hour: targetHour,
       minute: targetMinute,
       timeZone,
+      retainDays: keepDays,
       running,
       lastRunDay: lastRunDay || null,
       lastRun,
@@ -74,7 +82,8 @@ export function createDailyCompactionScheduler({
     running = true;
     const startedAt = new Date(now()).toISOString();
     try {
-      const result = await compact({ timeZone });
+      const cutoff = new Date(new Date(now()).getTime() - keepDays * 86400000).toISOString();
+      const result = await compact({ timeZone, before: cutoff });
       // 整合成功才把当天标记为已完成；失败保留到点状态，便于下一轮重试。
       lastRunDay = localClock(now(), timeZone)?.day ?? lastRunDay;
       lastRun = {

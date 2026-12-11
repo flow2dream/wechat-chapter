@@ -7,7 +7,6 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSyn
 import { join } from 'node:path';
 
 const MAX_ANALYSIS = 80_000;
-const MAX_LOG_ENTRY = 1_500;
 const MAX_LOG_ENTRIES = 12;
 const MAX_POINT = 360;
 const MAX_APPLY = 400;
@@ -72,6 +71,31 @@ const FRAMEWORK_VALUES = [...FRAMEWORKS, '其他'];
 const TITLE_STYLES = ['问句式', '数字式', '对比式', '悬念式', '直述式'];
 const VISUAL_VALUES = ['无图', '1-2图', '3图+', '其他'];
 const EMPHASIS_VALUES = ['无强调', '少量强调', '密集强调', '其他'];
+// 角度 / 开篇 / 结尾同样是自由文本，靠受控词表收成稳定分组后才能进 cohort 对照。
+const ANGLE_RULES = [
+  ['亲测体验', /亲测|实测|体验|上手|试用|自用|手把手/],
+  ['对比评测', /对比|评测|横评|比较|vs|VS|哪个好|孰优/],
+  ['教程方法', /教程|方法|步骤|指南|怎么|如何|流程|技巧|模板/],
+  ['行业解读', /行业|趋势|解读|分析|市场|政策|观察|深度/],
+  ['观点评论', /观点|评论|看法|判断|思考|吐槽|怒批/],
+];
+const ANGLE_VALUES = [...ANGLE_RULES.map(([name]) => name), '其他'];
+const OPENING_RULES = [
+  ['冲突开场', /冲突|反常识|颠覆|争议|打脸|翻车|意外/],
+  ['数字开场', /\d|数字/],
+  ['结论开场', /结论|先说|直接说|一句话|答案|结果/],
+  ['提问开场', /[?？]|提问|为什么|如何|怎么|是否|吗/],
+  ['场景开场', /场景|当你|想象|假如|如果|最近|昨天|今天|上周/],
+];
+const OPENING_VALUES = [...OPENING_RULES.map(([name]) => name), '其他'];
+const ENDING_RULES = [
+  ['行动清单', /清单|步骤|步|动作|照着做|checklist/i],
+  ['号召关注', /关注|点赞|在看|转发|订阅|收藏|评论/],
+  ['开放提问', /[?？]|你怎么|欢迎|留言|聊聊|讨论/],
+  ['预告下篇', /下篇|下一篇|预告|明天|后续|敬请期待/],
+  ['总结收束', /总结|综上|总之|最后|小结/],
+];
+const ENDING_VALUES = [...ENDING_RULES.map(([name]) => name), '其他'];
 
 function canonicalTopic(value) {
   const text = String(value ?? '').replace(/[—–－~～]/g, '-').replace(/\s+/g, '').trim();
@@ -122,9 +146,33 @@ function canonicalEmphasis(value) {
   return '其他';
 }
 
+function canonicalRuleValue(value, rules, values) {
+  const text = String(value ?? '').replace(/\s+/g, '').trim();
+  if (!text) return '';
+  if (text === '待定') return '待定';
+  if (values.includes(text)) return text;
+  const hit = rules.find(([, pattern]) => pattern.test(text));
+  return hit ? hit[0] : '其他';
+}
+
+function canonicalAngle(value) {
+  return canonicalRuleValue(value, ANGLE_RULES, ANGLE_VALUES);
+}
+
+function canonicalOpening(value) {
+  return canonicalRuleValue(value, OPENING_RULES, OPENING_VALUES);
+}
+
+function canonicalEnding(value) {
+  return canonicalRuleValue(value, ENDING_RULES, ENDING_VALUES);
+}
+
 function canonicalizeFeatures(features) {
   features.topic = canonicalTopic(features.topic);
+  features.angle = canonicalAngle(features.angle);
   features.framework = canonicalFramework(features.framework);
+  features.opening = canonicalOpening(features.opening);
+  features.ending = canonicalEnding(features.ending);
   features.titleStyle = canonicalTitleStyle(features.titleStyle);
   features.visual = canonicalVisual(features.visual);
   features.emphasis = canonicalEmphasis(features.emphasis);
@@ -576,6 +624,12 @@ function normalizeFeatureValue(value) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_FEATURE_VALUE);
 }
 
+// 「待定」表示还没打标，不能算作已填特征，否则覆盖率与 confidence 会虚高。
+function isFilledValue(value) {
+  const text = String(value ?? '').trim();
+  return Boolean(text) && text !== '待定';
+}
+
 function normalizeFeatureInput(raw = {}) {
   const feature = {
     id: String(raw.id ?? '').trim().slice(0, 160),
@@ -584,7 +638,7 @@ function normalizeFeatureInput(raw = {}) {
   if (!feature.id && !feature.title) throw evolutionError('每条特征至少要有 id 或 title', 'INVALID_EVOLUTION');
   for (const key of FEATURE_DIMENSIONS) feature[key] = normalizeFeatureValue(raw[key]);
   canonicalizeFeatures(feature);
-  const filled = FEATURE_DIMENSIONS.filter(key => feature[key]).length;
+  const filled = FEATURE_DIMENSIONS.filter(key => isFilledValue(feature[key])).length;
   const confidence = finiteNumber(raw.confidence);
   feature.confidence = confidence == null
     ? Math.round((filled / FEATURE_DIMENSIONS.length) * 100) / 100
@@ -631,13 +685,15 @@ function normalizedMetric(item, snapshots) {
   return total == null ? { value: null, basis: 'unknown' } : { value: total, basis: 'total' };
 }
 
-function buildCohort(rows, dimension) {
+function buildCohort(rows, dimension, allRows = rows) {
   const groups = new Map();
   let filled = 0;
+  for (const row of allRows) {
+    if (isFilledValue(row.features?.[dimension])) filled += 1;
+  }
   for (const row of rows) {
     const value = String(row.features?.[dimension] ?? '').trim();
-    if (!value || value === '待定') continue;
-    filled += 1;
+    if (!isFilledValue(value)) continue;
     if (!Number.isFinite(row.metric)) continue;
     if (!groups.has(value)) groups.set(value, []);
     groups.get(value).push(row.metric);
@@ -660,8 +716,9 @@ function buildCohort(rows, dimension) {
     dimension,
     baseline,
     minCohort: MIN_COHORT_SIZE,
-    // 该维度的打标覆盖率：分母是全部近作，作为「这个维度能不能下结论」的护栏。
-    coverage: rows.length ? Math.round((filled / rows.length) * 100) / 100 : 0,
+    // 该维度的打标覆盖率：分母是全部近作（而不是缩小后的 cohort 子集），
+    // 作为「这个维度能不能下结论」的护栏。
+    coverage: allRows.length ? Math.round((filled / allRows.length) * 100) / 100 : 0,
     filled,
     groups: groupsList,
   };
@@ -682,7 +739,7 @@ function pickCohortBasis(rows) {
 function buildCohortReport(rows) {
   const { basis, rows: cohortRows } = pickCohortBasis(rows);
   const dimensions = {};
-  for (const dimension of FEATURE_DIMENSIONS) dimensions[dimension] = buildCohort(cohortRows, dimension);
+  for (const dimension of FEATURE_DIMENSIONS) dimensions[dimension] = buildCohort(cohortRows, dimension, rows);
   const byDimension = {};
   for (const dimension of FEATURE_DIMENSIONS) byDimension[dimension] = dimensions[dimension].coverage;
   return {
@@ -691,7 +748,10 @@ function buildCohortReport(rows) {
     basisCount: cohortRows.length,
     taxonomy: {
       topics: TOPIC_VALUES,
+      angles: ANGLE_VALUES,
       frameworks: FRAMEWORK_VALUES,
+      openings: OPENING_VALUES,
+      endings: ENDING_VALUES,
       titleStyles: TITLE_STYLES,
       visuals: VISUAL_VALUES,
       emphases: EMPHASIS_VALUES,
@@ -835,7 +895,8 @@ const AI_HEDGES = ['在一定程度上', '或许可以认为', '相对而言', '
 export function analyzeWording(input) {
   const raw = String(input ?? '');
   const text = raw.replace(/\r\n/g, '\n').trim();
-  const paragraphs = text.split(/\n\s*\n|\n/).map(part => part.trim()).filter(Boolean);
+  // 段落只按空行切分：单个换行是段内换行，不应被算成独立段落。
+  const paragraphs = text.split(/\n\s*\n/).map(part => part.trim()).filter(Boolean);
   const sentences = text
     .split(/[。！？!?；;\n]/)
     .map(part => part.replace(/\s+/g, '').trim())
@@ -970,12 +1031,15 @@ function normalizePrediction(raw = {}) {
  * @param {string} dataDir
  * @param {{
  *   listPublished?: (opts?: { days?: number, limit?: number }) => { items?: object[] },
+ *   listSnapshots?: (id: string, opts?: { limit?: number }) => object[],
+ *   listSnapshotsBatch?: (ids: string[], opts?: { limit?: number }) => Map<string, object[]>,
  *   now?: () => number,
  * }} [options]
  *   listPublished 应返回 pageType=published、按 publishedAt 降序的文章卡片（含最新指标）；
  *   会再按 days 时间窗在客户端裁剪，listPublished 是否支持 days 不影响最终结果。
+ *   listSnapshotsBatch 可选：一次取回多个文章的采集快照，避免逐篇查询的 N+1。
  */
-export function createArticleEvolutionStore(dataDir, { listPublished, listSnapshots, now } = {}) {
+export function createArticleEvolutionStore(dataDir, { listPublished, listSnapshots, listSnapshotsBatch, now } = {}) {
   const nowMs = () => {
     try { return Number(now?.()) || Date.now(); }
     catch { return Date.now(); }
@@ -992,6 +1056,10 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
   const changeListeners = new Set();
   const pendingAreas = new Set();
   let changeQueued = false;
+  // 读时从 live 刷新近作指标；用内容签名判断数据是否真的变化，
+  // 没变就沿用上一次的 liveRefreshedAt，避免 GET 每次都把 updatedAt 顶新。
+  let liveRefreshedSignature = null;
+  let liveRefreshedStamp = null;
 
   function subscribe(listener) {
     changeListeners.add(listener);
@@ -1097,6 +1165,29 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     });
   }
 
+  // 近作内容签名：只取会随采集变化的稳定字段，排序后序列化，作为「是否需要顶新刷新时间」的依据。
+  function liveItemsSignature(items) {
+    const rows = (Array.isArray(items) ? items : []).map(item => [
+      String(item?.id ?? ''),
+      String(item?.title ?? ''),
+      finiteNumber(item?.reads),
+      finiteNumber(item?.readers),
+      finiteNumber(item?.likes),
+      finiteNumber(item?.shares),
+      finiteNumber(item?.favorites),
+      String(item?.publishedAt ?? ''),
+      String(item?.note ?? ''),
+    ]);
+    rows.sort((left, right) =>
+      left[0].localeCompare(right[0]) || left[1].localeCompare(right[1]));
+    return JSON.stringify(rows);
+  }
+
+  function rememberLiveRefresh(items, stamp) {
+    liveRefreshedSignature = liveItemsSignature(items);
+    liveRefreshedStamp = stamp ? String(stamp) : null;
+  }
+
   function withLiveRefresh(published) {
     const windowDays = clampDays(published?.windowDays);
     if (!published || !Array.isArray(published.items) || !published.items.length) {
@@ -1107,12 +1198,21 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
       }) ?? (published ?? null);
     }
     const items = refreshItemsWithLive(published.items, { days: windowDays });
+    const signature = liveItemsSignature(items);
+    if (liveRefreshedSignature == null) {
+      liveRefreshedSignature = liveItemsSignature(published.items);
+      liveRefreshedStamp = published.liveRefreshedAt ? String(published.liveRefreshedAt) : null;
+    }
+    if (signature !== liveRefreshedSignature) {
+      liveRefreshedSignature = signature;
+      liveRefreshedStamp = new Date(nowMs()).toISOString();
+    }
     return {
       ...snapshotFromItems(items, {
         days: windowDays,
         source: published.source,
         syncedAt: published.syncedAt,
-        liveRefreshedAt: new Date(nowMs()).toISOString(),
+        liveRefreshedAt: liveRefreshedStamp,
       }),
     };
   }
@@ -1389,7 +1489,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
           if (override[key]) merged[key] = override[key];
         }
       }
-      const filled = FEATURE_DIMENSIONS.filter(key => merged[key]).length;
+      const filled = FEATURE_DIMENSIONS.filter(key => isFilledValue(merged[key])).length;
       return {
         id: String(item?.id ?? '').trim(),
         title: String(item?.title ?? '').trim(),
@@ -1403,17 +1503,31 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
 
   function buildMetricRows(items) {
     const features = buildFeatures(items);
+    // 一次批量取回所有文章的采集快照，避免每篇一次查询（最多 50 次/GET）。
+    let snapshotBatches = null;
+    if (typeof listSnapshotsBatch === 'function') {
+      const ids = features.map(feature => feature.id).filter(Boolean);
+      if (ids.length) {
+        try {
+          snapshotBatches = listSnapshotsBatch(ids, { limit: 200 });
+          if (!(snapshotBatches instanceof Map)) snapshotBatches = null;
+        } catch {
+          snapshotBatches = null;
+        }
+      }
+    }
     return features.map((feature, index) => {
       const item = items[index] || {};
-      let snapshots = [];
-      if (typeof listSnapshots === 'function') {
+      let snapshots = snapshotBatches?.get(feature.id) ?? null;
+      if (snapshots == null && typeof listSnapshots === 'function') {
         try { snapshots = listSnapshots(item.id, { limit: 200 }) || []; } catch { snapshots = []; }
       }
+      snapshots = snapshots ?? [];
       const metric = normalizedMetric(item, snapshots);
       return {
         item,
         features: feature,
-        featureCount: FEATURE_DIMENSIONS.filter(key => feature[key]).length,
+        featureCount: FEATURE_DIMENSIONS.filter(key => isFilledValue(feature[key])).length,
         metric: metric.value,
         basis: metric.basis,
       };
@@ -1444,6 +1558,8 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
       let target = rawId ? map.get(rawId) : null;
       let normalized = null;
       if (!target) {
+        // 显式带 id 说明是「更新已有假设」，找不到就是 404，而不是悄悄新建一条。
+        if (rawId) throw evolutionError('没有这条假设', 'HYPOTHESIS_NOT_FOUND');
         const claimText = String(raw?.claim ?? raw?.text ?? '').trim();
         if (!claimText) throw evolutionError('更新假设需要 id，或提供 dimension + claim', 'INVALID_EVOLUTION');
         normalized = normalizeHypothesis(raw);
@@ -1513,6 +1629,8 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
       let target = rawId ? map.get(rawId) : null;
       let normalized = null;
       if (!target) {
+        // 显式带 id 说明是「更新已有预测」，找不到就是 404，而不是悄悄新建一条。
+        if (rawId) throw evolutionError('没有这条预测', 'PREDICTION_NOT_FOUND');
         const claimText = String(raw?.claim ?? raw?.text ?? '').trim();
         if (!claimText) throw evolutionError('更新预测需要 id，或提供 dimension + claim', 'INVALID_EVOLUTION');
         normalized = normalizePrediction(raw);
@@ -1664,6 +1782,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
       });
     }
     writeJsonAtomic(publishedPath(), payload);
+    rememberLiveRefresh(payload.items, payload.liveRefreshedAt);
     notifyChange('publishedRecent');
     return payload;
   }
@@ -1679,6 +1798,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     });
     if (!payload) return null;
     writeJsonAtomic(publishedPath(), payload);
+    rememberLiveRefresh(payload.items, payload.liveRefreshedAt);
     notifyChange('publishedRecent');
     return payload;
   }
