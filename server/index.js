@@ -18,6 +18,7 @@ import { uploadWechatDraft } from './draft-service.js';
 import { approveWechatSubmission, createWechatSubmission, deleteWechatSubmission, getWechatSubmission, listWechatSubmissions, rejectWechatSubmission, reopenWechatSubmission, updateWechatSubmission } from './draft-review.js';
 import { WechatBrowserCollector } from './wechat-browser.js';
 import { createCollectionScheduler } from './collect-scheduler.js';
+import { createDailyCompactionScheduler } from './compaction-scheduler.js';
 import { exportMigrationPackage, importMigrationPackage } from './migration.js';
 import { loadWechatCredentials, saveWechatCredentials } from './wechat-credentials.js';
 import { deleteMedia, listMedia, mediaMarkdown, readMedia, saveMedia, updateMedia } from './article-media.js';
@@ -162,6 +163,14 @@ const collectScheduler = createCollectionScheduler({
   logger,
   enabled: collectIntervalMinutes > 0,
   runOnStart: process.env.WECHAT_COLLECT_RUN_ON_START === 'true',
+});
+// 每天凌晨把采集快照按天折叠成一条，防止按小时采集让快照表无限膨胀。
+const compactScheduler = createDailyCompactionScheduler({
+  compact: options => store.compactWechatSnapshots(options),
+  hour: process.env.WECHAT_COMPACT_HOUR ?? 0,
+  minute: process.env.WECHAT_COMPACT_MINUTE ?? 10,
+  logger,
+  enabled: process.env.WECHAT_COMPACT_DISABLED !== '1',
 });
 const updateService = createUpdateService({
   rootDir,
@@ -1025,7 +1034,7 @@ app.get('/api/wechat/browser/status', async (request, response) => {
   }
 });
 
-app.get('/api/wechat/collect/schedule', (_request, response) => response.json(collectScheduler.status()));
+app.get('/api/wechat/collect/schedule', (_request, response) => response.json({ ...collectScheduler.status(), compaction: compactScheduler.status() }));
 app.put('/api/wechat/collect/schedule', (request, response) => {
   const raw = Number(request.body?.intervalMinutes);
   if (!Number.isFinite(raw) || raw < 5 || raw > 10080) {
@@ -1460,6 +1469,7 @@ app.use((error, _request, response, _next) => {
 const server = app.listen(port, host, () => {
   console.log(`WeChat data API listening on http://${host}:${port} · MCP http://${host}:${port}/mcp`);
   collectScheduler.start();
+  compactScheduler.start();
   updateService.startAutoLoop();
   // 启动后默认探测一次登录态：复用 DATA_DIR 持久化会话，无需先点「打开登录页」。
   // 测试可设 WECHAT_BROWSER_PROBE_ON_START=false，避免无头拉起 Chromium。
@@ -1476,6 +1486,7 @@ async function shutdown(signal) {
   console.log(`收到 ${signal}，正在关闭服务`);
   updateService.stopAutoLoop();
   collectScheduler.stop();
+  compactScheduler.stop();
   await wechatBrowser.close().catch(async () => { await wechatBrowser.context?.close?.().catch(() => {}); });
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 5000).unref();
