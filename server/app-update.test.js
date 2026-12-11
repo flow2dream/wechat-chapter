@@ -17,6 +17,11 @@ test('compareSemver orders versions', () => {
   assert.equal(compareSemver('2.1.0', '2.1.1'), -1);
   assert.equal(compareSemver('2.2.0', '2.1.9'), 1);
   assert.equal(compareSemver('v2.1.0', '2.1.0'), 0);
+  // 预发布 tag 低于同版本正式版，不能被当成更高版本。
+  assert.equal(compareSemver('2.1.62-android-debug.2', '2.1.62'), -1);
+  assert.equal(compareSemver('2.1.62', '2.1.62-android-debug.2'), 1);
+  assert.equal(compareSemver('2.1.62-alpha.2', '2.1.62-alpha.10'), -1);
+  assert.equal(compareSemver('2.1.62-beta', '2.1.62-alpha'), 1);
 });
 
 test('gitArgsForSafeDirectory prefixes -c safe.directory for Docker mounts', () => {
@@ -61,8 +66,31 @@ test('detectUpdateCapability recognizes git and docker modes', () => {
       DOCKER_HOST: 'unix:///var/run/docker.sock',
     });
     assert.equal(compose.mode, 'docker-compose');
-    assert.equal(compose.canApply, true);
+    assert.equal(compose.canApply, false);
+    assert.match(compose.reason, /宿主机|502/);
     assert.equal(compose.composeProject, 'wechat-data-console');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Docker Compose 部署不在容器内自更新，避免 force-recreate 杀掉自己', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'update-docker-guard-'));
+  try {
+    mkdirSync(join(dir, '.git'));
+    writeFileSync(join(dir, 'docker-compose.prod.yml'), 'services: {}\n');
+    const base = {
+      WECHAT_UPDATE_IN_DOCKER: '1',
+      UPDATE_SOURCE_DIR: dir,
+      DOCKER_HOST: 'unix:///var/run/docker.sock',
+    };
+    // UPDATE_ALLOW_DOCKER 只放行 git 自重启，不应重新打开容器自重建。
+    for (const env of [base, { ...base, UPDATE_ALLOW_DOCKER: 'true' }]) {
+      const capability = detectUpdateCapability('/app', env);
+      assert.equal(capability.mode, 'docker-compose');
+      assert.equal(capability.canApply, false);
+      assert.match(capability.reason, /宿主机/);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

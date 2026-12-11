@@ -9,19 +9,60 @@ import { execFile as execFileCb } from 'node:child_process';
 const execFile = promisify(execFileCb);
 const DEFAULT_FETCH_TIMEOUT_MS = 12_000;
 
-export function compareSemver(left, right) {
-  const parse = value => String(value ?? '0').replace(/^v/i, '').split(/[.+-]/).map(part => {
+function parseSemver(value) {
+  const text = String(value ?? '0').trim().replace(/^v/i, '');
+  // 构建元数据（+xxx）不参与比较；预发布段（-xxx）按 semver 规则低于正式版。
+  const withoutBuild = text.split('+', 1)[0];
+  const dash = withoutBuild.indexOf('-');
+  const coreText = dash >= 0 ? withoutBuild.slice(0, dash) : withoutBuild;
+  const prereleaseText = dash >= 0 ? withoutBuild.slice(dash + 1) : '';
+  const core = coreText.split('.').map(part => {
     const number = Number.parseInt(part, 10);
     return Number.isFinite(number) ? number : 0;
   });
-  const a = parse(left);
-  const b = parse(right);
-  const length = Math.max(a.length, b.length);
+  while (core.length < 3) core.push(0);
+  return {
+    core: core.slice(0, 3),
+    prerelease: prereleaseText ? prereleaseText.split('.') : [],
+  };
+}
+
+function comparePrerelease(left, right) {
+  // 没有预发布段的是正式版，优先级更高。
+  if (!left.length && !right.length) return 0;
+  if (!left.length) return 1;
+  if (!right.length) return -1;
+  const length = Math.max(left.length, right.length);
   for (let index = 0; index < length; index += 1) {
-    const diff = (a[index] ?? 0) - (b[index] ?? 0);
-    if (diff) return diff < 0 ? -1 : 1;
+    const a = left[index];
+    const b = right[index];
+    if (a === undefined) return -1;
+    if (b === undefined) return 1;
+    const aNumeric = /^\d+$/.test(a);
+    const bNumeric = /^\d+$/.test(b);
+    if (aNumeric && bNumeric) {
+      const diff = Number(a) - Number(b);
+      if (diff) return diff < 0 ? -1 : 1;
+    } else if (aNumeric) {
+      return -1;
+    } else if (bNumeric) {
+      return 1;
+    } else {
+      const diff = a.localeCompare(b);
+      if (diff) return diff < 0 ? -1 : 1;
+    }
   }
   return 0;
+}
+
+export function compareSemver(left, right) {
+  const a = parseSemver(left);
+  const b = parseSemver(right);
+  for (let index = 0; index < 3; index += 1) {
+    const diff = a.core[index] - b.core[index];
+    if (diff) return diff < 0 ? -1 : 1;
+  }
+  return comparePrerelease(a.prerelease, b.prerelease);
 }
 
 export function readPackageVersion(rootDir) {
@@ -51,10 +92,12 @@ export function detectUpdateCapability(rootDir, env = process.env) {
   const git = existsSync(join(gitRoot, '.git'));
 
   if (docker && sourceDir && git && dockerSock && existsSync(join(sourceDir, composeFile))) {
+    // 不能在容器内重建自己：docker compose up --force-recreate 会先杀掉正在执行更新的
+    // 容器，更新进程随之中断，反向代理直接 502。Docker 部署请在宿主机执行 compose。
     return {
       mode: 'docker-compose',
-      canApply: true,
-      reason: '',
+      canApply: false,
+      reason: 'Docker 容器内不能自动更新：重建会终止正在执行更新的容器并导致 502。请在宿主机执行 docker compose up -d --build。',
       sourceDir,
       composeFile,
       composeProject,
