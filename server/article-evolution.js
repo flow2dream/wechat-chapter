@@ -729,6 +729,22 @@ function findCohortGroup(text, cohorts) {
   return null;
 }
 
+// 断言方向：多数结论写成「更高 / 提升」，明确写成「更低 / 下降」时反向；
+// 「没有提升」「并未更好」这类否定要翻转，避免把相反结论判成 supported。
+const CLAIM_UP = /更高|更好|有效|提升|多于|优于|带来|高于|增长|管用|表现好|超过|上涨/;
+const CLAIM_DOWN = /更低|更差|偏弱|低于|少于|不如|下降|不高|表现差|没用|下跌/;
+const CLAIM_NEGATION = /没有|并未|并非|并不|没能|无法|难以|不会|不能|不曾|谈不上|算不上|不见得/;
+
+function claimDirection(text) {
+  const value = String(text ?? '');
+  const up = CLAIM_UP.test(value);
+  const down = CLAIM_DOWN.test(value);
+  // 正负同时出现或都没出现时沿用默认「高于基准」，与历史口径一致。
+  if (up === down) return 1;
+  const direction = up ? 1 : -1;
+  return CLAIM_NEGATION.test(value) ? -direction : direction;
+}
+
 /**
  * 把一条假设和 cohort 数据比对：claim 里提到某个维度取值时，看该组是否可靠、lift 方向，
  * 给出 AI 建议状态（只读建议，不自动改写；Agent / 人在 UI 一键采纳）。
@@ -753,19 +769,18 @@ function evaluateHypothesisAgainstCohorts(hypothesis, cohorts) {
   if (!group.reliable || group.lift == null || coverage < 0.5) {
     return { ...base, suggestedStatus: 'pending', confidence: 0.3 };
   }
-  const positive = /更高|更好|有效|提升|多于|优于|带来|高于|增长|管用|表现好/.test(text);
-  const negative = /更低|更差|偏弱|低于|少于|不如|下降|不高|表现差|没用/.test(text);
+  const direction = claimDirection(text);
   const lift = group.lift;
-  if (positive && lift >= COHORT_LIFT_THRESHOLD) return { ...base, suggestedStatus: 'supported', confidence: 0.75 };
-  if (positive && lift <= -COHORT_LIFT_THRESHOLD) return { ...base, suggestedStatus: 'rejected', confidence: 0.7 };
-  if (negative && lift <= -COHORT_LIFT_THRESHOLD) return { ...base, suggestedStatus: 'supported', confidence: 0.75 };
-  if (negative && lift >= COHORT_LIFT_THRESHOLD) return { ...base, suggestedStatus: 'rejected', confidence: 0.7 };
+  if (direction > 0 && lift >= COHORT_LIFT_THRESHOLD) return { ...base, suggestedStatus: 'supported', confidence: 0.75 };
+  if (direction > 0 && lift <= -COHORT_LIFT_THRESHOLD) return { ...base, suggestedStatus: 'rejected', confidence: 0.7 };
+  if (direction < 0 && lift <= -COHORT_LIFT_THRESHOLD) return { ...base, suggestedStatus: 'supported', confidence: 0.75 };
+  if (direction < 0 && lift >= COHORT_LIFT_THRESHOLD) return { ...base, suggestedStatus: 'rejected', confidence: 0.7 };
   return { ...base, suggestedStatus: 'pending', confidence: 0.4 };
 }
 
 /**
- * 把一条写前预测和 cohort 比对：claim 命中某组时，lift 达到 expectedLift 算命中，<=0 算未中。
- * 只读建议，状态由 Agent / 人最终确认。
+ * 把一条写前预测和 cohort 比对：claim 命中某组时，按 claim 方向看 lift 是否达到 expectedLift。
+ * 「会下降」类预测在 lift 为负时命中；只读建议，状态由 Agent / 人最终确认。
  */
 function evaluatePredictionAgainstCohorts(prediction, cohorts) {
   const hit = findCohortGroup(prediction?.claim, cohorts);
@@ -784,6 +799,11 @@ function evaluatePredictionAgainstCohorts(prediction, cohorts) {
   };
   if (!group.reliable || group.lift == null || coverage < 0.5) {
     return { ...base, suggestedStatus: 'pending', confidence: 0.3 };
+  }
+  if (claimDirection(prediction?.claim) < 0) {
+    if (group.lift <= -expectedLift) return { ...base, suggestedStatus: 'confirmed', confidence: 0.8 };
+    if (group.lift >= 0) return { ...base, suggestedStatus: 'missed', confidence: 0.7 };
+    return { ...base, suggestedStatus: 'pending', confidence: 0.4 };
   }
   if (group.lift >= expectedLift) return { ...base, suggestedStatus: 'confirmed', confidence: 0.8 };
   if (group.lift <= 0) return { ...base, suggestedStatus: 'missed', confidence: 0.7 };
@@ -1010,12 +1030,27 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     }
   }
 
+  /** 按 id（优先）或 title 去重，保留先出现的一条。 */
+  function uniqueItems(items) {
+    const seen = new Set();
+    const next = [];
+    for (const item of items) {
+      const key = item.id ? `id:${item.id}` : (item.title ? `title:${item.title}` : '');
+      if (key) {
+        if (seen.has(key)) continue;
+        seen.add(key);
+      }
+      next.push(item);
+    }
+    return next;
+  }
+
   /** 用最近 days 天的 live 指标刷新：快照锚定在时间窗内的文章上，保留匹配到的 note；
    *  窗外旧作会被剔除。live 为空（未配置 listPublished 或窗口内无文章）时退化为保留传入 items。 */
   function refreshItemsWithLive(items, { days = DEFAULT_LIVE_DAYS } = {}) {
     const normalized = (Array.isArray(items) ? items : []).map(normalizeItem);
     const cards = liveCards({ days });
-    if (!cards.length) return normalized.slice(0, MAX_ITEMS);
+    if (!cards.length) return uniqueItems(normalized).slice(0, MAX_ITEMS);
     return cards.map(card => {
       const id = String(card?.id ?? '').trim();
       const title = String(card?.title ?? '').trim();
@@ -1201,7 +1236,9 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
       sourceNote: String(sourceNote ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_SOURCE_NOTE),
       confidence: confidenceValue,
       autoActive,
-      promotedBy: autoActive ? 'agent' : (origin === 'human' ? 'human' : null),
+      // 只要不是人工直接添加，都是 Agent 发起（含证据不足、待确认的提议），
+      // 这样 UI 能标出「AI 提议」，确认 / 删除时也能追溯回原决策。
+      promotedBy: autoActive || propose ? 'agent' : (origin === 'human' ? 'human' : null),
       promotedAt: autoActive ? now : null,
       decisionId: null,
       createdAt: now,
@@ -1261,7 +1298,8 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
         markDecisionOverridden(current.decisionId, actor);
       }
       // 人工确认 AI 提议（proposed → active）→ 记一条人工确认决策。
-      if (current.status === 'proposed' && patch.status === 'active' && current.promotedBy === 'agent') {
+      // 用 decisionId 判定来源，兼容早期 promotedBy 为空的历史数据。
+      if (current.status === 'proposed' && patch.status === 'active' && current.decisionId) {
         appendDecision({
           type: 'rule', action: 'confirmed', actor,
           target: { kind: 'rule', id: current.id, label: current.text },
@@ -1281,7 +1319,9 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     const next = rules.filter(rule => rule.id !== id);
     if (next.length === rules.length) throw evolutionError('没有这条全局记忆', 'STANDING_RULE_NOT_FOUND');
     writeStandingRules(next);
-    if (target?.decisionId && (target.autoActive || target.promotedBy === 'agent')) {
+    // 只要这条规则有对应的 AI 决策（自动生效或待确认提议），删除都要把决策标为已覆盖；
+    // 否则「AI 决策」页会留下一条指向已删除规则的幽灵记录，且再也撤不掉。
+    if (target?.decisionId) {
       markDecisionOverridden(target.decisionId, actor);
     }
     return { id, deleted: true };
@@ -1611,7 +1651,11 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
       if (!payload) throw evolutionError(`本机最近 ${days} 天暂无已发表文章，无法从 live 生成近作快照`, 'INVALID_EVOLUTION');
       if (input.syncedAt) payload.syncedAt = String(input.syncedAt);
     } else {
-      const items = refreshItemsWithLive(input.items.slice(0, MAX_ITEMS), { days });
+      // 与 fromLive 一样，以磁盘已有条目打底合并：只回传部分文章时，未覆盖文章的
+      // note 不能被擦空。新传入的值放前面，refreshItemsWithLive 按 find 命中即取，
+      // 因此显式传入的新 note 仍然胜出。
+      const existingItems = readJson(publishedPath(), null)?.items ?? [];
+      const items = refreshItemsWithLive([...input.items, ...existingItems], { days });
       payload = snapshotFromItems(items, {
         days,
         source: input.source ?? 'wechat_list_articles',
