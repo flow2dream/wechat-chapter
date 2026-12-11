@@ -843,6 +843,155 @@ test('写前预测按 cohort 判定命中/未中，并可显式解决', () => {
   }
 });
 
+test('非 fromLive 只回传部分文章时，未覆盖文章的 note 不被擦除', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-partial-note-'));
+  try {
+    const live = {
+      items: [
+        { id: 'a', title: 'A', publishedAt: isoDaysAgo(1), reads: 10, likes: 1 },
+        { id: 'b', title: 'B', publishedAt: isoDaysAgo(2), reads: 5, likes: 0 },
+      ],
+    };
+    const store = createArticleEvolutionStore(dir, {
+      now: () => FIXED_NOW,
+      listPublished: () => ({ items: live.items }),
+      listSnapshots: () => [],
+    });
+    store.savePublishedRecent({
+      fromLive: true,
+      items: [
+        { id: 'a', title: 'A', note: 'topic:工具更新' },
+        { id: 'b', title: 'B', note: 'topic:模型发布' },
+      ],
+    });
+
+    // 不带 fromLive，只回传 a：旧实现会把 b 的 note 擦空。
+    const saved = store.savePublishedRecent({ items: [{ id: 'a', title: 'A', note: 'topic:开源项目' }] });
+    const featA = saved.items.find(item => item.id === 'a');
+    const featB = saved.items.find(item => item.id === 'b');
+    assert.equal(featA.note, 'topic:开源项目');
+    assert.equal(featB.note, 'topic:模型发布');
+    assert.equal(store.getMemory().cohorts.featureCoverage.missingNote, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('AI 提议的规则确认 / 删除 / 撤回都会写入决策日志', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-rule-lifecycle-'));
+  try {
+    const store = createArticleEvolutionStore(dir, { now: () => FIXED_NOW });
+
+    // 低置信提议：状态 proposed，但归因仍是 Agent，UI 才能标「AI 提议」。
+    const weak = store.addStandingRule({ text: '标题尽量短一点', source: 'repeated', sourceNote: '只出现一轮', propose: true, confidence: 0.3 });
+    assert.equal(weak.status, 'proposed');
+    assert.equal(weak.promotedBy, 'agent');
+    const proposed = store.getMemory().decisions.find(item => item.action === 'proposed' && item.target.id === weak.id);
+    assert.ok(proposed);
+
+    // 人工确认生效 → 追加一条 actor=human 的 confirmed 决策。
+    store.updateStandingRule(weak.id, { status: 'active' }, 'human');
+    let memory = store.getMemory();
+    assert.equal(memory.standingRules.find(item => item.id === weak.id).status, 'active');
+    assert.ok(memory.decisions.some(item => item.action === 'confirmed' && item.actor === 'human' && item.target.id === weak.id));
+
+    // 删除待确认提议 → 原决策标为已覆盖，不留幽灵记录。
+    const weak2 = store.addStandingRule({ text: '每段不超过四行', source: 'repeated', sourceNote: '只出现一轮', propose: true, confidence: 0.2 });
+    const proposed2 = store.getMemory().decisions.find(item => item.action === 'proposed' && item.target.id === weak2.id);
+    store.deleteStandingRule(weak2.id, 'human');
+    memory = store.getMemory();
+    assert.equal(memory.decisions.find(item => item.id === proposed2.id).overridden, true);
+    assert.ok(memory.decisions.some(item => item.actor === 'human' && item.overrides === proposed2.id));
+
+    // 从「AI 决策」页撤回待确认提议 → 规则删除，决策同样标为已覆盖。
+    const weak3 = store.addStandingRule({ text: '开头不要用问句', source: 'rejection', sourceNote: '拒稿：问句开头', propose: true, confidence: 0.2 });
+    const proposed3 = store.getMemory().decisions.find(item => item.action === 'proposed' && item.target.id === weak3.id);
+    const result = store.overrideDecision(proposed3.id, 'human');
+    assert.equal(result.overridden, true);
+    assert.equal(result.memory.standingRules.some(item => item.id === weak3.id), false);
+    assert.equal(result.memory.decisions.find(item => item.id === proposed3.id).overridden, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('假设研判识别否定语义，不会把「没有提升」判成 supported', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-negation-'));
+  try {
+    const items = [
+      { id: 't1', title: '工具更新一', publishedAt: isoDaysAgo(1), reads: 1000, note: '选题:工具更新' },
+      { id: 't2', title: '工具更新二', publishedAt: isoDaysAgo(2), reads: 900, note: '选题:工具更新' },
+      { id: 't3', title: '工具更新三', publishedAt: isoDaysAgo(3), reads: 800, note: '选题:工具更新' },
+      { id: 'c1', title: '案例复盘一', publishedAt: isoDaysAgo(4), reads: 100, note: '选题:案例复盘' },
+      { id: 'c2', title: '案例复盘二', publishedAt: isoDaysAgo(5), reads: 50, note: '选题:案例复盘' },
+      { id: 'c3', title: '案例复盘三', publishedAt: isoDaysAgo(6), reads: 30, note: '选题:案例复盘' },
+    ];
+    const store = createArticleEvolutionStore(dir, {
+      now: () => FIXED_NOW,
+      listPublished: () => ({ items }),
+      listSnapshots: () => [],
+    });
+    store.savePublishedRecent({ fromLive: true, days: 7, items: items.map(({ id, title, note }) => ({ id, title, note })) });
+    store.saveHypotheses([
+      { dimension: 'topic', claim: '工具更新并没有提升阅读', status: 'pending' },
+      { dimension: 'topic', claim: '案例复盘阅读下降', status: 'pending' },
+    ]);
+    const memory = store.getMemory();
+    const negated = memory.hypotheses.find(item => item.claim.includes('工具更新'));
+    const downward = memory.hypotheses.find(item => item.claim.includes('案例复盘'));
+    assert.equal(negated.cohortEvidence.lift > 0, true);
+    assert.equal(negated.cohortEvidence.suggestedStatus, 'rejected');
+    assert.equal(downward.cohortEvidence.lift < 0, true);
+    assert.equal(downward.cohortEvidence.suggestedStatus, 'supported');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('写前预测按 claim 方向判定，写「会下降」不再被当成上涨预测', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-predict-direction-'));
+  try {
+    const items = [
+      { id: 't1', title: '工具更新一', publishedAt: isoDaysAgo(1), reads: 1000, note: '选题:工具更新' },
+      { id: 't2', title: '工具更新二', publishedAt: isoDaysAgo(2), reads: 900, note: '选题:工具更新' },
+      { id: 't3', title: '工具更新三', publishedAt: isoDaysAgo(3), reads: 800, note: '选题:工具更新' },
+      { id: 'c1', title: '案例复盘一', publishedAt: isoDaysAgo(4), reads: 100, note: '选题:案例复盘' },
+      { id: 'c2', title: '案例复盘二', publishedAt: isoDaysAgo(5), reads: 50, note: '选题:案例复盘' },
+      { id: 'c3', title: '案例复盘三', publishedAt: isoDaysAgo(6), reads: 30, note: '选题:案例复盘' },
+    ];
+    const store = createArticleEvolutionStore(dir, {
+      now: () => FIXED_NOW,
+      listPublished: () => ({ items }),
+      listSnapshots: () => [],
+    });
+    store.savePublishedRecent({ fromLive: true, days: 7, items: items.map(({ id, title, note }) => ({ id, title, note })) });
+    store.savePredictions([
+      { dimension: 'topic', claim: '案例复盘阅读下降', expectedLift: 0.1 },
+      { dimension: 'topic', claim: '工具更新阅读下降', expectedLift: 0.1 },
+    ]);
+    const memory = store.getMemory();
+    const hit = memory.predictions.find(item => item.claim.includes('案例复盘'));
+    const miss = memory.predictions.find(item => item.claim.includes('工具更新'));
+    assert.equal(hit.evaluation.suggestedStatus, 'confirmed');
+    assert.equal(miss.evaluation.suggestedStatus, 'missed');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('未配置 listPublished 时重复写入同一篇不会产生重复条目', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-dedupe-'));
+  try {
+    const store = createArticleEvolutionStore(dir);
+    store.savePublishedRecent({ items: [{ id: 'x', title: 'X', reads: 1 }] });
+    const saved = store.savePublishedRecent({ items: [{ id: 'x', title: 'X', reads: 2 }] });
+    assert.equal(saved.items.length, 1);
+    assert.equal(saved.items[0].reads, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('去 AI 味分析给出可数硬指标与问题清单', () => {
   const clean = analyzeWording('模型今天更新了。我先试了三个功能。第二个最有用。');
   assert.equal(clean.transitions.length, 0);
