@@ -98,3 +98,27 @@ test('整合只动今天之前的历史，今天的快照原样保留', () => {
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('批量快照接口按文章分组返回，limit 对每篇分别生效', () => {
+  const dataDir = mkdtempSync(resolve(tmpdir(), 'wechat-compact-batch-'));
+  try {
+    const output = runInDatabase(dataDir, `
+      const a = article('batch-a', '批量 A');
+      const b = article('batch-b', '批量 B');
+      save('2026-11-01T00:00:00.000Z', [{ ...a, metrics: reads(10) }, { ...b, metrics: reads(5) }]);
+      save('2026-11-01T04:00:00.000Z', [{ ...a, metrics: reads(20) }]);
+      const contents = store.wechatContents({ accountId });
+      const idA = contents.find(item => item.title === '批量 A').id;
+      const idB = contents.find(item => item.title === '批量 B').id;
+      const batch = store.wechatContentSnapshotsBatch([idA, idB, 'missing', idA], { limit: 1 });
+      assert.equal(batch.get(idA).length, 1, 'limit 按文章分别生效');
+      assert.equal(batch.get(idA)[0].metrics.find(metric => metric.name === '阅读次数').value, 20, '保留最新一条');
+      assert.equal(batch.get(idB).length, 1);
+      assert.equal(batch.get('missing').length, 0);
+      console.log('ok');
+    `);
+    assert.match(output, /ok/);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});

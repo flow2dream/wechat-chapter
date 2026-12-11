@@ -33,6 +33,9 @@ test('每日整合在凌晨目标时刻之前不触发，到点后触发一次',
   assert.equal(result.status, 'succeeded');
   assert.equal(result.deleted, 3);
   assert.equal(calls.length, 1);
+  // 只折叠 8 天前的历史，给 24h / 72h 归一口径留出小时级快照。
+  assert.equal(calls[0].before, '2026-12-02T16:15:00.000Z');
+  assert.equal(due.status().retainDays, 8);
   // 同一天再次 tick 不再重复整合。
   const again = await due.tick();
   assert.equal(again.skipped, true);

@@ -85,6 +85,11 @@ const apiBase = `http://127.0.0.1:${port}`;
 const publicBase = String(process.env.PUBLIC_BASE_URL || apiBase).replace(/\/$/, '');
 const dataDir = resolve(process.env.DATA_DIR ?? 'data');
 const appFrontend = createAppFrontendService({ dataDir, logger });
+const toEvolutionSnapshot = snapshot => ({
+  capturedAt: snapshot.capturedAt,
+  reads: latestMetricValue(snapshot.metrics, 'reads'),
+  readers: latestMetricValue(snapshot.metrics, 'readers'),
+});
 const articleEvolution = createArticleEvolutionStore(dataDir, {
   listPublished: ({ days = 7, limit = 200 } = {}) => listWechatArticles(store, {
     pageType: 'published',
@@ -93,11 +98,12 @@ const articleEvolution = createArticleEvolutionStore(dataDir, {
     limit,
   }),
   // 发布后 24h / 72h 归一化阅读：用采集快照里最接近目标时刻的一条。
-  listSnapshots: (id, { limit = 200 } = {}) => store.wechatContentSnapshots(id, { limit }).map(snapshot => ({
-    capturedAt: snapshot.capturedAt,
-    reads: latestMetricValue(snapshot.metrics, 'reads'),
-    readers: latestMetricValue(snapshot.metrics, 'readers'),
-  })),
+  listSnapshots: (id, { limit = 200 } = {}) => store.wechatContentSnapshots(id, { limit }).map(toEvolutionSnapshot),
+  // 批量取快照，避免 GET 进化记忆时逐篇查询。
+  listSnapshotsBatch: (ids, { limit = 200 } = {}) => {
+    const batches = store.wechatContentSnapshotsBatch(ids, { limit });
+    return new Map([...batches].map(([id, list]) => [id, list.map(toEvolutionSnapshot)]));
+  },
 });
 const auth = createAuthService({
   dataDir,
@@ -782,10 +788,12 @@ app.put('/api/wechat/evolution/features', (request, response) => {
 // 假设台账：按 id 或同维度同 claim 合并。
 app.put('/api/wechat/evolution/hypotheses', (request, response) => {
   try {
-    const hypotheses = articleEvolution.saveHypotheses(request.body?.hypotheses ?? request.body?.items);
-    return response.json({ ok: true, hypotheses });
+    articleEvolution.saveHypotheses(request.body?.hypotheses ?? request.body?.items);
+    // 回带 cohortEvidence：前端整表替换后仍能展示 AI 研判。
+    return response.json({ ok: true, hypotheses: articleEvolution.getMemory().hypotheses });
   } catch (error) {
-    return response.status(400).json({ error: error.message, code: error.code ?? '' });
+    const status = error.code === 'HYPOTHESIS_NOT_FOUND' ? 404 : 400;
+    return response.status(status).json({ error: error.message, code: error.code ?? '' });
   }
 });
 
