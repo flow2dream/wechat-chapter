@@ -128,6 +128,14 @@ function mergeWechatMetrics(previous = [], incoming = [], previousCapturedAt = '
   return [...metrics.values()];
 }
 
+// 快照整合以公众号后台同时区（Asia/Shanghai）的自然日为单位分桶。
+const snapshotTimeZone = 'Asia/Shanghai';
+function snapshotLocalDay(value, timeZone = snapshotTimeZone) {
+  const time = new Date(value);
+  if (!Number.isFinite(time.getTime())) return '';
+  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(time);
+}
+
 function mergeWechatContent(previous, incoming) {
   const next = { ...previous };
   const isNewer = !previous.capturedAt || incoming.capturedAt >= previous.capturedAt;
@@ -465,6 +473,61 @@ export const store = {
         };
       });
     return aggregateWechatDays(records);
+  },
+  /**
+   * 采集快照按天整合（防止快照表随每小时采集无限增长）。
+   * 对 cutoff 日之前的快照，按「文章 + 自然日」折叠：保留当天最后一条（当天最终累计读数），
+   * 把当天其余快照的指标合并进来后淘汰。天级趋势本来就只取每天最后一条，整合后口径不变；
+   * 已是每天一条的历史不会被再次改动（幂等）。cutoff 默认是今天，即只整合今天之前的历史。
+   */
+  compactWechatSnapshots({ before = null, timeZone = snapshotTimeZone } = {}) {
+    const cutoffDay = snapshotLocalDay(before ?? new Date(), timeZone);
+    if (!cutoffDay) return { scanned: 0, kept: 0, deleted: 0, days: 0, cutoffDay: null };
+    const rows = db.prepare(`SELECT id, content_id, data, captured_at
+      FROM wechat_content_snapshots ORDER BY content_id, captured_at, created_at`).all();
+    const byContent = new Map();
+    for (const row of rows) {
+      const day = snapshotLocalDay(row.captured_at, timeZone);
+      if (!day || day >= cutoffDay) continue;
+      const byDay = byContent.get(row.content_id) ?? new Map();
+      const bucket = byDay.get(day) ?? [];
+      bucket.push(row);
+      byDay.set(day, bucket);
+      byContent.set(row.content_id, byDay);
+    }
+    const updates = [];
+    const drop = [];
+    let kept = 0;
+    let days = 0;
+    for (const byDay of byContent.values()) {
+      for (const bucket of byDay.values()) {
+        if (bucket.length < 2) continue;
+        let merged = null;
+        for (const row of bucket) {
+          const entry = { ...JSON.parse(row.data), capturedAt: row.captured_at };
+          merged = merged ? mergeWechatContent(merged, entry) : entry;
+        }
+        const keeper = bucket[bucket.length - 1];
+        const { capturedAt, ...payload } = merged;
+        updates.push({ id: keeper.id, data: JSON.stringify(payload), capturedAt: capturedAt ?? keeper.captured_at });
+        for (const row of bucket.slice(0, -1)) drop.push(row.id);
+        kept += 1;
+        days += 1;
+      }
+    }
+    if (!updates.length) return { scanned: rows.length, kept: 0, deleted: 0, days: 0, cutoffDay };
+    const update = db.prepare('UPDATE wechat_content_snapshots SET data = ?, captured_at = ? WHERE id = ?');
+    const remove = db.prepare('DELETE FROM wechat_content_snapshots WHERE id = ?');
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const item of updates) update.run(item.data, item.capturedAt, item.id);
+      for (const id of drop) remove.run(id);
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+    return { scanned: rows.length, kept, deleted: drop.length, days, cutoffDay };
   },
   topicResearchRuns() { return db.prepare('SELECT data FROM topic_research ORDER BY created_at DESC LIMIT 30').all().map(row=>JSON.parse(row.data)); },
   saveTopicResearch(run) { db.prepare('INSERT OR REPLACE INTO topic_research (id,data,created_at) VALUES (?,?,?)').run(run.id,JSON.stringify(run),run.createdAt); return run; },
