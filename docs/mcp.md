@@ -193,7 +193,11 @@ npm start        # http://127.0.0.1:3001
 
 ### `wechat_save_predictions`
 
-参数：`predictions`（数组）。每条含 `dimension`（同特征维度）、`claim`（4–240 字，需包含维度取值）、`expectedLift`（默认 0.2=+20%）、`status`（`pending` / `confirmed` / `missed`）、`evidenceArticleIds`、`note`。写稿前登记本轮「预期→验证」，发布后服务端按 cohort 计算 lift 并在 `evaluation` 里给出建议；按 `id` 或同 `dimension` + 同 `claim` 合并。
+`predictions` 是数组。新预测需提供 `dimension` 和 `claim`。单篇预测在 `basis` 或原文写明 `24h` 或 `72h`，用 `expectedLift` 指定幅度，方向由原文确定。登记时可传正数 `baselineReads`，也可用原文的明确基准。两者均缺省时从至少三篇同口径快照的中位数取值。原始基准不会随近作滚动。相同判断用于另一篇稿件时设置 `newRound: true`。
+
+发布后用 `id` 和 `targetArticleId` 关联确认过的文章。`evidenceArticleIds` 只保存参考文章。单篇目标与自动计算的登记基准均采用距离目标时点不超过一小时的快照。`evaluation` 给出 `threshold`、`actualReads`、`ageHours`、`suggestedStatus` 和待定原因 `reason`。可单独传 `id` 和 `status` 确认结果。未指明时点且未关联稿件的历史预测保留分组比较。
+
+`wechat_get_evolution_memory` 的 `reviewComparison` 给出复盘时和当前分组口径、纳入篇数及基准。`cohorts.samples` 可按 `groups[].articleIds` 追溯样本。`coverage` 以所有近作为分母，`usableCoverage` 以本轮同口径样本为分母，剔除未标注、待定和其他。`hypotheses[].cohortEvidence` 给出主组及对照组各自中位数、篇数和文章 ID。差异仅描述相关性。
 
 ### `wechat_analyze_wording`
 

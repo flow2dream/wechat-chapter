@@ -115,6 +115,10 @@ test('批量快照接口按文章分组返回，limit 对每篇分别生效', ()
       assert.equal(batch.get(idA)[0].metrics.find(metric => metric.name === '阅读次数').value, 20, '保留最新一条');
       assert.equal(batch.get(idB).length, 1);
       assert.equal(batch.get('missing').length, 0);
+      const earlier = store.wechatEvolutionSnapshots([idA, idB], [{ id: idA, start: '2026-10-31T22:00:00.000Z', end: '2026-11-01T01:00:00.000Z' }]);
+      assert.equal(earlier.get(idA).length, 1);
+      assert.equal(earlier.get(idA)[0].metrics[0].value, 10);
+      assert.deepEqual(earlier.get(idB), []);
       console.log('ok');
     `);
     assert.match(output, /ok/);

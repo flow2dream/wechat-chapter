@@ -553,6 +553,21 @@ export const store = {
       .all(contentId, safeLimit)
       .map(row => ({ ...JSON.parse(row.data), capturedAt: row.captured_at, createdAt: row.created_at }));
   },
+  // 按发布后的观测窗口走 (content_id, captured_at) 索引，避免高频采集挤掉早期快照。
+  wechatEvolutionSnapshots(ids, windows) {
+    const batches = new Map(ids.map(id => [id, []]));
+    if (!windows.length) return batches;
+    const ranges = windows.map(() => '(?, ?, ?)').join(',');
+    const query = db.prepare(`WITH ranges(content_id, first_at, last_at) AS (VALUES ${ranges})
+      SELECT s.content_id, s.captured_at, s.data FROM ranges r
+      JOIN wechat_content_snapshots s ON s.content_id = r.content_id
+        AND s.captured_at BETWEEN r.first_at AND r.last_at
+      ORDER BY s.content_id, s.captured_at, s.created_at DESC, s.id DESC`);
+    for (const row of query.iterate(...windows.flatMap(({ id, start, end }) => [id, start, end]))) {
+      batches.get(row.content_id).push({ capturedAt: row.captured_at, metrics: JSON.parse(row.data).metrics });
+    }
+    return batches;
+  },
   // 批量版：一次查回多个文章的快照，避免进化记忆按篇调用造成的 N+1。
   wechatContentSnapshotsBatch(contentIds, { limit = 100 } = {}) {
     const ids = [...new Set((Array.isArray(contentIds) ? contentIds : []).map(id => String(id ?? '')).filter(Boolean))];

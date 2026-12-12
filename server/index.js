@@ -10,7 +10,7 @@ import { store } from './store.js';
 import { createLogger } from './app-logger.js';
 import { MAX_ITEMS, validateWechatSyncPayload } from './wechat-sync.js';
 import { backupDatabase, exportFilename } from './backup.js';
-import { listWechatArticles, wechatOverview, dailyTrend, wechatArticleDetail, wechatDump, latestMetricValue } from './wechat-data.js';
+import { listWechatArticles, wechatOverview, dailyTrend, wechatArticleDetail, wechatDump, latestMetricValue, toArticleCard } from './wechat-data.js';
 import { createMcpHttpHandler } from './mcp-http.js';
 import { mcpTools } from './mcp-tools.js';
 import { WechatPublisher } from './wechat-publisher.js';
@@ -91,6 +91,10 @@ const toEvolutionSnapshot = snapshot => ({
   readers: latestMetricValue(snapshot.metrics, 'readers'),
 });
 const articleEvolution = createArticleEvolutionStore(dataDir, {
+  getPublished: id => {
+    const row = store.wechatContentById(id);
+    return row?.pageType === 'published' ? toArticleCard(row) : null;
+  },
   listPublished: ({ days = 7, limit = 200 } = {}) => listWechatArticles(store, {
     pageType: 'published',
     sort: 'published',
@@ -100,8 +104,8 @@ const articleEvolution = createArticleEvolutionStore(dataDir, {
   // 发布后 24h / 72h 归一化阅读：用采集快照里最接近目标时刻的一条。
   listSnapshots: (id, { limit = 200 } = {}) => store.wechatContentSnapshots(id, { limit }).map(toEvolutionSnapshot),
   // 批量取快照，避免 GET 进化记忆时逐篇查询。
-  listSnapshotsBatch: (ids, { limit = 200 } = {}) => {
-    const batches = store.wechatContentSnapshotsBatch(ids, { limit });
+  listSnapshotsBatch: (ids, { windows }) => {
+    const batches = store.wechatEvolutionSnapshots(ids, windows);
     return new Map([...batches].map(([id, list]) => [id, list.map(toEvolutionSnapshot)]));
   },
 });
@@ -792,7 +796,8 @@ app.put('/api/wechat/evolution/hypotheses', (request, response) => {
   try {
     articleEvolution.saveHypotheses(request.body?.hypotheses ?? request.body?.items);
     // 回带 cohortEvidence：前端整表替换后仍能展示 AI 研判。
-    return response.json({ ok: true, hypotheses: articleEvolution.getMemory().hypotheses });
+    const { hypotheses, aiSuggestions } = articleEvolution.getMemory();
+    return response.json({ ok: true, hypotheses, aiSuggestions });
   } catch (error) {
     const status = error.code === 'HYPOTHESIS_NOT_FOUND' ? 404 : 400;
     return response.status(status).json({ error: error.message, code: error.code ?? '' });

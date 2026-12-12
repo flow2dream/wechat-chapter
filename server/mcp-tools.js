@@ -529,7 +529,7 @@ export const mcpTools = [
   },
   {
     name: 'wechat_get_evolution_memory',
-    description: '读取线上写稿记忆：publishedRecent（近作指标与对照基准按本机最近 7 天重算）、features（每篇的选题/角度/框架/开篇/结尾 + 标题句式 titleStyle / 配图 visual / 强调 emphasis）、cohorts（按维度分组的阅读中位与 lift，优先 24h/72h 归一化；featureCoverage 给出各维度打标覆盖率）、hypotheses（跨轮假设台账，每条带 cohortEvidence=AI 建议状态）、predictions（写前预测台账，每条带 evaluation=cohort 是否命中）、aiSuggestions / predictionSummary、standingRules（只遵守 status=active，AI 提议且证据充分的自动生效）、decisions（AI 自主决策日志）、latestAnalysis、evolutionLog（最近 12 轮措辞观察）。写稿前先调用。',
+    description: '写稿前读取线上记忆。publishedRecent 为近作，features 提供 8 维标签及人工修正记录。cohorts.samples 可与分组 articleIds 对照，usableCoverage 排除未细分样本。hypotheses[].cohortEvidence 列出主组与对照，predictions[].evaluation 按目标文章和登记基准核对，reason 说明为何待验证。reviewComparison 对照复盘时和当前基准。另含 aiSuggestions、predictionSummary、standingRules（只采用 active）、decisions、latestAnalysis 和最近 12 轮 evolutionLog。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     handler: async (_args, { request }) => okText(await request('GET', '/api/wechat/evolution')),
   },
@@ -657,7 +657,7 @@ export const mcpTools = [
             properties: {
               id: { type: 'string' },
               title: { type: 'string' },
-              topic: { type: 'string', description: '选题类型，如 模型发布 / 工具更新 / 开源项目 / 行业政策 / 案例复盘 / 方法效率 / 观点判断' },
+              topic: { type: 'string', description: '选题取 cohorts.taxonomy.topics 中的值。硬件与采购、平台规则、权限与默认值、办公集成和定价与账单分别统计。' },
               angle: { type: 'string', description: '切入角度，如 普通用户能用什么' },
               framework: { type: 'string', description: '框架，如 问题-方案-清单' },
               opening: { type: 'string', description: '开篇方式，如 具体冲突' },
@@ -707,7 +707,7 @@ export const mcpTools = [
   },
   {
     name: 'wechat_save_predictions',
-    description: '写入写前预测台账：写稿前登记一条可验证预测，例如「工具更新 24h 阅读高于基准 20%」。发布后服务端按 cohort 计算 lift，达到 expectedLift 判 confirmed、低于 0 判 missed，并在 evaluation 里给出建议；出结果后用同一工具把 status 改为 confirmed / missed。按 id 或同维度同 claim 合并。',
+    description: '写稿前登记 24h 或 72h 的单篇阅读预测并固定基准。发布后用 id 和 targetArticleId 关联文章，再看 evaluation。未到期或缺乏快照时保留 pending。evidenceArticleIds 仅记录参考文章。已有预测按 id 更新，相同判断用于另一篇时指定 newRound。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -719,12 +719,16 @@ export const mcpTools = [
               id: { type: 'string', description: '已有预测的 id；新预测留空' },
               dimension: { type: 'string', enum: ['topic', 'framework', 'angle', 'opening', 'ending', 'titleStyle', 'visual', 'emphasis'] },
               claim: { type: 'string', description: '4-240 字可验证判断，需包含维度取值，如「工具更新阅读更高」' },
-              expectedLift: { type: 'number', minimum: 0, maximum: 5, description: '预期相对基准的提升幅度，0.2=+20%，默认 0.2' },
+              expectedLift: { type: 'number', minimum: 0, maximum: 5, description: '幅度的绝对值，0.2 表示 20%，升降方向写在 claim 中' },
+              basis: { type: 'string', enum: ['24h', '72h'], description: '发布后观测时点。也可在 claim 里写明。' },
+              baselineReads: { type: 'number', exclusiveMinimum: 0, description: '登记时同一时间口径的阅读中位数。省略时从同口径至少 3 篇的读数计算。' },
+              targetArticleId: { type: 'string', description: '预测对应的本次已发表文章 ID。核实后按 id 补录，空字符串解除关联。' },
+              newRound: { type: 'boolean', description: '相同判断用于另一篇文章时另建一条预测' },
               status: { type: 'string', enum: ['pending', 'confirmed', 'missed'] },
               evidenceArticleIds: { type: 'array', items: { type: 'string' } },
               note: { type: 'string', description: '一句话说明这次预测的依据' },
             },
-            required: ['dimension', 'claim'],
+            anyOf: [{ required: ['id'] }, { required: ['dimension', 'claim'] }],
             additionalProperties: false,
           },
         },

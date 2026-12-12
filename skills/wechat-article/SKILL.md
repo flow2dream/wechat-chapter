@@ -199,12 +199,13 @@ description: >-
 
 | 步骤 | 动作 |
 | --- | --- |
-| 1 | 动笔前用 `wechat_save_predictions` 登记本轮预测：`{ dimension:"topic", claim:"工具更新 24h 阅读高于基准", expectedLift:0.2, note:"上轮 lift +15%" }`。claim 必须包含某个维度取值（选题 / 框架 / 标题句式等），服务端靠它匹配 cohort 分组 |
+| 1 | 动笔前用 `wechat_save_predictions` 登记本篇预测，例如 `{ dimension:"topic", claim:"工具更新 24h 阅读高于基准", basis:"24h", expectedLift:0.2 }`。记下返回的预测 id 和基准。另一篇沿用同一判断时加 `newRound:true`。发布后核对标题、发布时间，用预测 id 和本篇 `targetArticleId` 关联。未确认稿件时先保留待验证。 |
 | 2 | 下一篇发布后用 `wechat_get_evolution_memory` 看 `predictions[].evaluation`：`confirmed` 命中、`missed` 未中、`pending` 样本不足，已出结果的用 `wechat_save_predictions` 把 `status` 改成 `confirmed` / `missed`。**同步给刚发布的新文打标**：若本篇在 `publishedRecent` 中 `note` 为空（或 `cohorts.featureCoverage.missingNote > 0` / 进化页显示「AI 未打标」），立即用 `wechat_save_article_features` 按 `id` 或 `title` 写入本篇 `rationale` 已选定的 `topic` / `framework` / `angle` / `opening` / `ending` / `titleStyle` / `visual` / `emphasis`，`confidence: 1`；**不要留到下一轮** |
 | 3 | 提交前用 `wechat_analyze_wording` 自检正文：把返回的 `issues`（长句过多 / AI 过渡词 / hedging / 无强调）当修改清单；`aiSmell ≥ 50` 先改再提交 |
 
 - `hypotheses` 是跨轮「哪类更好」的规律台账；`predictions` 是「这一篇预期多少、发布后验证」的赌注。两者都要维护，别只做事后归因。
-- 预测的 `evaluation` 只是只读建议，最终 `status` 由 Agent（或人在进化页）确认。
+- 用 `reviewComparison` 核对历史复盘与当前基准。用 `cohortEvidence` 查看两组文章、各自篇数与中位数。不要用对照组相对全体的表现替主组作证。类别为“其他”、缺少对照或未满足时间条件时，保留待验证并说明原因。
+- 单篇预测按登记基准和对应文章的到期快照复核。`evaluation` 只提供建议，最终 `status` 需另行确认。`evidenceArticleIds` 是参考文章，不能自动当作本次预测的文章。
 - 发布后打标是「写完即落盘」的闭环：新文不打标，下一轮 cohort 就少一个样本，选题/框架判断会偏。`wechat_save_article_features` 写的是手动覆盖，不会被后续 `wechat_save_published_memory(fromLive)` 擦除
 
 ---

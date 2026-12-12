@@ -14,7 +14,8 @@
 - `latestAnalysis`：上一轮完整复盘。**先读它的选题归因、框架归因和假设台账**，再决定本轮选题与框架；措辞观察放最后。
 - `publishedRecent`：近作指标按本机最新采集刷新。`baseline.publishedCount` / `medianReads` / `medianLikes` 由服务端按最近 7 天重算。条目上的 `note` 是选题/框架归因的稳定标签，务必用固定格式。
 - `hypotheses` / `aiSuggestions`：跨轮假设台账；每条带 `cohortEvidence`（AI 按 cohort 给出的建议状态，只读参考），`aiSuggestions` 汇总有明确建议的 pending 数。
-- `predictions` / `predictionSummary`：写前预测台账；每条带 `evaluation`（cohort 判定 `confirmed` / `missed` / `pending`），`predictionSummary` 汇总命中与未中数量。`cohorts.featureCoverage` 给出各维度打标覆盖率，低于 50% 的维度不下结论。
+- `predictions` 和 `predictionSummary` 记录写前预测及待关联数量。先看 `evaluation.scope`，单篇只对照已确认目标文章的读数。`reviewComparison.changed` 为真时，说明当前分组口径、篇数或阅读中位数与复盘时不同，原文只代表保存时的判断。
+- 分组证据使用 `cohorts.samples` 和 `articleIds` 回查。先核对 `cohortEvidence.value` 与 `reference` 的方向，再看双方各自的中位数和篇数。每组至少三篇，全部近作打标率和同口径有效分类率都达到一半才可给出建议。对照不足时沿用 `reason`，勿将“其他”解释成一个题材。
 - `decisions`：AI 自主决策日志（自动生效的规则等），人可在进化记忆页「AI 决策」页撤回。
 
 ## 1. `wechat_save_published_memory`（覆盖写入 published-recent.json）
@@ -145,21 +146,19 @@
 
 ### 4.1 预测台账 `wechat_save_predictions`
 
-写稿前登记一条本轮的「预期 → 验证」，`claim` **必须包含某个维度取值**（选题 / 框架 / 标题句式等），服务端靠它匹配 cohort 分组：
+动笔前登记本篇的观测时点、阅读方向和预期幅度。若省略 `baselineReads`，服务端优先识别原文的明确基准，否则根据登记时至少三篇同口径快照计算中位数。将返回的预测 ID 记在本轮选题说明里。
 
 ```json
 {
   "predictions": [
-    { "dimension": "topic", "claim": "工具更新 24h 阅读高于基准", "expectedLift": 0.2, "note": "上轮 cohort lift +15%" }
+    { "dimension": "topic", "claim": "工具更新 24h 阅读高于基准", "basis": "24h", "expectedLift": 0.2 }
   ]
 }
 ```
 
-发布后调用 `wechat_get_evolution_memory`，看 `predictions[].evaluation.suggestedStatus`：
+发布后核对标题、发布时间及本轮选题说明，用 `wechat_save_predictions` 提交 `id` 和 `targetArticleId`。同类旧文章只能作为 `evidenceArticleIds`，不要据此猜测目标。另一篇沿用同一判断时加 `newRound: true`。
 
-- `confirmed`：lift 达到 `expectedLift`，命中；
-- `missed`：lift ≤ 0，未中；
-- `pending`：样本不足或落在中间区间，继续观察。
+再读取 `predictions[].evaluation`。先看 `threshold` 和 `dueAt`，到期后核对实际取样时刻 `ageHours` 与 `actualReads`。达到目标时建议 `confirmed`，未达到时建议 `missed`。未关联、未到期、缺基准或缺快照时保留 `pending`，并给出 `reason`。未注明观测时点且未关联文章的旧预测按分组比较。
 
 出结果后用同一工具把 `status` 改成 `confirmed` / `missed`（可只传 `id` + `status`）。`hypotheses` 记跨轮规律，`predictions` 记单篇赌注，两者都要维护。
 
