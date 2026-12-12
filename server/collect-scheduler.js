@@ -4,8 +4,8 @@ import { normalizeCollectionDays, normalizeCollectionLimit } from './wechat/coll
 
 const DEFAULT_INTERVAL_MINUTES = 60;
 const DEFAULT_PAGE_TYPE = 'published';
-/** 定时自动更新默认只刷新「最近 N 天发布」的文章。 */
-export const DEFAULT_COLLECT_DAYS = 3;
+/** 最近四个自然日包含发布满 72 小时的时刻。 */
+export const DEFAULT_COLLECT_DAYS = 4;
 
 function timestamp(now) {
   return now().toISOString();

@@ -287,7 +287,7 @@ test('旧的单行进化日志在读取时收成最近 12 节', () => {
     assert.equal(/旧1(?!\d)/.test(memory.evolutionLog), false);
     assert.match(memory.evolutionLog, /旧13/);
     const disk = readFileSync(join(dir, 'article-evolution', 'evolution-log.md'), 'utf8');
-    assert.equal(disk, memory.evolutionLog);
+    assert.equal(disk, `${lines.join('\n')}\n`, '只读预览不覆盖旧日志');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -345,7 +345,7 @@ test('points 生成的日志使用当前近作中位数，重复保存不追加'
       latestAnalysis: '# 复盘',
       points: ['只有一条'],
       apply: '落实',
-    }), /恰好 3 条/);
+    }), /近作标题/);
     assert.match(store.getMemory().latestAnalysis, /同一分钟重试/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -634,21 +634,21 @@ test('全局记忆长期保留，重复的措辞观察会被拒绝', () => {
   const dir = mkdtempSync(join(tmpdir(), 'wechat-evolution-rules-'));
   try {
     const store = createArticleEvolutionStore(dir, { now: () => FIXED_NOW });
-    // AI 为主：Agent 提议 + 证据来源（连续出现）+ 默认置信 0.6 → 自动生效，不等人确认。
+    // 文字说明和置信度不代替作者确认。
     const auto = store.addStandingRule({
       text: '少用「这意味着」「不难发现」这类先下判断的句子',
       source: 'repeated',
       sourceNote: '连续三篇开篇',
       propose: true,
     });
-    assert.equal(auto.status, 'active');
-    assert.equal(auto.autoActive, true);
+    assert.equal(auto.status, 'proposed');
+    assert.equal(auto.autoActive, false);
     assert.equal(auto.promotedBy, 'agent');
-    assert.ok(auto.promotedAt);
+    assert.equal(auto.promotedAt, null);
     assert.ok(auto.decisionId);
     const afterAuto = store.getMemory();
-    assert.equal(afterAuto.standingRules[0].status, 'active');
-    assert.equal(afterAuto.decisions[0].action, 'auto_active');
+    assert.equal(afterAuto.standingRules[0].status, 'proposed');
+    assert.equal(afterAuto.decisions[0].action, 'proposed');
     assert.equal(afterAuto.decisions[0].actor, 'ai');
     const human = store.addStandingRule({ text: '开篇第一句写带主体和时间的事实', source: 'human' });
     assert.equal(human.status, 'active');
@@ -699,10 +699,15 @@ test('Agent 低置信提议保持待确认，人工撤回 AI 自动生效的规�
     assert.equal(weak.status, 'proposed');
     assert.equal(weak.autoActive, false);
     assert.equal(store.getMemory().decisions[0].action, 'proposed');
-    // 拒稿来源 + 默认置信 0.6 → 自动生效。
-    const auto = store.addStandingRule({ text: '不要在正文出现制作说明', source: 'rejection', sourceNote: '拒稿：含 AI 生成字样', propose: true });
-    assert.equal(auto.status, 'active');
-    assert.equal(auto.autoActive, true);
+    const auto = store.addStandingRule({ text: '不要在正文出现制作说明', source: 'rejection', sourceNote: '拒稿：含 AI 生成字样', propose: true, confidence: 1 });
+    assert.equal(auto.status, 'proposed');
+    assert.equal(auto.autoActive, false);
+    // 兼容旧库中已经生效的提议，保留原始决定并允许撤回。
+    const old = store.getMemory();
+    Object.assign(old.standingRules[0], { autoActive: true, status: 'active' });
+    old.decisions[0].action = 'auto_active';
+    writeFileSync(join(store.root(), 'standing-rules.json'), JSON.stringify({ rules: old.standingRules }));
+    writeFileSync(join(store.root(), 'decisions.json'), JSON.stringify({ decisions: old.decisions }));
     // 人工一键撤回 → 规则被停用，原决策标为已覆盖，并多一条 human 覆盖记录。
     const before = store.getMemory();
     const decision = before.decisions.find(item => item.action === 'auto_active');

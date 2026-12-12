@@ -7,6 +7,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSyn
 import { join } from 'node:path';
 import { publicationCutoff } from '../src/wechat-range.js';
 import { assessGroup, assessPrediction, basisInClaim, cohortSnapshot, explicitBaseline, matchSnapshot, reviewComparison, snapshotWindows } from './evolution-evidence.js';
+import { createEvolutionHistory } from './evolution-history.js';
+import { articleStats, describeSubmission, evidenceTrack, forecastMetrics, overlaps, roundEvidence, submissionIndex, taskForSubmission, writingAdvice } from './evolution-learning.js';
 
 const MAX_ANALYSIS = 80_000;
 const MAX_LOG_ENTRIES = 12;
@@ -24,23 +26,17 @@ const MAX_LIVE_DAYS = 3650;
 // 向 listPublished 多取一些（按发布时间倒序），客户端再按时间窗裁剪，避免高频账号漏篇。
 const LIVE_FETCH_LIMIT = 200;
 // 结构化特征（选题/角度/框架/开篇/结尾）与 cohort 统计。
-const MAX_FEATURES = 200;
 const MAX_FEATURE_VALUE = 60;
-const MAX_HYPOTHESES = 60;
 const MAX_HYPOTHESIS_CLAIM = 240;
 const MIN_COHORT_SIZE = 3;
 // AI 自主决策日志：规则自动生效 / 假设自动研判 / 人工覆盖都会留痕，供人在「AI 决策」页回看与撤回。
-const MAX_DECISIONS = 100;
 const MAX_DECISION_SUMMARY = 160;
-// Agent 提议规则时，置信度达到该值即视为证据充分，自动生效（AI 决策）；低于则保持 proposed 等人确认。
-const RULE_AUTO_ACTIVE_MIN_CONFIDENCE = 0.6;
 // 特征维度：选题/角度/框架/开篇/结尾，加上三条可量化结构特征（标题句式 / 图文 / 强调）。
 // 搜的是「结构底线」而不是句子：它们能客观统计，能进 cohort 验证「带图是否真的涨阅读」。
 const FEATURE_DIMENSIONS = ['topic', 'angle', 'framework', 'opening', 'ending', 'titleStyle', 'visual', 'emphasis'];
 const HYPOTHESIS_DIMENSIONS = new Set([...FEATURE_DIMENSIONS, 'wording']);
 const HYPOTHESIS_STATUSES = new Set(['pending', 'supported', 'rejected']);
 // 写前预测分为单篇定时验证和旧版分组预测。相关证据只作为建议。
-const MAX_PREDICTIONS = 60;
 const MAX_PREDICTION_CLAIM = 240;
 const PREDICTION_STATUSES = new Set(['pending', 'confirmed', 'missed']);
 const DEFAULT_EXPECTED_LIFT = 0.2;
@@ -226,8 +222,8 @@ function readText(path, fallback = '') {
 
 function readJson(path, fallback) {
   if (!existsSync(path)) return fallback;
-  try { return JSON.parse(readFileSync(path, 'utf8')); }
-  catch { return fallback; }
+  // 解析异常时中止读改写，避免用空台账覆盖原文件。
+  return JSON.parse(readFileSync(path, 'utf8'));
 }
 
 function clipText(value, max) {
@@ -416,7 +412,7 @@ const CONTRACT_OBSERVATION = [
 
 function parseWordingPoint(raw) {
   const text = String(raw ?? '').replace(/\s+/g, ' ').trim().replace(/^\d+[.、)\]]\s*/, '');
-  if (!text) return { error: 'points 需要恰好 3 条非空措辞观察' };
+  if (!text) return { error: '请移除空白观察，没有新发现可传空数组' };
   if (text.length > MAX_POINT) return { error: '一条措辞观察请控制在 360 字以内，并保留《标题》和「原文」' };
   const title = text.match(/《([^》]{1,80})》/);
   const quote = text.match(/[「“"]([^」”"]{4,160})[」”"]/);
@@ -588,7 +584,7 @@ function renderLog(entries) {
 }
 
 function normalizePoints(points, rules) {
-  if (!Array.isArray(points) || points.length !== 3) return null;
+  if (!Array.isArray(points) || points.length > 3) return null;
   return assertWordingPoints(points, rules);
 }
 
@@ -644,7 +640,7 @@ function isFilledValue(value) {
   return Boolean(text) && text !== '待定';
 }
 
-function normalizeFeatureInput(raw = {}) {
+function normalizeFeatureInput(raw = {}, actor = 'manual') {
   const feature = {
     id: String(raw.id ?? '').trim().slice(0, 160),
     title: String(raw.title ?? '').trim().slice(0, 160),
@@ -657,7 +653,9 @@ function normalizeFeatureInput(raw = {}) {
   feature.confidence = confidence == null
     ? Math.round((filled / FEATURE_DIMENSIONS.length) * 100) / 100
     : Math.min(1, Math.max(0, confidence));
-  feature.source = 'manual';
+  feature.sources = Object.fromEntries(FEATURE_DIMENSIONS.filter(key => feature[key]).map(key =>
+    [key, raw.sources?.[key] === 'agent' ? 'agent' : actor]));
+  feature.source = actor;
   return feature;
 }
 
@@ -702,7 +700,7 @@ function buildCohort(rows, dimension, allRows = rows) {
         reason,
       };
     })
-    .sort((left, right) => (right.medianReads ?? -1) - (left.medianReads ?? -1));
+    .sort((left, right) => Number(right.reliable) - Number(left.reliable) || (right.medianReads ?? -1) - (left.medianReads ?? -1));
   return {
     dimension,
     baseline,
@@ -719,29 +717,40 @@ function buildCohort(rows, dimension, allRows = rows) {
 }
 
 /** 同一轮 cohort 只用一个指标口径：优先全员 24h，其次 72h，不足再用累计。 */
-function pickCohortBasis(rows) {
+function pickCohortBasis(rows, selected) {
   const candidates = ['24h', '72h', 'total'].map(basis => ({
     basis,
-    rows: rows.filter(row => row.basis === basis && Number.isFinite(row.metric)),
+    rows: basis === 'total' ? rows.filter(row => row.basis === 'total' && Number.isFinite(row.metric))
+      : rows.filter(row => row.observations[basis]?.precise).map(row => ({ ...row, metric: row.observations[basis].value })),
   }));
+  if (selected === '24h' || selected === '72h') return candidates.find(c => c.basis === selected);
   const ready = candidates.find(candidate => candidate.rows.length >= MIN_COHORT_SIZE);
   if (ready) return ready;
   return candidates.reduce((best, candidate) =>
     candidate.rows.length > best.rows.length ? candidate : best);
 }
 
-function buildCohortReport(rows) {
-  const { basis, rows: cohortRows } = pickCohortBasis(rows);
+function buildCohortReport(rows, selected) {
+  const { basis, rows: cohortRows } = pickCohortBasis(rows, selected);
   const dimensions = {};
   for (const dimension of FEATURE_DIMENSIONS) dimensions[dimension] = buildCohort(cohortRows, dimension, rows);
   const byDimension = {};
   for (const dimension of FEATURE_DIMENSIONS) byDimension[dimension] = dimensions[dimension].coverage;
+  const windows = Object.fromEntries(['24h', '72h'].map(key => {
+    const due = rows.filter(row => row.due[key]).length;
+    const precise = rows.filter(row => row.observations[key]?.precise).length;
+    const approximate = rows.filter(row => row.observations[key]?.precise === false).length;
+    return [key, { due, precise, approximate, missing: due - precise - approximate }];
+  }));
   return {
+    windows, overlaps: overlaps(dimensions),
     metric: 'reads@24h > 72h > total',
     basis,
     basisCount: cohortRows.length,
     samples: cohortRows.map(row => ({
       id: row.item.id, title: row.item.title, reads: row.metric,
+      tags: Object.fromEntries(FEATURE_DIMENSIONS.map(key => [key, row.features[key] || ''])),
+      capturedAt: row.observations[basis]?.capturedAt ?? null, snapshotId: row.observations[basis]?.snapshotId ?? null,
       ageHours: row.observations[basis]?.ageHours ?? null,
     })),
     taxonomy: {
@@ -757,8 +766,8 @@ function buildCohortReport(rows) {
     coverage: {
       total: rows.length,
       featured: rows.filter(row => row.featureCount > 0).length,
-      at24h: rows.filter(row => row.basis === '24h').length,
-      at72h: rows.filter(row => row.basis === '72h').length,
+      at24h: windows['24h'].precise,
+      at72h: windows['72h'].precise,
       totalFallback: rows.filter(row => row.basis === 'total').length,
       unknown: rows.filter(row => row.basis === 'unknown').length,
     },
@@ -773,12 +782,13 @@ function buildCohortReport(rows) {
 }
 
 function buildPredictionSummary(predictions) {
-  const pending = predictions.filter(item => item.status === 'pending');
+  const pending = predictions.filter(item => item.status === 'pending' && item.submission?.status !== 'rejected' && !item.evaluation.frozenAt);
   const withSuggestion = pending.filter(item =>
     item.evaluation && item.evaluation.suggestedStatus && item.evaluation.suggestedStatus !== 'pending');
   return {
+    metrics: forecastMetrics(predictions),
     pendingCount: pending.length,
-    unlinkedCount: pending.filter(item => item.basis && !item.targetArticleId).length,
+    unlinkedCount: pending.filter(item => item.basis && !item.targetArticleId && item.submission?.status !== 'pending').length,
     confirmedCount: predictions.filter(item => item.status === 'confirmed').length,
     missedCount: predictions.filter(item => item.status === 'missed').length,
     suggestedCount: withSuggestion.length,
@@ -885,6 +895,25 @@ function normalizeDecision(raw = {}) {
   };
 }
 
+function comparisonFields(raw, dimension) {
+  const fields = {};
+  for (const [key, values] of Object.entries({ subject: LABELS[dimension] ?? [], reference: [...(LABELS[dimension] ?? []), 'baseline'],
+    metric: ['reads', 'openRate', 'shares', 'favorites', 'likes', 'readers'], basis: ['24h', '72h'], operator: ['gt', 'gte', 'lt', 'lte'] })) {
+    if (raw[key] == null || raw[key] === '') continue;
+    if (raw[key] === '其他' || !values.includes(raw[key])) throw evolutionError(`假设比较条件无效 ${key}`);
+    fields[key] = raw[key];
+  }
+  if (fields.subject && fields.subject === fields.reference) throw evolutionError('主组和对照组不能相同');
+  const implied = basisInClaim(raw.claim);
+  if (implied && fields.basis && implied !== fields.basis) throw evolutionError('观测时点与原文不一致，请另建假设');
+  if (raw.minLift != null && raw.minLift !== '') {
+    const value = finiteNumber(raw.minLift);
+    if (value == null || value < 0 || value > (['gte','lte'].includes(fields.operator) ? 1 : 5)) throw evolutionError('请检查最小差异或允许偏差');
+    fields.minLift = value;
+  }
+  return fields;
+}
+
 function normalizeHypothesis(raw = {}) {
   const claim = String(raw.claim ?? raw.text ?? '').replace(/\s+/g, ' ').trim();
   if (claim.length < 4 || claim.length > MAX_HYPOTHESIS_CLAIM) {
@@ -904,6 +933,7 @@ function normalizeHypothesis(raw = {}) {
     evidenceArticleIds: evidence,
     confidence: confidence == null ? 0.5 : Math.min(1, Math.max(0, confidence)),
     nextCheckAt: raw.nextCheckAt == null ? null : String(raw.nextCheckAt),
+    ...comparisonFields(raw, dimension),
   };
 }
 
@@ -933,6 +963,9 @@ function normalizePrediction(raw = {}) {
     status,
     basis,
     targetArticleId: String(raw.targetArticleId ?? '').trim().slice(0, 160),
+    taskId: String(raw.taskId || raw.id || randomUUID()).slice(0, 160),
+    baselineSamples: Array.isArray(raw.baselineSamples) ? raw.baselineSamples : [],
+    reason: clipText(raw.reason, 240),
     baselineReads: baselineReads > 0 ? baselineReads : null,
     baselineSource: !(baselineReads > 0) ? null : raw.baselineSource || (declared != null ? 'claim' : 'manual'),
     expectedLift: expectedLift == null ? DEFAULT_EXPECTED_LIFT : Math.min(5, Math.max(0, expectedLift)),
@@ -948,19 +981,24 @@ function normalizePrediction(raw = {}) {
  *   listPublished?: (opts?: { days?: number, limit?: number }) => { items?: object[] },
  *   getPublished?: (id: string) => object | null,
  *   listSnapshots?: (id: string, opts?: { limit?: number }) => object[],
- *   listSnapshotsBatch?: (ids: string[], opts?: { limit?: number }) => Map<string, object[]>,
+ *   listSnapshotsBatch?: (ids: string[], opts?: { limit?: number, windows?: object[] }) => Map<string, object[]>,
+ *   listSubmissions?: () => object[],
+ *   getSubmission?: (id: string) => object | null,
  *   now?: () => number,
  * }} [options]
  *   listPublished 应返回 pageType=published、按 publishedAt 降序的文章卡片（含最新指标）；
  *   会再按 days 时间窗在客户端裁剪，listPublished 是否支持 days 不影响最终结果。
  *   listSnapshotsBatch 可选：一次取回多个文章的采集快照，避免逐篇查询的 N+1。
  */
-export function createArticleEvolutionStore(dataDir, { listPublished, getPublished, listSnapshots, listSnapshotsBatch, now } = {}) {
+export function createArticleEvolutionStore(dataDir, { listPublished, getPublished, listSnapshots, listSnapshotsBatch, listSubmissions = () => [], getSubmission, now } = {}) {
   const nowMs = () => {
     try { return Number(now?.()) || Date.now(); }
     catch { return Date.now(); }
   };
   const root = () => ensureDir(join(dataDir, 'article-evolution'));
+  const history = createEvolutionHistory(root, nowMs);
+  const submissionContext = input => input?.predictionIds || input?.predictionId || input?.hypothesisIds
+    ? taskForSubmission(input, readPredictions(), readHypotheses(), listSubmissions()) : null;
   const publishedPath = () => join(root(), 'published-recent.json');
   const analysisPath = () => join(root(), 'latest-analysis.md');
   const contextPath = () => join(root(), 'latest-analysis-context.json');
@@ -1010,10 +1048,8 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
         limit: Math.max(1, Math.min(LIVE_FETCH_LIMIT, Number(limit) || LIVE_FETCH_LIMIT)),
       });
       const cards = Array.isArray(result?.items) ? result.items : [];
-      return cards.filter(card => inWindow(card, cutoff)).slice(0, MAX_ITEMS);
-    } catch {
-      return [];
-    }
+      return cards.filter(card => inWindow(card, cutoff)).slice(0, windowDays > DEFAULT_LIVE_DAYS ? LIVE_FETCH_LIMIT : MAX_ITEMS);
+    } catch (error) { throw evolutionError(`读取近作失败，已保留原始记录。${error.message}`); }
   }
 
   /** 按 id（优先）或 title 去重，保留先出现的一条。 */
@@ -1036,13 +1072,13 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
   function refreshItemsWithLive(items, { days = DEFAULT_LIVE_DAYS } = {}) {
     const normalized = (Array.isArray(items) ? items : []).map(normalizeItem);
     const cards = liveCards({ days });
-    if (!cards.length) return uniqueItems(normalized).slice(0, MAX_ITEMS);
+    if (!cards.length) return listPublished ? [] : uniqueItems(normalized).slice(0, MAX_ITEMS);
     const titles = uniqueTitles(cards);
     return cards.map(card => {
       const id = String(card?.id ?? '').trim();
       const title = String(card?.title ?? '').trim();
       const matched = (id && normalized.find(item => item.id === id))
-        || (titles.has(title) && normalized.find(item => item.title === title));
+        || (titles.has(title) && normalized.find(item => !item.id && item.title === title));
       return cardToItem(card, matched?.note ?? '');
     }).slice(0, MAX_ITEMS);
   }
@@ -1080,7 +1116,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
     for (const raw of notes) {
       const item = normalizeItem(raw);
       if (item.id) noteById.set(item.id, item.note);
-      if (titles.has(item.title)) noteByTitle.set(item.title, item.note);
+      if (!item.id && titles.has(item.title)) noteByTitle.set(item.title, item.note);
     }
     const items = cards.map(card => {
       const id = String(card?.id ?? '').trim();
@@ -1149,7 +1185,6 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
   function readEvolutionLog() {
     const raw = readText(logPath(), '');
     const text = renderLog(splitLogEntries(raw).slice(-MAX_LOG_ENTRIES));
-    if (text !== raw && existsSync(logPath())) writeTextAtomic(logPath(), text);
     return text;
   }
 
@@ -1164,6 +1199,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
         status: RULE_STATUSES.has(rule?.status) ? rule.status : 'active',
         source: RULE_SOURCES.has(rule?.source) ? rule.source : 'human',
         sourceNote: String(rule?.sourceNote ?? '').slice(0, MAX_SOURCE_NOTE),
+        evidence: rule?.evidence ?? null,
         confidence: confidence == null ? 1 : Math.min(1, Math.max(0, confidence)),
         // AI 自动生效的规则会带这些标记，方便在 UI 上展示「AI 决策」并允许人工撤回。
         autoActive: Boolean(rule?.autoActive),
@@ -1189,8 +1225,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
     const list = Array.isArray(stored?.decisions) ? stored.decisions : [];
     return list
       .map(raw => { try { return normalizeDecision(raw); } catch { return null; } })
-      .filter(Boolean)
-      .slice(0, MAX_DECISIONS);
+      .filter(Boolean);
   }
 
   function writeDecisions(decisions) {
@@ -1202,7 +1237,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
   function appendDecision(input = {}) {
     const stamp = new Date(nowMs()).toISOString();
     const decision = normalizeDecision({ ...input, createdAt: input.createdAt ?? stamp });
-    const next = [decision, ...readDecisions()].slice(0, MAX_DECISIONS);
+    const next = [decision, ...readDecisions()];
     writeDecisions(next);
     return decision;
   }
@@ -1224,18 +1259,12 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
       overrides: decisionId,
       createdAt: new Date(nowMs()).toISOString(),
     });
-    writeDecisions([override, ...list].slice(0, MAX_DECISIONS));
+    writeDecisions([override, ...list]);
     return override;
   }
 
-  /**
-   * 新增一条全局记忆。AI 为主：
-   * - 人直接添加（source=human，非 propose）→ 立即 active。
-   * - Agent 提议（propose=true，source=rejection/repeated）且置信度达标 → 自动 active（AI 决策），
-   *   写入决策日志；人不认可时在页面停用/删除即覆盖。
-   * - 置信度不足的提议 → 保持 proposed，等人确认（仍记一条决策）。
-   */
-  function addStandingRule({ text, source = 'human', sourceNote = '', propose = false, confidence } = {}) {
+  // 只有人工偏好直接生效。拒稿和独立复盘都保留引用，置信度不能代替证据。
+  function addStandingRule({ text, source = 'human', sourceNote = '', propose = false, confidence, rejectionId, hypothesisId } = {}) {
     const body = String(text ?? '').replace(/\s+/g, ' ').trim();
     if (body.length < 4) throw evolutionError('全局记忆至少写 4 个字，并写成可以对照正文检查的句子', 'INVALID_EVOLUTION');
     if (body.length > MAX_RULE_TEXT) throw evolutionError('一条全局记忆请控制在 200 字以内', 'INVALID_EVOLUTION');
@@ -1253,9 +1282,13 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
     const confidenceValue = rawConfidence == null
       ? (origin === 'human' ? 1 : 0.6)
       : Math.min(1, Math.max(0, rawConfidence));
-    // 证据来源 + 置信度达标 → AI 自动生效，不再等人确认。
-    const autoActive = Boolean(propose && origin !== 'human' && confidenceValue >= RULE_AUTO_ACTIVE_MIN_CONFIDENCE);
-    const status = autoActive ? 'active' : (propose ? 'proposed' : 'active');
+    const rejected = origin === 'rejection' && rejectionId && getSubmission?.(String(rejectionId));
+    const hypothesis = origin === 'repeated' && hypothesisId && getMemory().hypotheses.find(h => h.id === hypothesisId);
+    const evidence = rejected?.status === 'rejected' && rejected.reviewNote?.trim()
+      ? { rejectionId: rejected.id, reason: clipText(rejected.reviewNote, MAX_SOURCE_NOTE) }
+      : hypothesis ? { hypothesisId, rounds: hypothesis.track.rounds, level: hypothesis.track.level } : null;
+    propose = Boolean(propose || origin !== 'human');
+    const status = propose ? 'proposed' : 'active';
     const now = new Date(nowMs()).toISOString();
     const rule = {
       id: randomUUID(),
@@ -1264,44 +1297,26 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
       source: origin,
       sourceNote: String(sourceNote ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_SOURCE_NOTE),
       confidence: confidenceValue,
-      autoActive,
-      // 只要不是人工直接添加，都是 Agent 发起（含证据不足、待确认的提议），
-      // 这样 UI 能标出「AI 提议」，确认 / 删除时也能追溯回原决策。
-      promotedBy: autoActive || propose ? 'agent' : (origin === 'human' ? 'human' : null),
-      promotedAt: autoActive ? now : null,
+      autoActive: false, evidence,
+      promotedBy: propose ? 'agent' : 'human',
+      promotedAt: propose ? null : now,
       decisionId: null,
       createdAt: now,
       updatedAt: now,
     };
     const next = [rule, ...rules];
-    writeStandingRules(next);
-    if (autoActive) {
-      const decision = appendDecision({
-        type: 'rule',
-        action: 'auto_active',
-        actor: 'ai',
-        target: { kind: 'rule', id: rule.id, label: body },
-        summary: `AI 自动生效全局记忆：${body}`,
-        evidence: { source: origin, sourceNote: rule.sourceNote, confidence: confidenceValue },
-      });
-      rule.decisionId = decision.id;
-      const index = next.findIndex(item => item.id === rule.id);
-      next[index] = { ...rule };
-      writeStandingRules(next);
-    } else if (propose) {
+    if (propose) {
       const decision = appendDecision({
         type: 'rule',
         action: 'proposed',
         actor: 'ai',
         target: { kind: 'rule', id: rule.id, label: body },
         summary: `AI 提议全局记忆（置信 ${Math.round(confidenceValue * 100)}%，待确认）：${body}`,
-        evidence: { source: origin, sourceNote: rule.sourceNote, confidence: confidenceValue },
+        evidence: { source: origin, sourceNote: rule.sourceNote, confidence: confidenceValue, ...evidence },
       });
       rule.decisionId = decision.id;
-      const index = next.findIndex(item => item.id === rule.id);
-      next[index] = { ...rule };
-      writeStandingRules(next);
     }
+    writeStandingRules(next);
     return rule;
   }
 
@@ -1329,6 +1344,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
       // 人工确认 AI 提议（proposed → active）→ 记一条人工确认决策。
       // 用 decisionId 判定来源，兼容早期 promotedBy 为空的历史数据。
       if (current.status === 'proposed' && patch.status === 'active' && current.decisionId) {
+        next.promotedAt = next.updatedAt;
         appendDecision({
           type: 'rule', action: 'confirmed', actor,
           target: { kind: 'rule', id: current.id, label: current.text },
@@ -1362,7 +1378,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
   }
 
   /** 手写/纠正结构化特征：按 id 或 title 合并，未传的维度保留已有值。 */
-  function saveArticleFeatures(items) {
+  function saveArticleFeatures(items, actor = 'manual') {
     if (!Array.isArray(items)) throw evolutionError('features 需要 items 数组', 'INVALID_EVOLUTION');
     const stamp = new Date(nowMs()).toISOString();
     const existing = readFeatureOverrides()
@@ -1372,36 +1388,37 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
       .filter(Boolean);
     const merged = [...existing];
     for (const raw of items) {
-      const feature = normalizeFeatureInput(raw);
+      const feature = normalizeFeatureInput({ ...raw, sources: null }, actor);
       const index = merged.findIndex(item => feature.id ? item.id === feature.id : !item.id && item.title === feature.title);
       if (index < 0) {
         merged.unshift({ ...feature, updatedAt: stamp });
         continue;
       }
       const current = merged[index];
-      const next = { ...current };
+      const next = { ...current, sources: { ...current.sources } };
       for (const key of FEATURE_DIMENSIONS) {
-        if (raw[key] === null) next[key] = '';
-        else if (feature[key]) next[key] = feature[key];
+        if (actor === 'agent' && current.sources[key] === 'manual') continue;
+        if (raw[key] === null) { next[key] = ''; delete next.sources[key]; }
+        else if (feature[key]) { next[key] = feature[key]; next.sources[key] = actor; }
       }
       next.id = feature.id || current.id;
       next.title = feature.title || current.title;
       const confidence = finiteNumber(raw.confidence);
-      if (confidence != null) next.confidence = Math.min(1, Math.max(0, confidence));
-      next.source = 'manual';
+      if (confidence != null && actor !== 'agent') next.confidence = Math.min(1, Math.max(0, confidence));
+      next.source = actor;
       next.updatedAt = stamp;
       merged.splice(index, 1);
       merged.unshift(next);
     }
     const normalized = merged.filter(item => FEATURE_DIMENSIONS.some(key => item[key]))
-      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))).slice(0, MAX_FEATURES);
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
     writeJsonAtomic(featuresPath(), { items: normalized, updatedAt: stamp });
     notifyChange('features');
     return normalized;
   }
 
   /** 把近作条目合并成「条目 + 结构化特征」；note 解析为主，手写特征覆盖。 */
-  function buildFeatures(items) {
+  function buildFeatures(items, drafts) {
     const overrides = readFeatureOverrides();
     const byId = new Map();
     const byTitle = new Map();
@@ -1414,11 +1431,27 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
     }
     return (Array.isArray(items) ? items : []).map(item => {
       const parsed = parseNoteFeatures(item?.note);
+      const draft = drafts.get(item.id);
+      const stats = articleStats(item.title, draft?.article.content);
+      const sources = Object.fromEntries(FEATURE_DIMENSIONS.filter(key => parsed[key]).map(key => [key, 'note']));
+      if (!parsed.titleStyle && item.title) {
+        const inferred = canonicalTitleStyle(item.title);
+        parsed.titleStyle = inferred === '其他' ? '直述式' : inferred;
+        sources.titleStyle = 'title';
+      }
+      if (stats.images != null && !parsed.visual) {
+        parsed.visual = canonicalVisual(`${stats.images}张`);
+        sources.visual = 'draft';
+      }
+      if (stats.emphasisCount != null && !parsed.emphasis) {
+        parsed.emphasis = canonicalEmphasis(`${stats.emphasisCount}处`);
+        sources.emphasis = 'draft';
+      }
       const override = byId.get(String(item?.id ?? '')) || byTitle.get(String(item?.title ?? ''));
       const merged = { ...parsed };
       if (override) {
         for (const key of FEATURE_DIMENSIONS) {
-          if (override[key]) merged[key] = override[key];
+          if (override[key]) { merged[key] = override[key]; sources[key] = override.sources[key]; }
         }
       }
       const filled = FEATURE_DIMENSIONS.filter(key => isFilledValue(merged[key])).length;
@@ -1426,18 +1459,19 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
         id: String(item?.id ?? '').trim(),
         title: String(item?.title ?? '').trim(),
         note: String(item?.note ?? '').trim(),
-        inferred: parsed,
+        inferred: parsed, sources, stats,
         overriddenFields: FEATURE_DIMENSIONS.filter(key => Boolean(override?.[key])),
         ...merged,
         confidence: override ? override.confidence : Math.round((filled / FEATURE_DIMENSIONS.length) * 100) / 100,
-        source: override ? 'manual' : (filled ? 'note' : 'none'),
+        source: override ? (Object.values(override.sources).includes('manual') ? 'manual' : 'agent')
+          : !filled ? 'none' : item.note ? 'note' : 'extracted',
       };
     });
   }
 
-  function buildMetricRows(items) {
+  function buildMetricRows(items, drafts = new Map()) {
     const clock = nowMs();
-    const features = buildFeatures(items);
+    const features = buildFeatures(items, drafts);
     // 一次批量取回所有文章的采集快照，避免每篇一次查询（最多 50 次/GET）。
     let snapshotBatches = null;
     if (typeof listSnapshotsBatch === 'function') {
@@ -1462,12 +1496,14 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
         '24h': matchSnapshot(snapshots, item.publishedAt, '24h', clock),
         '72h': matchSnapshot(snapshots, item.publishedAt, '72h', clock),
       };
-      const basis = observations['24h'] ? '24h' : observations['72h'] ? '72h' : readCount(item) != null ? 'total' : 'unknown';
+      const basis = observations['24h']?.precise ? '24h' : observations['72h']?.precise ? '72h'
+        : readCount(item) != null && !observations['24h'] && !observations['72h'] ? 'total' : 'unknown';
       return {
         item,
         features: feature,
         featureCount: FEATURE_DIMENSIONS.filter(key => isFilledValue(feature[key])).length,
         observations,
+        due: { '24h': clock >= Date.parse(item.publishedAt) + 86400000, '72h': clock >= Date.parse(item.publishedAt) + 259200000 },
         metric: observations[basis]?.value ?? readCount(item),
         basis,
       };
@@ -1485,13 +1521,14 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
         createdAt: raw?.createdAt ? String(raw.createdAt) : null,
         updatedAt: raw?.updatedAt ? String(raw.updatedAt) : null,
       };
-    }).filter(Boolean).slice(0, MAX_HYPOTHESES);
+    }).filter(Boolean);
   }
 
   /** 按 id 或同维度同 claim 合并；新条目补 createdAt，旧条目只更新状态与证据。 */
   function saveHypotheses(items) {
     if (!Array.isArray(items)) throw evolutionError('hypotheses 需要数组', 'INVALID_EVOLUTION');
     const map = new Map(readHypotheses().map(hypothesis => [hypothesis.id, hypothesis]));
+    const previous = new Map(map);
     const stamp = new Date(nowMs()).toISOString();
     for (const raw of items) {
       const rawId = String(raw?.id ?? '').trim();
@@ -1519,16 +1556,14 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
       if (raw?.text !== undefined && raw?.claim === undefined) mergedRaw.claim = raw.text;
       const merged = normalizeHypothesis(mergedRaw);
       map.set(target.id, {
-        ...target,
         ...merged,
         id: target.id,
         createdAt: target.createdAt || stamp,
         updatedAt: stamp,
       });
     }
-    const next = [...map.values()]
-      .sort((left, right) => String(right.updatedAt || '').localeCompare(String(left.updatedAt || '')))
-      .slice(0, MAX_HYPOTHESES);
+    const next = [...map.values()].sort((left, right) => String(right.updatedAt || '').localeCompare(String(left.updatedAt || '')));
+    history.record('hypothesis', next.filter(h => h !== previous.get(h.id)).map(h => ({ ...h, previous: previous.get(h.id) || null })));
     writeJsonAtomic(hypothesesPath(), { hypotheses: next, updatedAt: stamp });
     notifyChange('hypotheses');
     return next;
@@ -1556,20 +1591,25 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
         createdAt: raw?.createdAt ? String(raw.createdAt) : null,
         updatedAt: raw?.updatedAt ? String(raw.updatedAt) : null,
       };
-    }).filter(Boolean).slice(0, MAX_PREDICTIONS);
+    }).filter(Boolean);
   }
 
   // 新建时固定同口径中位数。旧记录只读取其原文中的基准，不拿今天的数据补写历史。
   function timedBaseline(basis, rows) {
-    const values = rows.map(row => row.observations[basis]).filter(sample => sample && sample.diff <= 3_600_000).map(sample => sample.value);
-    if (values.length < MIN_COHORT_SIZE) return null;
-    return median(values) || null;
+    const samples = rows.filter(row => row.observations[basis]?.precise).map(row => {
+      const sample = row.observations[basis];
+      return { id: row.item.id, reads: sample.value, capturedAt: sample.capturedAt, snapshotId: sample.snapshotId };
+    });
+    const baseline = samples.length >= MIN_COHORT_SIZE ? median(samples.map(s => s.reads)) || null : null;
+    return { baseline, samples };
   }
 
   /** 按 id 或同维度同 claim 合并；状态明确改成 confirmed/missed 时补 resolvedAt。 */
-  function savePredictions(items) {
+  function savePredictions(items, actor = 'human') {
     if (!Array.isArray(items)) throw evolutionError('predictions 需要数组', 'INVALID_EVOLUTION');
     const map = new Map(readPredictions().map(prediction => [prediction.id, prediction]));
+    const original = new Map(map);
+    const index = submissionIndex(listSubmissions());
     let referenceRows;
     const stamp = new Date(nowMs()).toISOString();
     for (const raw of items) {
@@ -1581,7 +1621,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
         if (rawId) throw evolutionError('没有这条预测', 'PREDICTION_NOT_FOUND');
         const claimText = String(raw?.claim ?? raw?.text ?? '').trim();
         if (!claimText) throw evolutionError('更新预测需要 id，或提供 dimension + claim', 'INVALID_EVOLUTION');
-        normalized = normalizePrediction(raw);
+        normalized = normalizePrediction({ ...raw, baselineSamples: [], baselineSource: null, taskId: randomUUID() });
         target = raw.newRound ? null : [...map.values()].find(prediction =>
           prediction.dimension === normalized.dimension
           && compactComparable(prediction.claim) === compactComparable(normalized.claim)) || null;
@@ -1589,7 +1629,9 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
       if (!target) {
         if (normalized.basis && normalized.baselineReads == null && explicitBaseline(normalized.claim) == null && !normalized.targetArticleId) {
           referenceRows ??= buildMetricRows(withLiveRefresh(readJson(publishedPath(), null))?.items ?? []);
-          normalized.baselineReads = timedBaseline(normalized.basis, referenceRows);
+          const { baseline, samples } = timedBaseline(normalized.basis, referenceRows);
+          normalized.baselineReads = baseline;
+          normalized.baselineSamples = baseline ? samples : [];
           if (normalized.baselineReads != null) normalized.baselineSource = 'registration';
         }
         map.set(normalized.id, {
@@ -1604,7 +1646,8 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
       for (const [key, value] of Object.entries(raw ?? {})) {
         if (value !== undefined) patch[key] = value;
       }
-      const mergedRaw = { ...target, ...patch, id: target.id };
+      const mergedRaw = { ...target, ...patch, id: target.id, taskId: target.taskId,
+        baselineSamples: target.baselineSamples, baselineSource: target.baselineSource };
       if (raw?.text !== undefined && raw?.claim === undefined) mergedRaw.claim = raw.text;
       if (target.basis && target.status !== 'pending' && raw.targetArticleId !== undefined && raw.targetArticleId !== target.targetArticleId) {
         throw evolutionError('先将预测退回待验证再更改关联');
@@ -1612,6 +1655,8 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
       if (target.basis && mergedRaw.claim !== target.claim) throw evolutionError('已登记的预测内容不能更改，请另建预测');
       if (target.basis && raw.expectedLift !== undefined && finiteNumber(raw.expectedLift) !== target.expectedLift) throw evolutionError('已登记的预测幅度不能更改，请另建预测');
       if (target.basis && mergedRaw.basis !== target.basis) throw evolutionError('已登记的预测口径不能更改，请另建预测');
+      if (target.basis && target.baselineReads == null && raw.baselineReads != null) throw evolutionError('登记时没有基准，不能事后补设目标');
+      if (target.basis && mergedRaw.dimension !== target.dimension) throw evolutionError('已登记的预测维度不能更改');
       if (raw.baselineReads != null && target.baselineReads != null && Number(raw.baselineReads) !== target.baselineReads) {
         throw evolutionError('已登记的预测基准不能更改，请另建预测');
       }
@@ -1629,10 +1674,43 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
         updatedAt: stamp,
       });
     }
-    const next = [...map.values()]
-      .sort((left, right) => String(right.updatedAt || '').localeCompare(String(left.updatedAt || '')))
-      .slice(0, MAX_PREDICTIONS);
+    const updates = [...map.values()].filter(p => p !== original.get(p.id));
+    const shared = new Map();
+    for (const p of updates) {
+      const before = original.get(p.id);
+      if (p.targetArticleId === (before?.targetArticleId ?? '')) continue;
+      const submission = index.get(p.id);
+      if (p.targetArticleId) {
+        if (submission && submission.status !== 'uploaded') throw evolutionError('投稿尚未入草稿或已拒绝，不能绑定发表记录');
+        const card = getPublished ? getPublished(p.targetArticleId) : withLiveRefresh(readJson(publishedPath(), null))?.items.find(row => row.id === p.targetArticleId);
+        if (!card || !Number.isFinite(Date.parse(card.publishedAt)) || Date.parse(card.publishedAt) < Date.parse(p.createdAt)
+          || Date.parse(card.publishedAt) > nowMs() || Date.parse(card.publishedAt) < Date.parse(submission?.uploadedAt)) {
+          throw evolutionError('请核对发表记录与预测登记、上传时间');
+        }
+      }
+      if (submission) {
+        if (shared.has(submission.id) && shared.get(submission.id) !== p.targetArticleId) throw evolutionError('同一投稿的预测需关联同一篇文章');
+        shared.set(submission.id, p.targetArticleId);
+      }
+    }
+    for (const [id, p] of map) {
+      const s = index.get(id);
+      if (!s || !shared.has(s.id) || shared.get(s.id) === p.targetArticleId) continue;
+      if (p.status !== 'pending') throw evolutionError('同一投稿已有确认结果，请先退回待验证');
+      map.set(id, { ...p, targetArticleId: shared.get(s.id), updatedAt: stamp });
+    }
+    const owners = new Map();
+    for (const p of map.values()) {
+      const s = index.get(p.id);
+      if (!s || !p.targetArticleId) continue;
+      if (owners.has(p.targetArticleId) && owners.get(p.targetArticleId) !== s.id) throw evolutionError('文章已关联另一篇投稿，请核对');
+      owners.set(p.targetArticleId, s.id);
+    }
+    const next = [...map.values()].sort((left, right) => String(right.updatedAt || '').localeCompare(String(left.updatedAt || '')));
+    history.record('prediction', next.filter(p => p !== original.get(p.id)).map(p => ({ id: p.id, actor, status: p.status,
+      targetArticleId: p.targetArticleId, previous: original.get(p.id)?.targetArticleId || null, reason: p.reason })));
     writeJsonAtomic(predictionsPath(), { predictions: next, updatedAt: stamp });
+    if (updates.some(p => p.targetArticleId)) history.pinResults(getMemory().predictions);
     notifyChange('predictions');
     return next;
   }
@@ -1646,20 +1724,35 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
     return { id, deleted: true };
   }
 
-  function resolvePrediction(id, status) {
+  function resolvePrediction(id, status, reason) {
     if (!PREDICTION_STATUSES.has(status)) throw evolutionError('预测状态只能是 pending / confirmed / missed', 'INVALID_EVOLUTION');
-    return savePredictions([{ id, status }]).find(prediction => prediction.id === id) || null;
+    return savePredictions([{ id, status, reason }]).find(prediction => prediction.id === id) || null;
   }
 
-  function getMemory() {
+  function getMemory({ days, basis, topic = '' } = {}) {
     const diskPublished = readJson(publishedPath(), null);
     const published = withLiveRefresh(diskPublished);
     const standingRules = readStandingRules();
     const items = published?.items ?? [];
     const savedPredictions = readPredictions();
+    const submissions = submissionIndex(listSubmissions());
+    const drafts = new Map();
+    for (const prediction of savedPredictions) {
+      const draft = submissions.get(prediction.id);
+      if (prediction.targetArticleId && draft?.status === 'uploaded') drafts.set(prediction.targetArticleId, draft);
+    }
+    const validationDays = [7, 30, 90].includes(Number(days)) ? Number(days) : published?.windowDays || 7;
+    const validation = validationDays !== published?.windowDays && listPublished ? liveCards({ days: validationDays }) : items;
+    const previous = validation === items ? new Map() : history.articles(validation.map(item => item.id));
+    const sampleItems = validation === items ? items : validation.map(item =>
+      cardToItem(item, items.find(row => row.id === item.id)?.note ?? previous.get(item.id)?.note ?? ''));
     // 单篇预测可能跨过近作时间窗。补取指定文章，不让它们混入本轮基准。
     const recentIds = new Set(items.map(item => item.id));
     const extras = [];
+    for (const item of sampleItems) {
+      if (!recentIds.has(item.id)) extras.push(item);
+      recentIds.add(item.id);
+    }
     if (getPublished) {
       for (const id of new Set(savedPredictions.map(item => item.targetArticleId).filter(Boolean))) {
         if (recentIds.has(id)) continue;
@@ -1667,21 +1760,45 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
         if (article) extras.push(cardToItem(article));
       }
     }
-    const allRows = buildMetricRows([...items, ...extras]);
+    const allRows = buildMetricRows([...items, ...extras], drafts);
     const rows = allRows.slice(0, items.length);
     const observations = new Map(allRows.map(row => [row.item.id, row]));
-    const cohorts = buildCohortReport(rows);
+    const sampleRows = sampleItems === items ? rows : sampleItems.map(item => observations.get(item.id)).filter(Boolean);
+    const cohorts = buildCohortReport(sampleRows, basis);
+    cohorts.days = validationDays;
+    cohorts.truncated = sampleItems.length >= (validationDays > 7 ? LIVE_FETCH_LIMIT : MAX_ITEMS);
     const latestAnalysis = readText(analysisPath(), '');
     const context = readJson(contextPath(), null);
     const snapshot = context?.digest === analysisDigest(latestAnalysis) ? context.snapshot : null;
-    const hypotheses = readHypotheses().map(hypothesis => ({
-      ...hypothesis,
-      cohortEvidence: assessGroup(hypothesis, cohorts),
-    }));
-    const predictions = savedPredictions.map(prediction => ({
-      ...prediction,
-      evaluation: assessPrediction(prediction, cohorts, observations, nowMs()),
-    }));
+    const reviews = history.reviews();
+    const reports = new Map([[cohorts.basis, cohorts]]);
+    const hypotheses = readHypotheses().map(hypothesis => {
+      const window = hypothesis.basis || basisInClaim(hypothesis.claim) || cohorts.basis;
+      if (!reports.has(window)) reports.set(window, buildCohortReport(sampleRows, window));
+      const report = reports.get(window);
+      const ev = assessGroup(hypothesis, report);
+      const track = evidenceTrack(hypothesis, ev, reviews, nowMs());
+      if (ev.blocker === 'rounds' && track.repeated && ev.roundVerdict === 'supported') {
+        ev.suggestedStatus = 'supported';
+        ev.reason = '已有独立样本重复支持，请核对当前适用范围。';
+      }
+      return { ...hypothesis, track, cohortEvidence: ev };
+    });
+    const frozen = history.results();
+    const predictions = savedPredictions.map(prediction => {
+      const submission = describeSubmission(submissions.get(prediction.id), items, prediction);
+      const key = JSON.stringify([prediction.id, prediction.targetArticleId]);
+      const evaluation = frozen.get(key) ?? assessPrediction(prediction, cohorts, observations, nowMs());
+      const target = observations.get(prediction.targetArticleId)?.item;
+      const dueAt = target && prediction.basis ? Date.parse(target.publishedAt) + parseInt(prediction.basis, 10) * 3600000 : NaN;
+      evaluation.due = nowMs() >= (Date.parse(evaluation.dueAt) || dueAt);
+      if (submission && submission.status !== 'uploaded') {
+        evaluation.reliable = false;
+        evaluation.suggestedStatus = 'pending';
+        evaluation.reason = submission.status === 'rejected' ? '稿件已拒绝，不计入预测结果。' : '投稿尚未通过审核。';
+      }
+      return { ...prediction, submission, evaluation };
+    });
     return {
       path: 'DATA_DIR/article-evolution',
       publishedRecent: published,
@@ -1690,7 +1807,10 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
       reviewComparison: reviewComparison(latestAnalysis, snapshot, cohorts),
       evolutionLog: readEvolutionLog(),
       evolutionLogLimit: MAX_LOG_ENTRIES,
-      features: rows.map(row => row.features),
+      features: rows.map(row => ({ ...row.features, observations: row.observations })),
+      samplesByBasis: Object.fromEntries([...reports].map(([key, report]) => [key, report.samples])),
+      reviews: reviews.map(({ id, createdAt, snapshot }) => ({ id, createdAt, snapshot })),
+      advice: writingAdvice(hypotheses, predictions, standingRules, topic),
       cohorts,
       hypotheses,
       aiSuggestions: buildAiSuggestions(hypotheses),
@@ -1708,6 +1828,20 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
         decisions: fileMtimeIso(decisionsPath()),
       },
     };
+  }
+
+  function articleProfile(id) {
+    const stored = history.articles([id]).get(id);
+    const live = getPublished?.(id);
+    const recent = readJson(publishedPath(), null)?.items?.find(row => row.id === id);
+    const article = live ? cardToItem(live, recent?.note ?? stored?.note) : recent ?? stored;
+    if (!article) return null;
+    const memory = getMemory();
+    const predictions = memory.predictions.filter(p => p.targetArticleId === id);
+    const submissions = submissionIndex(listSubmissions());
+    const draft = predictions.map(p => submissions.get(p.id)).find(s => s?.status === 'uploaded');
+    const [row] = buildMetricRows([article], new Map([[id, draft]]));
+    return { article, features: row.features, observations: row.observations, predictions, reviews: history.articleReviews(id) };
   }
 
   /** 从「AI 决策」页一键撤回：按决策类型执行对应的回退动作，并把原决策标为已覆盖。 */
@@ -1762,6 +1896,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
         liveRefreshedAt: new Date(nowMs()).toISOString(),
       });
     }
+    history.saveArticles([...(readJson(publishedPath(), null)?.items || []), ...payload.items]);
     writeJsonAtomic(publishedPath(), payload);
     rememberLiveRefresh(payload.items, payload.liveRefreshedAt);
     notifyChange('publishedRecent');
@@ -1777,21 +1912,44 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
       notes: existing.items || [],
       source: 'live:after-collect',
     });
-    if (!payload) return null;
+    if (!payload) {
+      if (readPredictions().some(p => p.targetArticleId)) history.pinResults(getMemory().predictions);
+      return null;
+    }
+    history.saveArticles([...(existing.items || []), ...payload.items]);
     writeJsonAtomic(publishedPath(), payload);
     rememberLiveRefresh(payload.items, payload.liveRefreshedAt);
+    if (readPredictions().some(p => p.targetArticleId)) history.pinResults(getMemory().predictions);
     notifyChange('publishedRecent');
     return payload;
   }
 
-  function saveLatestAnalysis(markdown) {
+  function saveLatestAnalysis(markdown, { points = [], apply = '', newReview = false, days, basis } = {}) {
     const text = clipText(markdown, MAX_ANALYSIS).trim();
     if (!text) throw evolutionError('latest-analysis 不能为空', 'INVALID_EVOLUTION');
     const existing = readText(analysisPath(), '');
-    if (existing.trim() !== text) {
-      const items = withLiveRefresh(readJson(publishedPath(), null))?.items ?? [];
-      const snapshot = cohortSnapshot(buildCohortReport(buildMetricRows(items)));
-      writeJsonAtomic(contextPath(), { digest: analysisDigest(text), snapshot: { ...snapshot, source: 'saved', at: new Date(nowMs()).toISOString() } });
+    const memory = getMemory({ days, basis });
+    if (existing.trim() && !memory.reviews.length) {
+      history.saveReview({ markdown: existing, digest: analysisDigest(existing), snapshot: memory.reviewComparison?.previous ?? null,
+        created: fileMtimeIso(analysisPath()), samples: [], evidence: [] });
+    }
+    if (existing.trim() !== text || newReview) {
+      const snapshot = { ...cohortSnapshot(memory.cohorts), days: memory.cohorts.days, source: 'saved', at: new Date(nowMs()).toISOString() };
+      const evidence = memory.hypotheses.map(h => roundEvidence(h, h.cohortEvidence, memory.samplesByBasis[h.cohortEvidence.basis]));
+      const wording = (points || []).map(point => {
+        const title = point.match(/《([^》]+)》/)?.[1];
+        const articles = memory.publishedRecent?.items.filter(item => item.title === title) || [];
+        const articleId = articles.length === 1 ? articles[0].id : null;
+        const submissionId = articleId && memory.predictions.find(p => p.targetArticleId === articleId && p.submission?.status === 'uploaded')?.submission?.id;
+        const quote = point.match(/[「“"]([^」”"]{4,160})[」”"]/)?.[1];
+        const content = submissionId ? getSubmission?.(submissionId)?.article?.content : null;
+        const verification = !content || !quote ? '待核对原文' : content.includes(quote) ? '已在投稿正文找到' : '投稿正文未找到，请核对发表版';
+        return { point, articleId, verification };
+      });
+      const digest = analysisDigest(text);
+      const reviewId = history.saveReview({ markdown: text, digest, snapshot, samples: memory.samplesByBasis,
+        evidence, wording: { items: wording, apply: clipText(apply, MAX_APPLY) } });
+      writeJsonAtomic(contextPath(), { digest, snapshot, reviewId });
     }
     writeTextAtomic(analysisPath(), `${text}\n`);
     notifyChange('latestAnalysis');
@@ -1822,7 +1980,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
     };
   }
 
-  function saveAnalysisBundle({ latestAnalysis, logEntry, points, apply, hypotheses } = {}) {
+  function saveAnalysisBundle({ latestAnalysis, logEntry, points, apply, hypotheses, days, basis } = {}) {
     const analysisText = clipText(latestAnalysis, MAX_ANALYSIS).trim();
     if (!analysisText) throw evolutionError('latest-analysis 不能为空', 'INVALID_EVOLUTION');
     if (hypotheses != null && !Array.isArray(hypotheses)) {
@@ -1831,9 +1989,9 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
     let entry;
     if (points != null) {
       const normalized = normalizePoints(points, readStandingRules());
-      if (!normalized) throw evolutionError('points 需要恰好 3 条措辞观察', 'INVALID_EVOLUTION');
+      if (!normalized) throw evolutionError('points 需要 0 到 3 条措辞观察', 'INVALID_EVOLUTION');
       const action = String(apply ?? '').replace(/\s+/g, ' ').trim();
-      if (!action) throw evolutionError('apply 不能为空：写明本轮如何把要点写进正文', 'INVALID_EVOLUTION');
+      if (normalized.length && !action) throw evolutionError('请写明本轮如何把观察写进正文', 'INVALID_EVOLUTION');
       const published = withLiveRefresh(readJson(publishedPath(), null));
       entry = renderStructuredEntry({
         points: normalized,
@@ -1844,7 +2002,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
       });
     } else {
       entry = String(logEntry ?? '');
-      if (!entry.trim()) throw evolutionError('进化日志需要恰好 3 条 points，或一段 logEntry', 'INVALID_EVOLUTION');
+      if (!entry.trim()) throw evolutionError('请传入 points 数组，没有新观察时传空数组', 'INVALID_EVOLUTION');
     }
     if (points != null && hypotheses == null) {
       const pending = readHypotheses().filter(hypothesis => hypothesis.status === 'pending');
@@ -1856,7 +2014,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
       }
     }
     const savedHypotheses = hypotheses == null ? null : saveHypotheses(hypotheses);
-    const analysis = saveLatestAnalysis(analysisText);
+    const analysis = saveLatestAnalysis(analysisText, { points: points ?? [], apply, days, basis, newReview: true });
     const log = appendEvolutionLog(entry);
     return { analysis, log, hypotheses: savedHypotheses, memory: getMemory() };
   }
@@ -1865,6 +2023,10 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
     root: () => root(),
     subscribe,
     getMemory,
+    submissionContext,
+    articleProfile,
+    review: history.review,
+    predictionChanges: id => history.changes('prediction', id),
     savePublishedRecent,
     refreshPublishedFromLive,
     saveLatestAnalysis,

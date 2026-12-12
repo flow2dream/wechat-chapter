@@ -126,6 +126,44 @@ test('draft API uploads Markdown, strips remote images, records and deletes the 
   });
 });
 
+test('MCP 写前登记与投稿共用任务，拒稿移出待办，规则提议附可查的拒稿原因', async () => {
+  await withDraftServer(async ({ base, draftBodies }) => {
+    const call = async (name, args) => {
+      const response = await fetch(`${base}/mcp`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+      });
+      const { result } = await response.json();
+      assert.equal(result.isError, false, result.content[0].text);
+      return JSON.parse(result.content[0].text);
+    };
+    const { predictions: [prediction] } = await call('wechat_save_predictions', {
+      predictions: [{ dimension: 'framework', claim: '本篇阅读高于基准', basis: '24h', baselineReads: 35 }],
+    });
+    const submission = await call('wechat_submit_draft', { title: '有写前计划的投稿', content: '正文内容',
+      cover: 'thumb-test', predictionIds: [prediction.id] });
+    assert.equal(submission.evolution.taskId, prediction.taskId);
+    const brief = await call('wechat_get_evolution_memory', { view: 'brief', days: 30, basis: '24h' });
+    assert.equal(brief.tasks[0].submission.status, 'pending');
+    assert.equal(brief.predictionSummary.unlinkedCount, 0);
+    const reject = await fetch(`${base}/api/wechat/submissions/${submission.submissionId}/reject`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ note: '缺少第一手材料' }),
+    });
+    assert.equal(reject.status, 200);
+    const after = await call('wechat_get_evolution_memory', { view: 'brief' });
+    assert.equal(after.tasks.length, 0);
+    assert.equal(after.predictionSummary.metrics.rejected, 1);
+    const { rule } = await call('wechat_propose_standing_rule', { text: '引用时请附一手材料', source: 'rejection', rejectionId: submission.submissionId, confidence: 1 });
+    assert.equal(rule.status, 'proposed');
+    assert.equal(rule.evidence.reason, '缺少第一手材料');
+    const { memory } = await call('wechat_save_evolution_analysis', { latestAnalysis: '暂未取得有效观测', points: [], apply: '', days: 30, basis: '72h' });
+    const review = await call('wechat_get_evolution_memory', { reviewId: memory.reviews[0].id });
+    assert.equal(review.snapshot.basis, '72h');
+    assert.equal(review.snapshot.days, 30);
+    assert.equal(draftBodies.length, 0);
+  });
+});
+
 test('HTTP MCP submits for review, then user approval writes the draft', async () => {
   await withDraftServer(async ({ base, draftBodies }) => {
     const submit = await (await fetch(`${base}/mcp`, {

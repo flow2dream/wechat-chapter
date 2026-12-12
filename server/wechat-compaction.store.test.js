@@ -78,6 +78,27 @@ test('按天整合只保留每篇当天最后一条，且天级统计口径不�
   }
 });
 
+test('按日整合后仍然能核验 24 和 72 小时的精确阅读，日末累计不覆盖旧值', t => {
+  const dir = mkdtempSync(resolve(tmpdir(), 'wechat-pins-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  runInDatabase(dir, `
+    const a = article('pinned', '保留精确读数');
+    for (const day of ['2026-10-31', '2026-11-02']) {
+      for (const [time,value] of [['07:50',0],['08:15',14],['13:00',55]]) {
+        save(day+'T'+time+':00.000Z', [{ ...a, metrics: reads(value) }]);
+      }
+    }
+    const id = store.wechatContents({accountId})[0].id;
+    const windows = ['2026-10-31','2026-11-02'].map(day => ({id, start:day+'T07:00:00.000Z',end:day+'T09:00:00.000Z'}));
+    const before = store.wechatEvolutionSnapshots([id],windows).get(id);
+    assert.equal(store.compactWechatSnapshots({before:'2026-11-09T00:00:00Z'}).deleted,4);
+    const after = store.wechatEvolutionSnapshots([id],windows).get(id);
+    assert.deepEqual(after,before.filter(row=>row.metrics[0].value===0));
+    assert.equal(after.length,2);
+    assert.equal(store.wechatSnapshotCount(),2);
+  `);
+});
+
 test('整合只动今天之前的历史，今天的快照原样保留', () => {
   const dataDir = mkdtempSync(resolve(tmpdir(), 'wechat-compact-today-'));
   try {

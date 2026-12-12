@@ -46,7 +46,7 @@ test('hourly scheduler runs the collector and records the saved item count', asy
   assert.equal(result.itemCount, 2);
   assert.equal(collector.calls.length, 1);
   assert.equal(collector.calls[0].pageType, 'published');
-  assert.equal(collector.calls[0].days, 3);
+  assert.equal(collector.calls[0].days, 4);
   assert.equal(collector.calls[0].limit, null);
   assert.equal(saved.length, 1);
   assert.equal(scheduler.status().lastRun.status, 'succeeded');

@@ -26,7 +26,10 @@ export default defineConfig(({ mode }) => {
       outDir: 'dist-app',
       emptyOutDir: true,
       rollupOptions: { input: resolve('app.html') },
-    } : undefined,
+    } : {
+      // 将复盘和写稿共用的 Markdown 渲染依赖单独缓存。
+      rollupOptions: { output: { manualChunks: { markdown: ['marked', 'dompurify'] } } },
+    },
     server: {
       port: 5173,
       proxy: { '/api': 'http://localhost:3001' },

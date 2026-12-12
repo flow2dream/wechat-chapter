@@ -1,4 +1,5 @@
-// 所有建议从采集读数重算。这里不写入状态，也不推断单篇预测对应的稿件。
+// 计算只读证据。宽窗口仅用于解释缺测，精确分组和预测均要求偏差不超过一小时。
+import { createHash } from 'node:crypto';
 const HOUR = 3_600_000;
 const BASIS = { '24h': 24, '72h': 72 };
 const MIN_LIFT = 0.1;
@@ -47,7 +48,8 @@ export function matchSnapshot(snapshots, publishedAt, basis, now) {
     if (!Number.isFinite(time) || time > now || time < published || !Number.isFinite(row.reads) || row.reads < 0) continue;
     const diff = Math.abs(time - target);
     if (diff > tolerance || (closest && (diff > closest.diff || (diff === closest.diff && time < closest.time)))) continue;
-    closest = { time, diff, value: row.reads, capturedAt: row.capturedAt, ageHours: Math.round((time - published) / 360000) / 10 };
+    closest = { time, diff, precise: diff <= HOUR, snapshotId: row.snapshotId || null,
+      value: row.reads, capturedAt: row.capturedAt, ageHours: Math.round((time - published) / 360000) / 10 };
   }
   return closest;
 }
@@ -95,17 +97,48 @@ function groupName(fragment, labels) {
 const pending = (data, reason) => ({ ...data, suggestedStatus: 'pending', confidence: null, reason });
 const relative = (value, base) => base > 0 ? Math.round((value - base) / base * 10_000) / 10_000 : null;
 
+const otherMetric = /收藏|点赞|转发|分享|点击率|打开率|阅读人数|更容易被点开|曝光量|完读率/;
+
+// 同类选题分别对照。各题等权，避免某个题材在一组占比更高而改变方向。
+function matchedTopics(samples, left, right, minimum) {
+  const subjects = new Set(left);
+  const peers = new Set(right);
+  const topics = new Map();
+  for (const sample of samples) {
+    const topic = sample.tags.topic;
+    if (!topic || ['其他', '待定'].includes(topic)) continue;
+    const pair = topics.get(topic) ?? { topic, left: [], right: [] };
+    if (subjects.has(sample.id)) pair.left.push(sample);
+    else if (peers.has(sample.id)) pair.right.push(sample);
+    topics.set(topic, pair);
+  }
+  const median = rows => {
+    const sorted = rows.map(row => row.reads).sort((a,b) => a - b);
+    return (sorted[Math.floor(sorted.length / 2)] + sorted[Math.floor((sorted.length - 1) / 2)]) / 2;
+  };
+  return [...topics.values()].filter(p => p.left.length && p.right.length).map(({ topic, left, right }) => ({
+    topic, count: left.length, referenceCount: right.length, medianReads: median(left), baseline: median(right),
+    articleIds: left.map(row => row.id), referenceArticleIds: right.map(row => row.id),
+    usable: left.length >= minimum && right.length >= minimum && median(right) > 0,
+  }));
+}
+
 export function assessGroup(entry, cohorts, { prediction = false } = {}) {
   const { claim, dimension, expectedLift } = entry;
   const dim = cohorts.dimensions[dimension];
-  const requested = basisInClaim(claim);
-  const direction = directionOf(claim.replace(/（[^（）]*）|\([^()]*\)/g, ''));
-  const data = { scope: 'group', dimension, basis: cohorts.basis, direction, expectedLift, reliable: false };
+  const requested = entry.basis || basisInClaim(claim);
+  const text = claim.replace(/（[^（）]*）|\([^()]*\)/g, '');
+  const operator = entry.operator || (/不低于|≥/.test(text) ? 'gte' : /不高于|≤/.test(text) ? 'lte' : '');
+  const direction = operator ? (operator.startsWith('g') ? 1 : -1) : directionOf(text);
+  const inclusive = ['gte', 'lte'].includes(operator);
+  const threshold = prediction ? expectedLift : (entry.minLift ?? (inclusive ? 0 : MIN_LIFT));
+  const data = { scope: 'group', dimension, basis: cohorts.basis, direction, expectedLift, reliable: false,
+    operator: operator || (direction === 1 ? 'gt' : direction === -1 ? 'lt' : ''), threshold, metric: entry.metric || 'reads' };
   if (!dim) return pending(data, '此维度需要人工复核。');
   const [subject, other] = splitClaim(claim);
-  const name = groupName(subject, dim.labels);
-  const vsGroup = Boolean(other && !/^(?:本号|全体|账号|整体|平均|本轮|同口径|近作|大盘)*(?:基准|中位|均值)/.test(other));
-  const control = vsGroup ? groupName(other, dim.labels) : '全组基准';
+  const name = entry.subject || groupName(subject, dim.labels);
+  const vsGroup = entry.reference ? entry.reference !== 'baseline' : Boolean(other && !/^(?:本号|全体|账号|整体|平均|本轮|同口径|近作|大盘)*(?:基准|中位|均值)/.test(other));
+  const control = vsGroup ? entry.reference || groupName(other, dim.labels) : '全组基准';
   const group = dim.groups.find(row => row.value === name);
   const peer = vsGroup && dim.groups.find(row => row.value === control);
   const baseline = vsGroup ? peer?.medianReads : dim.baseline;
@@ -117,24 +150,35 @@ export function assessGroup(entry, cohorts, { prediction = false } = {}) {
     lift: group ? relative(group.medianReads, baseline) : null,
   });
   if (requested && requested !== cohorts.basis) return pending({ ...data, lift: null }, `需要 ${requested} 快照，当前分组口径为 ${cohorts.basis === 'total' ? '累计' : cohorts.basis}。`);
-  if (/收藏|点赞|转发|分享|点击率|打开率|阅读人数|更容易被点开/.test(claim)) return pending(data, '当前统计的是阅读次数，无法验证这条判断所需的指标。');
+  if (data.metric !== 'reads' || otherMetric.test(claim)) return pending({ ...data, lift: null, blocker: 'metric' }, '缺少对应指标。阅读次数无法验证打开率或互动表现，请另立可测假设。');
   if (!name) return pending(data, '未识别出唯一的主组，请在判断中写明选题或标签名称。');
   if (!control || name === control) return pending(data, '请指定另一个明确的对照组，或写明与基准比较。');
   if (!direction) return pending(data, '未识别出明确的比较方向。');
   const small = [group?.count >= dim.minCohort ? null : `${name} ${data.count} 篇`,
     vsGroup && !(peer?.count >= dim.minCohort) ? `${control} ${data.referenceCount} 篇` : null].filter(Boolean);
-  if (small.length) return pending(data, `${small.join('、')}，每组至少需要 ${dim.minCohort} 篇。`);
+  data.missing = { subject: Math.max(0, dim.minCohort - data.count), reference: vsGroup ? Math.max(0, dim.minCohort - data.referenceCount) : 0 };
+  if (small.length) return pending({ ...data, blocker: 'samples' }, `${small.join('、')}，主组还需 ${data.missing.subject} 篇，对照还需 ${data.missing.reference} 篇。`);
   if (dim.coverage < 0.5 || dim.usableCoverage < 0.5) return pending(data, '打标覆盖或同口径有效分类不足一半，先补标。');
   if (!vsGroup && data.count === dim.classified) return pending(data, '已明确分类的样本都属于同一组，缺少可对照的文章。');
   if (data.lift == null) return pending(data, '对照读数缺失或为零，无法计算相对差异。');
+  let effect = (group.medianReads - baseline) / baseline;
+  if (dimension !== 'topic' && (vsGroup || cohorts.basis !== 'total')) {
+    data.matchedTopics = matchedTopics(cohorts.samples, data.articleIds, data.referenceArticleIds, dim.minCohort);
+    const usable = data.matchedTopics.filter(row => row.usable);
+    if (!usable.length) return pending({ ...data, blocker: 'match' }, '同类选题证据不足。至少一个相同选题下双方各需 3 篇且对照中位数大于零。');
+    const effects = usable.map(row => (row.medianReads - row.baseline) / row.baseline);
+    if (effects.some(x => x > 0) && effects.some(x => x < 0)) return pending(data, '不同选题下比较方向相反，请分开复核。');
+    effect = effects.reduce((sum, value) => sum + value, 0) / effects.length;
+    data.matchedLift = Math.round(effect * 10000) / 10000;
+  }
   data.reliable = true;
-  if (/稳定|连续多轮|长期|持续优于/.test(claim)) return pending(data, '这里只比较本轮数据，稳定性需要多轮复核。');
-  const delta = direction * (group.medianReads - baseline);
-  const threshold = prediction ? expectedLift : MIN_LIFT;
-  const matched = delta >= baseline * threshold - 1e-9;
-  const opposite = prediction ? delta <= 0 : delta <= -baseline * threshold + 1e-9;
+  const delta = direction * effect;
+  const matched = inclusive ? delta >= -threshold - 1e-9 : delta > 0 && delta >= threshold - 1e-9;
+  const opposite = inclusive ? !matched : prediction ? delta <= 0 : delta < 0 && delta <= -threshold + 1e-9;
   if (!matched && !opposite) return pending(data, `差异未达 ${Math.round(threshold * 100)}%，继续观察。`);
-  return { ...data, suggestedStatus: prediction ? (matched ? 'confirmed' : 'missed') : (matched ? 'supported' : 'rejected'), confidence: null };
+  const roundVerdict = matched ? 'supported' : 'rejected';
+  if (/稳定|连续多轮|长期|持续优于/.test(claim)) return pending({ ...data, roundVerdict, blocker: 'rounds' }, '稳定性需要不重复的多轮样本。');
+  return { ...data, roundVerdict, suggestedStatus: prediction ? (matched ? 'confirmed' : 'missed') : roundVerdict, confidence: null };
 }
 
 export function assessPrediction(prediction, cohorts, observations, now) {
@@ -144,7 +188,7 @@ export function assessPrediction(prediction, cohorts, observations, now) {
   const data = { scope: 'article', basis, direction, expectedLift, baseline: baselineReads, targetArticleId,
     baselineSource: prediction.baselineSource, reliable: false, lift: null };
   if (!basis) return pending(data, '需要指定 24h 或 72h。');
-  if (!direction || /收藏|点赞|分享|点击率|阅读人数/.test(claim)) return pending(data, '请明确阅读次数的变化方向。');
+  if (!direction || otherMetric.test(claim)) return pending(data, '请明确阅读次数的变化方向。');
   if (baselineReads > 0) {
     const threshold = baselineReads * (1 + direction * expectedLift);
     data.threshold = direction > 0 ? Math.ceil(threshold - 1e-9) : Math.floor(threshold + 1e-9);
@@ -166,12 +210,14 @@ export function assessPrediction(prediction, cohorts, observations, now) {
   if (!sample) return pending(data, `缺少 ${basis} 附近的阅读快照，保留待验证。`);
   if (sample.diff > HOUR) return pending(data, `最近快照在发布后 ${sample.ageHours} 小时，距离目标超过 1 小时，需人工复核。`);
   const hit = direction > 0 ? sample.value >= data.threshold : sample.value <= data.threshold;
-  return { ...data, actualReads: sample.value, capturedAt: sample.capturedAt, ageHours: sample.ageHours,
+  return { ...data, actualReads: sample.value, capturedAt: sample.capturedAt, ageHours: sample.ageHours, snapshotId: sample.snapshotId,
     reliable: true, lift: relative(sample.value, baselineReads), suggestedStatus: hit ? 'confirmed' : 'missed', confidence: null };
 }
 
 export function cohortSnapshot(cohorts) {
-  return { basis: cohorts.basis, count: cohorts.basisCount, baseline: cohorts.dimensions.topic.baseline };
+  const evidence = [...cohorts.samples].sort((a, b) => a.id.localeCompare(b.id));
+  return { basis: cohorts.basis, days: cohorts.days, count: cohorts.basisCount, baseline: cohorts.dimensions.topic.baseline,
+    fingerprint: createHash('sha256').update(JSON.stringify(evidence)).digest('hex') };
 }
 
 export function reviewComparison(markdown, saved, cohorts) {
@@ -184,5 +230,7 @@ export function reviewComparison(markdown, saved, cohorts) {
     const match = header?.match(/cohort\s*口径\s*(24h|72h|累计)[^\n]*?basisCount\s*[:：=]?\s*(\d+)[^\n]*?cohort\s*基准\s*[:：=]?\s*(\d+(?:\.\d+)?)/i);
     if (match) previous = { basis: match[1] === '累计' ? 'total' : match[1].toLowerCase(), count: Number(match[2]), baseline: Number(match[3]), source: 'markdown' };
   }
-  return { previous, current, changed: previous ? ['basis', 'count', 'baseline'].some(key => previous[key] !== current[key]) : null };
+  const changed = previous ? ['basis', 'count', 'baseline'].some(key => previous[key] !== current[key]) || Boolean(previous.days && previous.days !== current.days)
+    || Boolean(previous.fingerprint && previous.fingerprint !== current.fingerprint) : null;
+  return { previous, current, changed };
 }

@@ -17,7 +17,7 @@ import { WechatPublisher } from './wechat-publisher.js';
 import { uploadWechatDraft } from './draft-service.js';
 import { approveWechatSubmission, createWechatSubmission, deleteWechatSubmission, getWechatSubmission, listWechatSubmissions, rejectWechatSubmission, reopenWechatSubmission, updateWechatSubmission } from './draft-review.js';
 import { WechatBrowserCollector } from './wechat-browser.js';
-import { createCollectionScheduler } from './collect-scheduler.js';
+import { createCollectionScheduler, DEFAULT_COLLECT_DAYS } from './collect-scheduler.js';
 import { createDailyCompactionScheduler } from './compaction-scheduler.js';
 import { exportMigrationPackage, importMigrationPackage } from './migration.js';
 import { loadWechatCredentials, saveWechatCredentials } from './wechat-credentials.js';
@@ -86,11 +86,14 @@ const publicBase = String(process.env.PUBLIC_BASE_URL || apiBase).replace(/\/$/,
 const dataDir = resolve(process.env.DATA_DIR ?? 'data');
 const appFrontend = createAppFrontendService({ dataDir, logger });
 const toEvolutionSnapshot = snapshot => ({
+  snapshotId: snapshot.snapshotId,
   capturedAt: snapshot.capturedAt,
   reads: latestMetricValue(snapshot.metrics, 'reads'),
   readers: latestMetricValue(snapshot.metrics, 'readers'),
 });
 const articleEvolution = createArticleEvolutionStore(dataDir, {
+  listSubmissions: () => store.evolutionSubmissions(),
+  getSubmission: id => store.getWechatSubmission(id),
   getPublished: id => {
     const row = store.wechatContentById(id);
     return row?.pageType === 'published' ? toArticleCard(row) : null;
@@ -141,10 +144,11 @@ const collectPageType = ['published', 'drafts', 'analytics'].includes(String(pro
   ? String(process.env.WECHAT_COLLECT_PAGE_TYPE)
   : 'published';
 const storedCollectDays = store.getSetting('wechat.collectDays', undefined);
-const collectDaysEnv = String(process.env.WECHAT_COLLECT_DAYS ?? '3').trim().toLowerCase();
+// 最近三天按自然日截断，无法覆盖满 72 小时的目标时刻。显式配置仍优先。
+const collectDaysEnv = String(process.env.WECHAT_COLLECT_DAYS ?? DEFAULT_COLLECT_DAYS).trim().toLowerCase();
 const collectDaysFromEnv = (collectDaysEnv === '' || collectDaysEnv === 'all')
   ? null
-  : (Number.isInteger(Number(collectDaysEnv)) && Number(collectDaysEnv) > 0 ? Number(collectDaysEnv) : 3);
+  : (Number.isInteger(Number(collectDaysEnv)) && Number(collectDaysEnv) > 0 ? Number(collectDaysEnv) : DEFAULT_COLLECT_DAYS);
 const collectDays = (() => {
   if (storedCollectDays === undefined || storedCollectDays === null) return collectDaysFromEnv;
   if (storedCollectDays === 'all' || storedCollectDays === '') return null;
@@ -695,7 +699,28 @@ app.get('/api/wechat/evolution/events', (request, response) => {
   response.on('error', close);
 });
 
-app.get('/api/wechat/evolution', (_request, response) => response.json(articleEvolution.getMemory()));
+app.get('/api/wechat/evolution', (request, response) => {
+  const { days, basis, topic } = request.query;
+  const memory = articleEvolution.getMemory({ days, basis, topic: String(topic || '').slice(0, 60) });
+  const scope = collectScheduler.status().days;
+  memory.cohorts.collectionWarning = scope && scope < 4 ? `采集范围为最近 ${scope} 个自然日，可能覆盖不到 72 小时。` : '';
+  if (request.query.view === 'brief') return response.json({ advice: memory.advice, predictionSummary: memory.predictionSummary,
+    standingRules: memory.standingRules.filter(rule => rule.status === 'active'), windows: memory.cohorts.windows,
+    tasks: memory.predictions.filter(p => p.status === 'pending' && !p.evaluation.frozenAt && p.submission?.status !== 'rejected')
+      .map(p => ({ id: p.id, taskId: p.submission?.taskId ?? p.taskId, claim: p.claim, submission: p.submission, evaluation: p.evaluation })) });
+  return response.json(memory);
+});
+app.get('/api/wechat/evolution/reviews/:id', (request, response) => {
+  const review = articleEvolution.review(request.params.id);
+  return review ? response.json(review) : response.status(404).json({ error: '没有这份复盘' });
+});
+app.get('/api/wechat/evolution/articles/:id', (request, response) => {
+  const profile = articleEvolution.articleProfile(request.params.id);
+  return profile ? response.json(profile) : response.status(404).json({ error: '没有这篇文章的记忆' });
+});
+app.get('/api/wechat/evolution/predictions/:id/changes', (request, response) => {
+  return response.json({ changes: articleEvolution.predictionChanges(request.params.id) });
+});
 
 app.put('/api/wechat/evolution/published-recent', (request, response) => {
   try {
@@ -729,6 +754,7 @@ app.post('/api/wechat/evolution/log', (request, response) => {
 app.put('/api/wechat/evolution/analysis', (request, response) => {
   try {
     const result = articleEvolution.saveAnalysisBundle({
+      days: request.body?.days, basis: request.body?.basis,
       latestAnalysis: request.body?.latestAnalysis ?? request.body?.markdown ?? '',
       logEntry: request.body?.logEntry ?? '',
       points: request.body?.points,
@@ -784,7 +810,7 @@ app.post('/api/wechat/evolution/decisions/:id/override', (request, response) => 
 // 结构化特征：手写纠正 note 解析，或由 Agent 批量写入。
 app.put('/api/wechat/evolution/features', (request, response) => {
   try {
-    const features = articleEvolution.saveArticleFeatures(request.body?.items ?? request.body?.features);
+    const features = articleEvolution.saveArticleFeatures(request.body?.items ?? request.body?.features, request.body?.actor === 'agent' ? 'agent' : 'manual');
     return response.json({ ok: true, features, memory: articleEvolution.getMemory() });
   } catch (error) {
     return response.status(400).json({ error: error.message, code: error.code ?? '' });
@@ -796,8 +822,8 @@ app.put('/api/wechat/evolution/hypotheses', (request, response) => {
   try {
     articleEvolution.saveHypotheses(request.body?.hypotheses ?? request.body?.items);
     // 回带 cohortEvidence：前端整表替换后仍能展示 AI 研判。
-    const { hypotheses, aiSuggestions } = articleEvolution.getMemory();
-    return response.json({ ok: true, hypotheses, aiSuggestions });
+    const memory = articleEvolution.getMemory();
+    return response.json({ ok: true, hypotheses: memory.hypotheses, aiSuggestions: memory.aiSuggestions, memory });
   } catch (error) {
     const status = error.code === 'HYPOTHESIS_NOT_FOUND' ? 404 : 400;
     return response.status(status).json({ error: error.message, code: error.code ?? '' });
@@ -817,7 +843,7 @@ app.delete('/api/wechat/evolution/hypotheses/:id', (request, response) => {
 // 写前预测：写稿前登记，发布后按 cohort 判定命中/未中。
 app.put('/api/wechat/evolution/predictions', (request, response) => {
   try {
-    const predictions = articleEvolution.savePredictions(request.body?.predictions ?? request.body?.items);
+    const predictions = articleEvolution.savePredictions(request.body?.predictions ?? request.body?.items, request.body?.actor === 'agent' ? 'agent' : 'human');
     return response.json({ ok: true, predictions, memory: articleEvolution.getMemory() });
   } catch (error) {
     return response.status(400).json({ error: error.message, code: error.code ?? '' });
@@ -826,7 +852,7 @@ app.put('/api/wechat/evolution/predictions', (request, response) => {
 
 app.post('/api/wechat/evolution/predictions/:id/resolve', (request, response) => {
   try {
-    const prediction = articleEvolution.resolvePrediction(request.params.id, request.body?.status);
+    const prediction = articleEvolution.resolvePrediction(request.params.id, request.body?.status, request.body?.reason);
     return response.json({ ok: true, prediction, memory: articleEvolution.getMemory() });
   } catch (error) {
     const status = error.code === 'PREDICTION_NOT_FOUND' ? 404 : 400;
@@ -878,6 +904,7 @@ app.post('/api/wechat/submissions', (request, response) => {
     const submission = createWechatSubmission({
       store,
       input,
+      evolution: articleEvolution.submissionContext({ ...request.body, ...input }),
       source: String(request.body?.source ?? 'mcp') === 'page' ? 'page' : 'mcp',
       actor: 'agent',
     });
@@ -1128,7 +1155,7 @@ app.post('/api/wechat/collect', async (request, response) => {
     const hasDaysKey = Object.prototype.hasOwnProperty.call(request.body ?? {}, 'days');
     // 未显式传 days 时，与定时采集共用 wechat.collectDays
     const scheduleDays = collectScheduler.status()?.days;
-    const storedDays = store.getSetting('wechat.collectDays', scheduleDays === undefined ? 3 : scheduleDays);
+    const storedDays = store.getSetting('wechat.collectDays', scheduleDays === undefined ? DEFAULT_COLLECT_DAYS : scheduleDays);
     const requestedDays = hasDaysKey ? request.body.days : storedDays;
     const days = resolveCollectionDays(requestedDays, { hasExistingContent });
     const hasLimitKey = Object.prototype.hasOwnProperty.call(request.body ?? {}, 'limit');
