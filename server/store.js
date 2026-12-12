@@ -1,4 +1,5 @@
 import { aggregateWechatDays } from './wechat-daily.js';
+import { shanghaiDay } from '../src/wechat-range.js';
 import { isWechatArticleTitle } from './wechat-content-filter.js';
 import { collectMetricChanges } from './wechat-data.js';
 import { randomUUID } from 'node:crypto';
@@ -131,6 +132,7 @@ function mergeWechatMetrics(previous = [], incoming = [], previousCapturedAt = '
 // 快照整合以公众号后台同时区（Asia/Shanghai）的自然日为单位分桶。
 const snapshotTimeZone = 'Asia/Shanghai';
 function snapshotLocalDay(value, timeZone = snapshotTimeZone) {
+  if (timeZone === snapshotTimeZone) return shanghaiDay(value);
   const time = new Date(value);
   if (!Number.isFinite(time.getTime())) return '';
   return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(time);
@@ -429,7 +431,9 @@ export const store = {
     return this.saveWechatDraft({ ...draft, status: 'deleted', deletedAt: new Date().toISOString() });
   },
   saveWechatSubmission(submission) {
-    const now = new Date().toISOString();
+    // 同一毫秒内的连续修改也应拥有不同的版本时间。
+    const previous = Date.parse(submission.updatedAt ?? '');
+    const now = new Date(Math.max(Date.now(), Number.isFinite(previous) ? previous + 1 : 0)).toISOString();
     const record = { ...submission, createdAt: submission.createdAt ?? now, updatedAt: now };
     db.prepare(`
       INSERT INTO wechat_submissions (id, status, data, created_at, updated_at)
@@ -463,16 +467,20 @@ export const store = {
     return result;
   },
   wechatDailyAnalytics() {
-    const records = db.prepare(`SELECT s.content_id, s.data, s.captured_at, c.data AS content_data
-      FROM wechat_content_snapshots s JOIN wechat_contents c ON c.id = s.content_id
-      ORDER BY s.captured_at, s.created_at`).all().map(row => {
-        const content = JSON.parse(row.content_data);
-        return {
-          ...JSON.parse(row.data), title: content.title,
-          pageType: content.pageType, contentId: row.content_id, capturedAt: row.captured_at,
+    // 逐条聚合，只读取标题与快照，不为每次采集重复加载文章的全部历史指标。
+    function* snapshots() {
+      const query = db.prepare(`SELECT s.content_id, s.data, s.captured_at, c.page_type,
+        json_extract(c.data, '$.title') AS title
+        FROM wechat_content_snapshots s JOIN wechat_contents c ON c.id = s.content_id
+        WHERE c.page_type <> 'drafts' ORDER BY s.captured_at, s.created_at`);
+      for (const row of query.iterate()) {
+        yield {
+          metrics: JSON.parse(row.data).metrics, title: row.title,
+          pageType: row.page_type, contentId: row.content_id, capturedAt: row.captured_at,
         };
-      });
-    return aggregateWechatDays(records);
+      }
+    }
+    return aggregateWechatDays(snapshots());
   },
   /**
    * 采集快照按天整合（防止快照表随每小时采集无限增长）。
@@ -541,7 +549,7 @@ export const store = {
   wechatContentSnapshots(contentId, { limit = 100 } = {}) {
     const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
     return db.prepare(`SELECT data, captured_at, created_at FROM wechat_content_snapshots
-      WHERE content_id = ? ORDER BY captured_at DESC LIMIT ?`)
+      WHERE content_id = ? ORDER BY captured_at DESC, created_at DESC, id DESC LIMIT ?`)
       .all(contentId, safeLimit)
       .map(row => ({ ...JSON.parse(row.data), capturedAt: row.captured_at, createdAt: row.created_at }));
   },
@@ -552,17 +560,18 @@ export const store = {
     if (!ids.length) return result;
     const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
     const placeholders = ids.map(() => '?').join(',');
-    const rows = db.prepare(`SELECT content_id, data, captured_at, created_at FROM wechat_content_snapshots
-      WHERE content_id IN (${placeholders}) ORDER BY content_id, captured_at DESC`).all(...ids);
+    const rows = db.prepare(`SELECT content_id, data, captured_at, created_at FROM (
+      SELECT content_id, data, captured_at, created_at,
+        row_number() OVER (PARTITION BY content_id ORDER BY captured_at DESC, created_at DESC, id DESC) AS position
+      FROM wechat_content_snapshots WHERE content_id IN (${placeholders})
+    ) WHERE position <= ? ORDER BY content_id, position`).iterate(...ids, safeLimit);
     for (const row of rows) {
       const list = result.get(row.content_id);
-      if (list && list.length < safeLimit) {
-        list.push({ ...JSON.parse(row.data), capturedAt: row.captured_at, createdAt: row.created_at });
-      }
+      list.push({ ...JSON.parse(row.data), capturedAt: row.captured_at, createdAt: row.created_at });
     }
     return result;
   },
-  saveWechatSync(normalizedPayload, runId) {
+  saveWechatSync(normalizedPayload, runId, { audit = false } = {}) {
     const createdAt = new Date().toISOString();
     const run = {
       id: runId,
@@ -703,6 +712,10 @@ export const store = {
         savedContentIds.add(id);
       }
       db.prepare('INSERT INTO wechat_sync_runs (id, data, created_at) VALUES (?, ?, ?)').run(runId, JSON.stringify(run), createdAt);
+      if (audit) this.addAudit({
+        id: randomUUID(), action: 'wechat.content_synced', actor: 'server-browser', targetId: runId,
+        detail: `采集 ${run.itemCount} 条公众号内容`, createdAt,
+      });
       db.exec('COMMIT');
       return run;
     } catch (error) {

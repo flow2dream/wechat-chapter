@@ -98,6 +98,29 @@ test('extractArticles parses one list screen and strips token from the source UR
   }
 });
 
+test('同一篇文章重复出现在卡片和表格时保留互补指标并区分人数和次数', async () => {
+  const page = fakePage();
+  page.url = () => 'https://mp.weixin.qq.com/cgi-bin/appmsgpublish?sub=list';
+  const evaluate = page.evaluate.bind(page);
+  page.evaluate = async script => {
+    const result = await evaluate(script);
+    if (!result.tables) return result;
+    const row = result.tables[0].rows[0];
+    result.tables.push({ headers: [], rows: [{ ...row, title: '测试文章', metricHints: [{ name: '阅读人数', value: 900 }] }] });
+    return result;
+  };
+  const dataDir = mkdtempSync(join(tmpdir(), 'wechat-merge-'));
+  try {
+    const collector = new WechatBrowserCollector({ dataDir, launch: fakeLauncher(page) });
+    collector.page = page;
+    const payload = await collector.extractArticles('published', 30);
+    assert.equal(payload.items.length, 1);
+    assert.deepEqual(payload.items[0].metrics.map(({ name, value }) => [name, value]), [['阅读次数', 1234], ['阅读人数', 900]]);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
 test('extractArticles retries when a page navigation destroys the execution context', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'wechat-browser-'));
   try {

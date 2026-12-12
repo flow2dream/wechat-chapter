@@ -23,8 +23,8 @@ test('trend orders actual observations, retains decreases and never fills missin
 
 test('reading order matches the displayed reader counts, with zero before missing data', () => {
   const items = [4, 0, 4, 11, null, 2500].map((value, index) => ({ id: String(index), metrics: value === null ? [] : [{ name: '阅读人数', value }] }));
-  const result = sortWechatContent(items, 'reads');
-  assert.deepEqual(result.map(item => displayedMetric(item.metrics, 'reads', 'readers').value), [2500, 11, 4, 4, 0, null]);
+  const result = sortWechatContent(items, 'readers');
+  assert.deepEqual(result.map(item => metricValue(item.metrics, 'readers')), [2500, 11, 4, 4, 0, null]);
   assert.deepEqual(items.map(item => item.id), ['0', '1', '2', '3', '4', '5']);
 });
 
@@ -35,7 +35,8 @@ test('reading order uses the same zero and alias precedence as the card', () => 
     { id: 'readers', metrics: [{ name: '图文阅读人数', value: 20 }] },
     { id: 'rate', metrics: [{ name: '阅读次数', value: 99, unit: '%' }] },
   ];
-  assert.deepEqual(sortWechatContent(items, 'reads').map(item => item.id), ['readers', 'views', 'both', 'rate']);
+  assert.deepEqual(sortWechatContent(items, 'reads').map(item => item.id), ['views', 'both', 'rate', 'readers']);
+  assert.deepEqual(sortWechatContent(items, 'readers').map(item => item.id), ['both', 'readers', 'rate', 'views']);
   assert.equal(displayedMetric(items[0].metrics, 'reads', 'readers').value, 0);
 });
 

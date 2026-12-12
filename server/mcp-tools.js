@@ -67,8 +67,8 @@ export const mcpTools = [
       properties: {
         query: { type: 'string', description: '标题、摘要或作者关键词' },
         pageType: { type: 'string', enum: ['published', 'drafts', 'analytics'], description: '内容类型：已发表、草稿箱、数据分析；不填则全部' },
-        sort: { type: 'string', enum: ['reads', 'published', 'captured', 'title'], default: 'published', description: '排序：阅读量、发布时间、采集时间或标题；默认最近发表' },
-        minReads: { type: 'integer', minimum: 0, description: '只返回阅读次数（无次数时用阅读人数）不低于该值的文章' },
+        sort: { type: 'string', enum: ['reads', 'readers', 'published', 'captured', 'title'], default: 'published', description: '可按阅读次数、阅读人数、发布时间、采集时间或标题排序，默认最近发表' },
+        minReads: { type: 'integer', minimum: 0, description: '按阅读次数筛选，0 表示不限。阅读人数单独统计。' },
         limit: { type: 'integer', minimum: 1, maximum: 200, default: 20, description: '每页条数' },
         offset: { type: 'integer', minimum: 0, default: 0, description: '偏移量' },
         days: { type: 'integer', minimum: 0, maximum: 3650, default: 0, description: '只返回最近 N 天发布的文章；0 表示全部历史' },
@@ -79,7 +79,7 @@ export const mcpTools = [
       const params = new URLSearchParams({
         limit: String(clamp(args.limit, 1, 200, 20)),
         offset: String(clamp(args.offset, 0, 1_000_000, 0)),
-        sort: ['reads', 'published', 'captured', 'title'].includes(args.sort) ? args.sort : 'published',
+        sort: ['reads', 'readers', 'published', 'captured', 'title'].includes(args.sort) ? args.sort : 'published',
       });
       if (args.query) params.set('q', String(args.query).slice(0, 200));
       if (args.pageType) params.set('pageType', String(args.pageType));
@@ -107,7 +107,7 @@ export const mcpTools = [
   },
   {
     name: 'wechat_trend',
-    description: '读取按天聚合的阅读趋势。daily 是当天日数据，cumulative 是当天各篇最后一次累计读数之和；人数未跨文章去重。可按最近 N 天或起止日期查询。',
+    description: '以最新数据日为截止日查询最近 N 个上海自然日，也可指定日期。daily 按有数据的日期合计，estimatedCoverage 是根据连续快照估算阅读次数的篇数。cumulative 取各指标末次有效值。人数未跨文章或日期去重，缺失为 null。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -146,7 +146,7 @@ export const mcpTools = [
   },
   {
     name: 'wechat_top_articles',
-    description: '按阅读量取阅读最高的文章，等价于 wechat_list_articles 的阅读量排序快捷方式。适合回答「哪几篇阅读最高」。',
+    description: '在指定发表时间范围内，按阅读次数返回有读数的已发表文章，阅读人数不参与排名。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -156,13 +156,13 @@ export const mcpTools = [
       additionalProperties: false,
     },
     handler: async (args, { request }) => {
-      const params = new URLSearchParams({ sort: 'reads', limit: String(clamp(args.limit, 1, 100, 10)), offset: '0' });
-      const result = await request('GET', `/api/wechat/articles?${params.toString()}`);
       const days = clamp(args.days, 0, 3650, 0);
-      if (!days) return okText(result);
-      const cutoff = Date.now() - days * 86400000;
-      const items = (result.items ?? []).filter(item => Number.isFinite(Date.parse(item.publishedAt)) && Date.parse(item.publishedAt) >= cutoff);
-      return okText({ ...result, items, total: items.length, windowDays: days });
+      const params = new URLSearchParams({
+        sort: 'reads', pageType: 'published', requireReads: '1', days: String(days),
+        limit: String(clamp(args.limit, 1, 100, 10)), offset: '0',
+      });
+      const result = await request('GET', `/api/wechat/articles?${params}`);
+      return okText({ ...result, windowDays: days });
     },
   },
   {
@@ -363,6 +363,7 @@ export const mcpTools = [
       type: 'object',
       properties: {
         submissionId: { type: 'string', description: '待修改的投稿 ID（pending）' },
+        expectedUpdatedAt: { type: 'string', description: '可传入已读取投稿的 updatedAt，若有更新则保留新版本并提示重新读取。' },
         title: { type: 'string', description: '新标题；不传则保持原标题' },
         content: { type: 'string', description: '新 Markdown 正文；不传则保持原文' },
         author: { type: 'string', description: '新作者；不传则保持原作者' },
@@ -383,7 +384,7 @@ export const mcpTools = [
         throw error;
       }
       const patch = { source: 'mcp' };
-      for (const key of ['title', 'content', 'author', 'digest', 'rationale']) {
+      for (const key of ['title', 'content', 'author', 'digest', 'rationale', 'expectedUpdatedAt']) {
         if (args[key] !== undefined) patch[key] = String(args[key] ?? '');
       }
       let cover = args.cover === undefined ? undefined : String(args.cover ?? '').trim();

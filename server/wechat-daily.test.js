@@ -22,8 +22,8 @@ test('cumulative snapshots use Shanghai days, preserve gaps and derive daily inc
   ]);
   assert.deepEqual(result.map(day => [day.day, day.cumulative.reads.value, day.daily]), [
     ['2026-11-01', 10, {}],
-    ['2026-11-02', 14, { reads: { value: 1, coverage: 1 } }],
-    ['2026-11-04', 20, { reads: { value: 9, coverage: 1 } }],
+    ['2026-11-02', 14, { reads: { value: 1, coverage: 1, estimatedCoverage: 1 } }],
+    ['2026-11-04', 20, {}],
   ]);
 });
 test('explicit day metrics are not overwritten by cumulative deltas', () => {

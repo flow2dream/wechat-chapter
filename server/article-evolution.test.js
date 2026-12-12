@@ -27,7 +27,8 @@ test('article evolution store writes published snapshot and analysis on data dis
     assert.equal(published.items.length, 1);
     assert.equal(published.items[0].title, '低阅读样例');
     assert.equal(published.baseline.publishedCount, 1);
-    assert.equal(published.baseline.medianReads, 2);
+    assert.equal(published.baseline.medianReads, null);
+    assert.equal(published.baseline.medianReaders, 2);
     assert.equal(published.baseline.medianLikes, 0);
     assert.equal(published.baseline.medianReads === 10, false);
 
@@ -474,7 +475,7 @@ test('cohort 只用一个指标口径，不用旧文累计阅读和新文 24h �
       { id: 'n2', title: '新文 2', publishedAt: isoDaysAgo(2), reads: 100, note: '选题:工具更新' },
       { id: 'o1', title: '旧文 1', publishedAt: isoDaysAgo(5), reads: 900, note: '选题:工具更新' },
       { id: 'o2', title: '旧文 2', publishedAt: isoDaysAgo(6), reads: 700, note: '选题:工具更新' },
-      { id: 'o3', title: '旧文 3', publishedAt: isoDaysAgo(7), reads: 500, note: '选题:工具更新' },
+      { id: 'o3', title: '旧文 3', publishedAt: isoDaysAgo(6.25), reads: 500, note: '选题:工具更新' },
     ];
     const snapshotReads = { n1: 80, n2: 60 };
     const store = createArticleEvolutionStore(dir, {

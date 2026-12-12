@@ -10,6 +10,12 @@ function reviewError(message, code, action = '') {
   return Object.assign(new Error(message), { code, action });
 }
 
+function checkRevision(submission, expectedUpdatedAt) {
+  if (expectedUpdatedAt != null && submission.updatedAt !== expectedUpdatedAt) {
+    throw reviewError('投稿已有新版本。请先复制保留你的修改，再刷新并核对最新内容。', 'SUBMISSION_CHANGED');
+  }
+}
+
 function clientSubmission(submission) {
   return {
     id: submission.id,
@@ -49,7 +55,7 @@ export function createWechatSubmission({ store, input, source = 'mcp', actor = '
     reviewNote: '',
     lastError: '',
   };
-  store.saveWechatSubmission(submission);
+  const saved = store.saveWechatSubmission(submission);
   store.addAudit({
     id: randomUUID(),
     action: 'wechat.submission_created',
@@ -58,12 +64,13 @@ export function createWechatSubmission({ store, input, source = 'mcp', actor = '
     detail: `${prepared.article.title} · ${prepared.article.content.length} 字符 · 待审核`,
     createdAt: now,
   });
-  return clientSubmission(submission);
+  return clientSubmission(saved);
 }
 
 export function updateWechatSubmission({ store, id, input = {}, actor = 'workspace-owner' } = {}) {
   const submission = store.getWechatSubmission(id);
   if (!submission) throw reviewError('待审核文章不存在', 'SUBMISSION_NOT_FOUND');
+  checkRevision(submission, input.expectedUpdatedAt);
   if (submission.status === 'uploaded') {
     throw reviewError('这篇文章已经写入公众号草稿箱，不能再修改', 'SUBMISSION_ALREADY_UPLOADED');
   }
@@ -114,12 +121,13 @@ export function getWechatSubmission({ store, id } = {}) {
   return clientSubmission(submission);
 }
 
-export async function approveWechatSubmission({ store, publisher, id, actor = 'workspace-owner' } = {}) {
+export async function approveWechatSubmission({ store, publisher, id, expectedUpdatedAt, actor = 'workspace-owner' } = {}) {
   const submission = store.getWechatSubmission(id);
   if (!submission) throw reviewError('待审核文章不存在', 'SUBMISSION_NOT_FOUND');
   if (submission.status === 'uploaded') {
     return { submission: clientSubmission(submission), draft: store.getWechatDraft(submission.mediaId), alreadyUploaded: true };
   }
+  checkRevision(submission, expectedUpdatedAt);
   if (submission.status === 'rejected') {
     throw reviewError('这篇文章已被拒绝，不能直接通过；请重新提交', 'SUBMISSION_REJECTED');
   }
