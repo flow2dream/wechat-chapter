@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { createArticleEvolutionStore } from '../server/article-evolution.js';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import appMeta from '../src/app/version.json' with { type: 'json' };
 import { toArticleCard, listWechatArticles, wechatOverview, wechatArticleDetail } from '../server/wechat-data.js';
 import { aggregateWechatDays } from '../server/wechat-daily.js';
 
@@ -33,6 +34,20 @@ const submissions = ['第一篇投稿', '第二篇投稿'].map((title, index) =>
   article: { title, content: '# 正文\n\n初稿内容', cover: 'image-a' },
 }));
 
+const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+
+function mobileData() {
+  const drafts = structuredClone(submissions);
+  drafts[0].article.content = '[![配图](/api/media/photo/file)](https://example.com/)\n\n' + '这是一段很长的投稿正文。\n\n'.repeat(45);
+  drafts[1].article.cover = '';
+  return {
+    drafts, writes: [], memoryLoads: 0, failMemory: false, expired: false,
+    release: { version: appMeta.version, hasApk: true },
+    status: { open: false, loggedIn: false, collection: { status: 'idle' }, automation: { intervalMinutes: 180, days: 14 } },
+    runs: [],
+  };
+}
+
 async function openConsole(browser, mobile) {
   const page = await browser.newPage({
     viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 960 },
@@ -40,6 +55,7 @@ async function openConsole(browser, mobile) {
   });
   const dir = new URL(mobile ? '../dist-app/' : '../dist/', import.meta.url);
   const errors = [];
+  const fixture = mobile ? mobileData() : null;
   const dirName = mkdtempSync(join(tmpdir(), 'console-evolution-'));
   page.on('close', () => rmSync(dirName, { recursive: true, force: true }));
   let clock = Date.parse('2026-12-02T04:00:00Z');
@@ -61,13 +77,67 @@ async function openConsole(browser, mobile) {
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
     const path = url.pathname;
-    const json = data => route.fulfill({ json: data, headers: {
+    const headers = {
       'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Allow-Headers': 'Content-Type,Authorization', 'Access-Control-Allow-Methods': 'GET,OPTIONS,PUT',
-    } });
-    if (route.request().method() === 'OPTIONS') return json({});
+      'Access-Control-Allow-Headers': 'Content-Type,Authorization', 'Access-Control-Allow-Methods': 'GET,OPTIONS,PUT,POST,PATCH,DELETE',
+    };
+    const json = (data, status = 200) => route.fulfill({ json: data, status, headers });
+    const method = route.request().method();
+    if (method === 'OPTIONS') return json({});
     if (url.origin === origin && (path === '/' || /^\/assets\/[\w.-]+$/.test(path))) {
       return route.fulfill({ path: fileURLToPath(new URL(path === '/' ? 'index.html' : path.slice(1), dir)) });
+    }
+    if (mobile) {
+      if (fixture.expired) return json({ error: '请重新登录' }, 401);
+      if (path === '/api/app-release' && method === 'GET') return json(fixture.release);
+      if (path.startsWith('/api/media/')) return route.fulfill({ headers, contentType: 'image/png', body: image });
+      if (path === '/api/wechat/evolution' && !url.search) {
+        fixture.memoryLoads++;
+        if (fixture.failMemory) return json({ error: '暂时无法读取记忆' }, 503);
+      }
+      if (path === '/api/wechat/submissions' && method === 'GET') {
+        const items = fixture.drafts.filter(s => s.status === url.searchParams.get('status'));
+        const counts = { pending: 0, uploaded: 0, rejected: 0 };
+        for (const draft of fixture.drafts) counts[draft.status]++;
+        return json({ items, counts, configured: true });
+      }
+      const draftPath = path.match(/^\/api\/wechat\/submissions\/(\d+)(?:\/(approve|reopen|reject))?$/);
+      const draft = draftPath && fixture.drafts.find(s => s.id === draftPath[1]);
+      if (draft && method === 'GET') return json(draft);
+      if (method !== 'GET') {
+        const body = path === '/api/wechat/cover' ? route.request().headers()['content-type'] : route.request().postDataJSON();
+        fixture.writes.push({ method, path, body });
+        if (path === '/api/wechat/cover') return json({ mediaId: 'image-c', name: '上传的图片', localUrl: '/api/media/c/file' }, 201);
+        if (path === '/api/app-release/check') {
+          fixture.release.error = '检查更新失败';
+          return json(fixture.release, 502);
+        }
+        if (path === '/api/wechat/collect/schedule' && method === 'PUT') {
+          fixture.status.automation = body;
+          return json(body);
+        }
+        if (path === '/api/wechat/collect' && method === 'POST') {
+          fixture.status.collection = { status: 'running', phase: 'reading', items: 2, days: fixture.status.automation.days };
+          return json({ ...fixture.status, started: true, days: fixture.status.automation.days }, 202);
+        }
+        if (draft) {
+          if (method === 'PATCH' || draftPath[2] === 'approve') {
+            if (body.expectedUpdatedAt !== draft.updatedAt) return json({ error: '稿件已更新，请重新读取' }, 409);
+          }
+          if (method === 'PATCH') {
+            draft.article.cover = body.cover;
+            draft.updatedAt = '2026-12-04T08:00:00Z';
+          } else if (draftPath[2] === 'approve') {
+            draft.status = 'uploaded'; draft.mediaId = 'draft-b';
+          } else if (draftPath[2] === 'reject') {
+            draft.status = 'rejected'; draft.reviewNote = body.note;
+          } else if (draftPath[2] === 'reopen') {
+            draft.status = 'pending';
+            return json({ submission: draft, draftDeleteError: '草稿箱暂不可用' });
+          }
+          return json({ submission: draft });
+        }
+      }
     }
     if (route.request().method() === 'PUT' && path === '/api/wechat/evolution/predictions') {
       evolution.savePredictions(route.request().postDataJSON().predictions);
@@ -93,11 +163,12 @@ async function openConsole(browser, mobile) {
         }
         if (mobile && args.offset === '20') await delayedPage;
         return json(listWechatArticles(store, { ...args, query: args.q, requireReads: args.requireReads === '1' }));
-      case 'wechat/browser/status': return json({
+      case 'wechat/browser/status': return json(fixture?.status ?? {
         open: true, loggedIn: true, collection: { status: 'idle' }, automation: { intervalMinutes: 180, days: 14 },
       });
-      case 'wechat/sync-runs': return json([]);
-      case 'wechat/evolution/events': return route.fulfill({ contentType: 'text/event-stream', body: ': ok\n\n' });
+      case 'wechat/sync-runs': return json(fixture?.runs ?? []);
+      case 'wechat/covers': return json({ items: [{ mediaId: 'image-b', localId: 'b', localUrl: '/api/media/b/file', name: '夜读封面' }] });
+      case 'wechat/evolution/events': return route.fulfill({ headers, contentType: 'text/event-stream', body: ': ok\n\n' });
       case 'wechat/evolution': return json(evolution.getMemory(args));
       case 'wechat/submissions': return json({ items: args.status === 'pending' ? submissions : [], counts: { pending: 2 }, configured: true });
       case 'wechat/publisher': return json({ configured: true, covers: [] });
@@ -113,7 +184,7 @@ async function openConsole(browser, mobile) {
     }
   });
   await page.goto(origin);
-  return { page, errors, listLoads: () => listLoads, releaseNext };
+  return { page, errors, listLoads: () => listLoads, releaseNext, fixture };
 }
 
 const click = (within, name) => within.getByRole('button', { name, exact: true }).click();
@@ -121,7 +192,10 @@ const check = (page, selector, hasText) => page.locator(selector).filter({ hasTe
 
 async function evolutionChecks(page, mobile) {
   const tab = name => page.getByRole('tab', { name }).click();
-  const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const fits = async () => {
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (mobile) await fitsScreen(page);
+  };
   await page.locator('.learn-article summary').first().click();
   await check(page,'.learn-article[open]','122 次');
   await fits();
@@ -242,12 +316,126 @@ async function webChecks(browser) {
   console.log('Web console OK');
 }
 
+async function fitsScreen(page) {
+  const screen = page.locator('.app-screen-scroll:visible');
+  const overflow = await screen.evaluate(el => el.scrollWidth - el.clientWidth);
+  assert.equal(overflow, 0, `${page.url()} 的滚动区横向溢出 ${overflow}px`);
+}
+
+async function mobileCollection(page, fixture) {
+  await check(page, '.app-collect-status', '尚未登录公众号');
+  assert.deepEqual(fixture.writes, []);
+  Object.assign(fixture.status, { open: true, loggedIn: true });
+  await click(page, '刷新');
+  await check(page, '.app-metric', '14 天');
+  const interval = page.getByLabel('采集间隔');
+  const days = page.getByLabel('采集范围');
+  assert.equal(await interval.inputValue(), '180');
+  await days.selectOption('all');
+  await click(page, '取消');
+  assert.equal(await days.inputValue(), '14');
+  assert.deepEqual(fixture.writes, []);
+  await days.selectOption('4');
+  await interval.selectOption('20');
+  await click(page, '保存设置');
+  await check(page, '.app-success', '每 20 分钟采集最近 4 天');
+  await click(page, '开始采集');
+  await check(page, '.app-collect-status', '已发现 2 篇');
+  assert.deepEqual(fixture.writes, [
+    { method: 'PUT', path: '/api/wechat/collect/schedule', body: { intervalMinutes: 20, days: 4 } },
+    { method: 'POST', path: '/api/wechat/collect', body: { pageType: 'published' } },
+  ]);
+  fixture.runs.push({ id: 'r1', status: 'succeeded', insertedCount: 2, changes: [{ contentId: 'a0', title: samples[0].title }] });
+  fixture.status.collection = { status: 'succeeded', saved: 2, finishedAt: '2026-12-03T09:00:00Z' };
+  await check(page, '.app-run-toggle', '新增 2');
+  await page.locator('.app-run-toggle').click();
+  await page.locator('.app-run-change').click();
+  await check(page, '.app-story-title', samples[0].title);
+  await page.keyboard.press('Escape');
+  await check(page, '.app-run-toggle', '新增 2');
+  await fitsScreen(page);
+}
+
+async function mobileReview(page, fixture) {
+  const rows = page.locator('.app-row:visible');
+  const entry = rows.filter({ hasText: '第一篇投稿' });
+  await entry.click();
+  const url = page.url();
+  await page.locator('.app-markdown a img:visible').click();
+  await page.getByRole('dialog', { name: '图片' }).waitFor();
+  assert.equal(page.url(), url);
+  await page.keyboard.press('Escape');
+  await check(page, '.app-story-title', '第一篇投稿');
+  await click(page, '拒绝');
+  const field = page.getByLabel('拒绝说明', { exact: false });
+  assert.ok(await field.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+  await field.fill('请补充来源');
+  await click(page, '取消');
+  assert.ok(!fixture.writes.some(req => req.path.endsWith('/reject')));
+  await click(page, '拒绝');
+  await click(page, '确认拒绝');
+  await check(page, '.app-success:visible', '已拒绝稿件');
+  assert.deepEqual(fixture.writes.at(-1), { method: 'POST', path: '/api/wechat/submissions/1/reject', body: { note: '请补充来源' } });
+
+  await rows.filter({ hasText: '第二篇投稿' }).click();
+  await click(page, '选择封面');
+  const file = page.getByLabel('上传封面');
+  await file.setInputFiles({ name: 'bad.gif', mimeType: 'image/gif', buffer: image });
+  await check(page, '.app-review-tools', 'JPG 或 PNG');
+  assert.ok(!fixture.writes.some(req => req.path.endsWith('/cover')));
+  await file.setInputFiles({ name: 'picture.png', mimeType: 'image/png', buffer: image });
+  await check(page, '.app-cover[aria-pressed=true]', '上传的图片');
+  assert.equal(fixture.writes.at(-1).body, 'image/png');
+  // 另一个客户端在选封面期间更新了正文。旧时间戳不能写入草稿箱。
+  fixture.drafts[1].updatedAt = '2026-12-04T07:00:00Z';
+  await click(page, '通过并写入草稿箱');
+  await check(page, '.app-review-tools', '稿件已更新');
+  assert.ok(!fixture.writes.some(req => req.path.endsWith('/approve')));
+  await click(page, '刷新投稿');
+  await check(page, '.app-review-tools', '已重新读取稿件');
+  await click(page, '夜读封面');
+  await click(page, '通过并写入草稿箱');
+  await check(page, '.app-success:visible', '已写入公众号草稿箱');
+  assert.deepEqual(fixture.writes.slice(-2), [
+    { method: 'PATCH', path: '/api/wechat/submissions/2', body: { cover: 'image-b', expectedUpdatedAt: '2026-12-04T07:00:00Z' } },
+    { method: 'POST', path: '/api/wechat/submissions/2/approve', body: { expectedUpdatedAt: '2026-12-04T08:00:00Z' } },
+  ]);
+  await click(page, '已入库');
+  await rows.filter({ hasText: '第二篇投稿' }).click();
+  let prompt;
+  page.once('dialog', dialog => { prompt = dialog.message(); return dialog.dismiss(); });
+  await click(page, '退回待审核');
+  assert.match(prompt, /删除公众号草稿/);
+  assert.ok(!fixture.writes.some(req => req.path.endsWith('/reopen')));
+  page.once('dialog', dialog => dialog.accept());
+  await click(page, '退回待审核');
+  await check(page, '.app-error:visible', '微信草稿删除失败');
+}
+
 async function mobileChecks(browser) {
-  const { page, errors, releaseNext } = await openConsole(browser, true);
+  const { page, errors, releaseNext, fixture } = await openConsole(browser, true);
   const tab = name => click(page.locator('.app-tabs'), name);
   const rows = '.app-page:not(.is-off) .app-row';
   await check(page, '.app-hero-value', '130');
   await check(page, '.app-chart', '含估算');
+  await click(page, '7 天');
+  await page.getByRole('slider', { name: '近 7 天新增阅读折线' }).press('ArrowLeft');
+  await check(page, '.app-chart figcaption', '12/2');
+  await click(page, '取消选中');
+  await check(page, '.app-chart figcaption', '合计');
+  await click(page, '30 天');
+  await page.getByRole('slider', { name: '近 30 天新增阅读折线' }).waitFor();
+  await click(page, '设置');
+  await check(page, 'h2.app-section', '已是最新版本');
+  await click(page, '检查更新');
+  await check(page, '.app-error', '检查更新失败');
+  await check(page, 'h2.app-section', '未获取到最新版本');
+  await click(page, '返回');
+  await click(page, '设置');
+  await check(page, '.app-error', '检查更新失败');
+  await check(page, 'h2.app-section', '未获取到最新版本');
+  await click(page, '返回');
+  fixture.writes.length = 0;
   await tab('文章');
   await check(page, rows, '示例文章第1篇');
   const started = page.waitForRequest(req => req.method() === 'GET' && new URL(req.url()).searchParams.get('offset') === '20');
@@ -265,12 +453,32 @@ async function mobileChecks(browser) {
   await check(page, '.app-page:not(.is-off) .app-metric', '—阅读次数');
   await click(page, '返回');
   await tab('采集');
-  await check(page, '.app-metric', '14 天');
+  await mobileCollection(page, fixture);
+  await page.setViewportSize({ width: 320, height: 640 });
   await tab('进化');
   await check(page, '.app-evo-card-meta', '人数 80');
+  assert.equal(fixture.memoryLoads, 1);
+  fixture.failMemory = true;
+  await click(page, '刷新');
+  await check(page, '.app-evo-head', '暂时无法读取记忆');
+  await check(page, '.app-evo-card-meta', '人数 80');
+  fixture.failMemory = false;
+  await click(page, '重试');
+  await page.locator('.app-evo-head .app-error').waitFor({ state: 'hidden' });
   await evolutionChecks(page, true);
-  await page.locator('.app-tabs button').nth(2).click();
-  await check(page, rows, '第一篇投稿');
+  await tab('审核');
+  await mobileReview(page, fixture);
+  await tab('概览');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.setViewportSize({ width: 740, height: 360 });
+  await fitsScreen(page);
+  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), 'dark');
+  const homeCached = () => page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith('gaoxu_home_v1:')));
+  assert.equal(await homeCached(), true);
+  fixture.expired = true;
+  await click(page, '刷新');
+  await check(page, '.app-gate', '登录稿序');
+  assert.equal(await homeCached(), false);
   assert.deepEqual(errors, []);
   await page.close();
   console.log('Mobile console OK');

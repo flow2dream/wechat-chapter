@@ -29,14 +29,14 @@ if (!Number.isFinite(versionCode) || versionCode < 1) {
   process.exit(1);
 }
 
-let gradle = readFileSync(gradleFile, 'utf8');
-const before = gradle;
-gradle = gradle.replace(/\bversionCode\s+\d+/, `versionCode ${versionCode}`);
-gradle = gradle.replace(/\bversionName\s+"[^"]*"/, `versionName "${version}"`);
-
-if (gradle === before) {
+const before = readFileSync(gradleFile, 'utf8');
+const code = /^([ \t]*versionCode[ \t]+)\d+(?=[ \t]*(?:\/\/|$))/m;
+const name = /^([ \t]*versionName[ \t]+)"[^"\r\n]*"(?=[ \t]*(?:\/\/|$))/m;
+if (!code.test(before) || !name.test(before)) {
   console.error('未能匹配到 versionCode / versionName，android/app/build.gradle 格式可能变了。');
   process.exit(1);
 }
-writeFileSync(gradleFile, gradle, 'utf8');
+const gradle = before.replace(code, (_, prefix) => prefix + versionCode)
+  .replace(name, (_, prefix) => `${prefix}"${version}"`);
+if (gradle !== before) writeFileSync(gradleFile, gradle, 'utf8');
 console.log(`android: versionCode ${versionCode}, versionName "${version}"`);

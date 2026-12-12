@@ -5,12 +5,12 @@ const config: CapacitorConfig = {
   appName: '稿序',
   webDir: 'dist-app',
   plugins: {
-    SplashScreen: { launchShowDuration: 1800, backgroundColor: '#f5f5f7', showSpinner: false },
+    SplashScreen: { launchShowDuration: 1800, backgroundColor: '#faf9f5', showSpinner: false },
   },
   server: {
     androidScheme: 'https',
   },
-  android: { backgroundColor: '#f5f5f7' },
+  android: { backgroundColor: '#faf9f5' },
 };
 
 export default config;
