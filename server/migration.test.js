@@ -5,6 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { createArticleEvolutionStore } from './article-evolution.js';
 import { exportMigrationPackage, importMigrationPackage, MIGRATION_VERSION } from './migration.js';
 
 function fixtureDatabase(file) {
@@ -63,6 +64,29 @@ test('migration package exports SQLite, media and evolution, then imports with a
   assert.equal(existsSync(join(targetData, 'article-evolution', 'old.md')), false);
   assert.equal(existsSync(join(result.backupPath, 'publisher.sqlite')), true);
   assert.equal(existsSync(join(result.backupPath, 'article-evolution', 'old.md')), true);
+});
+
+test('导入迁移包后能回看独立复盘、按文章查询证据，并替换目标机器的旧记忆', t => {
+  const root = mkdtempSync(join(tmpdir(), 'evolution-migration-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dataDir = join(root,'input');
+  const output = join(root,'output');
+  const source = createArticleEvolutionStore(dataDir);
+  const target = createArticleEvolutionStore(output);
+  source.savePublishedRecent({ items: [{ id: 'a', title: '已发表文章', reads: 15 }] });
+  source.saveAnalysisBundle({ latestAnalysis: '完整复盘正文', points: [], apply: '' });
+  const id = source.getMemory().reviews[0].id;
+  target.saveLatestAnalysis('之前的复盘');
+  const previous = target.getMemory().reviews[0].id;
+  const file = join(root, 'publisher.sqlite');
+  fixtureDatabase(file);
+  const store = { vacuumInto(path) { copyFileSync(file, path); }, replaceFromSqlite() {} };
+  const { buffer } = exportMigrationPackage({store, dataDir});
+  const { backupPath } = importMigrationPackage({store, buffer, dataDir:output});
+  assert.equal(target.review(id).markdown, '完整复盘正文');
+  assert.equal(target.articleProfile('a').reviews[0].id, id);
+  assert.equal(target.review(previous), null);
+  assert.equal(createArticleEvolutionStore(backupPath).review(previous).markdown, '之前的复盘');
 });
 
 test('migration import accepts v1 packages without article-evolution', () => {

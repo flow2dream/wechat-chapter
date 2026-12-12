@@ -143,3 +143,18 @@ test('近作与验证窗口互不覆盖，人工字段不会被 AI 擦掉，空�
   assert.equal(s.review(versions[1].id).markdown,'旧版完整复盘');
   assert.match(readFileSync(file,'utf8'),/新一轮/);
 });
+
+test('旧证据的年龄按观测而非复盘编辑时间计算，重复保存不会刷新时效', t => {
+  let clock = base;
+  const s = workspace(t, { now: () => clock, listSnapshots: id => [{ capturedAt: at(-1), reads: Number(id) < 3 ? 80 : 40 }] });
+  s.savePublishedRecent({ items: Array.from({length: 6}, (_, i) => ({ id: String(i), title: `文章${i}`, publishedAt: at(-25),
+    note: i < 3 ? '选题:基础设施' : '选题:企业应用' })) });
+  s.saveHypotheses([{claim:'基础设施高于企业应用', basis:'24h'}]);
+  s.saveLatestAnalysis('初次记录');
+  clock += 91 * 86400000;
+  s.saveLatestAnalysis('再次整理相同证据');
+  const { track } = s.getMemory().hypotheses[0];
+  assert.equal(track.rounds.length, 1);
+  assert.equal(track.stale, true);
+  assert.equal(track.rounds[0].observedAt,at(-1));
+});

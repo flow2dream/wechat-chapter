@@ -91,9 +91,13 @@ export function overlaps(dimensions) {
   return [...buckets.values()].filter(item => item.values.length > 1);
 }
 
-export function roundEvidence(hypothesis, ev) {
+export function roundEvidence(hypothesis, ev, samples = []) {
   const definition = [hypothesis.dimension, hypothesis.claim, ev.value, ev.reference, ev.operator, ev.threshold, ev.basis, ev.metric];
+  const used = new Set([...(ev.articleIds || []), ...(ev.referenceArticleIds || [])]);
+  const captured = samples.filter(s => used.has(s.id) && s.capturedAt).map(s => s.capturedAt).sort();
   return { id: hypothesis.id, claim: hypothesis.claim, definition: createHash('sha256').update(JSON.stringify(definition)).digest('hex'),
+    observedAt: captured.at(-1) || null, matchedTopics: ev.matchedTopics, matchedLift: ev.matchedLift,
+    operator: ev.operator, threshold: ev.threshold, metric: ev.metric, status: hypothesis.status,
     basis: ev.basis, verdict: ev.roundVerdict || 'pending', reason: ev.reason, value: ev.value, reference: ev.reference,
     medianReads: ev.medianReads, baseline: ev.baseline, articleIds: ev.articleIds ?? [], referenceArticleIds: ev.referenceArticleIds ?? [] };
 }
@@ -109,15 +113,15 @@ export function evidenceTrack(hypothesis, ev, reviews, now) {
     const ids = unique([...row.articleIds, ...row.referenceArticleIds]);
     if (!ids.length || ids.some(id => used.has(id))) continue;
     for (const id of ids) used.add(id);
-    rounds.push({ id: review.id, createdAt: review.createdAt, verdict: row.verdict });
+    rounds.push({ id: review.id, createdAt: review.createdAt, observedAt: row.observedAt || review.createdAt, verdict: row.verdict });
   }
   const support = rounds.filter(row => row.verdict === 'supported').length;
   const against = rounds.length - support;
   const last = rounds[0];
-  const stale = Boolean(last && now - Date.parse(last.createdAt) > 90 * DAY);
+  const stale = Boolean(last && now - Date.parse(last.observedAt) > 90 * DAY);
   const conflict = (hypothesis.status === 'supported' && fact.verdict === 'rejected') || (hypothesis.status === 'rejected' && fact.verdict === 'supported');
   const counter = conflict || last?.verdict === 'rejected' || fact.verdict === 'rejected';
-  const repeated = support >= 2 && rounds.slice(0, 2).every(row => row.verdict === 'supported' && now - Date.parse(row.createdAt) <= 90 * DAY);
+  const repeated = support >= 2 && rounds.slice(0, 2).every(row => row.verdict === 'supported' && now - Date.parse(row.observedAt) <= 90 * DAY);
   const level = stale ? '需要更新' : counter ? '出现反例' : fact.verdict === 'pending' ? '等待证据'
     : repeated ? '重复支持' : '初步线索';
   return { level, support, against, rounds, stale, conflict, repeated: repeated && !stale && !counter,

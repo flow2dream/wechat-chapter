@@ -48,6 +48,7 @@ export function createEvolutionHistory(root, now) {
         const facts = JSON.stringify(evidence);
         const phrases = JSON.stringify(wording);
         if (previous?.digest === digest && JSON.parse(previous.snapshot)?.fingerprint === snapshot?.fingerprint
+          && JSON.parse(previous.snapshot)?.days === snapshot?.days && JSON.parse(previous.snapshot)?.basis === snapshot?.basis
           && previous.evidence === facts && previous.wording === phrases) return previous.id;
         const id = randomUUID();
         db.prepare('INSERT INTO reviews VALUES (?,?,?,?,?,?,?,?)').run(id, created || stamp(), digest,
@@ -58,6 +59,11 @@ export function createEvolutionHistory(root, now) {
     reviews() {
       return read([], db => db.prepare('SELECT id,created,snapshot,evidence FROM reviews ORDER BY rowid DESC').all()
         .map(row => ({ id: row.id, createdAt: row.created, snapshot: JSON.parse(row.snapshot), evidence: JSON.parse(row.evidence) })));
+    },
+    articleReviews(id) {
+      return read([], db => db.prepare(`SELECT r.id,r.created AS createdAt FROM reviews r WHERE EXISTS (
+        SELECT 1 FROM json_each(r.samples) b, json_each(b.value) s WHERE json_extract(s.value,'$.id')=?
+      ) ORDER BY r.rowid DESC`).all(id));
     },
     review(id) {
       return read(null, db => {

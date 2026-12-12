@@ -30,7 +30,6 @@ const MAX_FEATURE_VALUE = 60;
 const MAX_HYPOTHESIS_CLAIM = 240;
 const MIN_COHORT_SIZE = 3;
 // AI 自主决策日志：规则自动生效 / 假设自动研判 / 人工覆盖都会留痕，供人在「AI 决策」页回看与撤回。
-const MAX_DECISIONS = 100;
 const MAX_DECISION_SUMMARY = 160;
 // 特征维度：选题/角度/框架/开篇/结尾，加上三条可量化结构特征（标题句式 / 图文 / 强调）。
 // 搜的是「结构底线」而不是句子：它们能客观统计，能进 cohort 验证「带图是否真的涨阅读」。
@@ -982,7 +981,9 @@ function normalizePrediction(raw = {}) {
  *   listPublished?: (opts?: { days?: number, limit?: number }) => { items?: object[] },
  *   getPublished?: (id: string) => object | null,
  *   listSnapshots?: (id: string, opts?: { limit?: number }) => object[],
- *   listSnapshotsBatch?: (ids: string[], opts?: { limit?: number }) => Map<string, object[]>,
+ *   listSnapshotsBatch?: (ids: string[], opts?: { limit?: number, windows?: object[] }) => Map<string, object[]>,
+ *   listSubmissions?: () => object[],
+ *   getSubmission?: (id: string) => object | null,
  *   now?: () => number,
  * }} [options]
  *   listPublished 应返回 pageType=published、按 publishedAt 降序的文章卡片（含最新指标）；
@@ -996,7 +997,8 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
   };
   const root = () => ensureDir(join(dataDir, 'article-evolution'));
   const history = createEvolutionHistory(root, nowMs);
-  const submissionContext = input => taskForSubmission(input, readPredictions(), readHypotheses(), listSubmissions());
+  const submissionContext = input => input?.predictionIds || input?.predictionId || input?.hypothesisIds
+    ? taskForSubmission(input, readPredictions(), readHypotheses(), listSubmissions()) : null;
   const publishedPath = () => join(root(), 'published-recent.json');
   const analysisPath = () => join(root(), 'latest-analysis.md');
   const contextPath = () => join(root(), 'latest-analysis-context.json');
@@ -1223,8 +1225,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
     const list = Array.isArray(stored?.decisions) ? stored.decisions : [];
     return list
       .map(raw => { try { return normalizeDecision(raw); } catch { return null; } })
-      .filter(Boolean)
-      .slice(0, MAX_DECISIONS);
+      .filter(Boolean);
   }
 
   function writeDecisions(decisions) {
@@ -1236,7 +1237,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
   function appendDecision(input = {}) {
     const stamp = new Date(nowMs()).toISOString();
     const decision = normalizeDecision({ ...input, createdAt: input.createdAt ?? stamp });
-    const next = [decision, ...readDecisions()].slice(0, MAX_DECISIONS);
+    const next = [decision, ...readDecisions()];
     writeDecisions(next);
     return decision;
   }
@@ -1258,7 +1259,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
       overrides: decisionId,
       createdAt: new Date(nowMs()).toISOString(),
     });
-    writeDecisions([override, ...list].slice(0, MAX_DECISIONS));
+    writeDecisions([override, ...list]);
     return override;
   }
 
@@ -1840,9 +1841,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
     const submissions = submissionIndex(listSubmissions());
     const draft = predictions.map(p => submissions.get(p.id)).find(s => s?.status === 'uploaded');
     const [row] = buildMetricRows([article], new Map([[id, draft]]));
-    const reviews = history.reviews().filter(review => review.evidence.some(e => e.articleIds.includes(id) || e.referenceArticleIds.includes(id)));
-    return { article, features: row.features, observations: row.observations, predictions,
-      reviews: reviews.map(({ id, createdAt }) => ({ id, createdAt })) };
+    return { article, features: row.features, observations: row.observations, predictions, reviews: history.articleReviews(id) };
   }
 
   /** 从「AI 决策」页一键撤回：按决策类型执行对应的回退动作，并把原决策标为已覆盖。 */
@@ -1936,7 +1935,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
     }
     if (existing.trim() !== text || newReview) {
       const snapshot = { ...cohortSnapshot(memory.cohorts), days: memory.cohorts.days, source: 'saved', at: new Date(nowMs()).toISOString() };
-      const evidence = memory.hypotheses.map(h => roundEvidence(h, h.cohortEvidence));
+      const evidence = memory.hypotheses.map(h => roundEvidence(h, h.cohortEvidence, memory.samplesByBasis[h.cohortEvidence.basis]));
       const wording = (points || []).map(point => {
         const title = point.match(/《([^》]+)》/)?.[1];
         const articles = memory.publishedRecent?.items.filter(item => item.title === title) || [];
