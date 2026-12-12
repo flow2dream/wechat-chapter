@@ -2,10 +2,11 @@
 // published-recent 的指标和对照基准以本机最近 N 天已采集文章为准。
 // standing-rules.json 是长期全局记忆：人确认后一直生效，Agent 只能提议。
 // 进化日志只保留最近 MAX_LOG_ENTRIES 轮措辞观察；结构类复述会被拒绝。
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { publicationCutoff } from '../src/wechat-range.js';
+import { assessGroup, assessPrediction, basisInClaim, cohortSnapshot, explicitBaseline, matchSnapshot, reviewComparison, snapshotWindows } from './evolution-evidence.js';
 
 const MAX_ANALYSIS = 80_000;
 const MAX_LOG_ENTRIES = 12;
@@ -33,14 +34,12 @@ const MAX_DECISIONS = 100;
 const MAX_DECISION_SUMMARY = 160;
 // Agent 提议规则时，置信度达到该值即视为证据充分，自动生效（AI 决策）；低于则保持 proposed 等人确认。
 const RULE_AUTO_ACTIVE_MIN_CONFIDENCE = 0.6;
-// cohort lift 达到该幅度才让 AI 给出 supported / rejected 建议，否则只当线索。
-const COHORT_LIFT_THRESHOLD = 0.1;
 // 特征维度：选题/角度/框架/开篇/结尾，加上三条可量化结构特征（标题句式 / 图文 / 强调）。
 // 搜的是「结构底线」而不是句子：它们能客观统计，能进 cohort 验证「带图是否真的涨阅读」。
 const FEATURE_DIMENSIONS = ['topic', 'angle', 'framework', 'opening', 'ending', 'titleStyle', 'visual', 'emphasis'];
 const HYPOTHESIS_DIMENSIONS = new Set([...FEATURE_DIMENSIONS, 'wording']);
 const HYPOTHESIS_STATUSES = new Set(['pending', 'supported', 'rejected']);
-// 预测台账：写稿前登记「预计 this 组 24h 阅读 ≥ baseline×1.2」，发布后按 cohort 自动判定命中/未中。
+// 写前预测分为单篇定时验证和旧版分组预测。相关证据只作为建议。
 const MAX_PREDICTIONS = 60;
 const MAX_PREDICTION_CLAIM = 240;
 const PREDICTION_STATUSES = new Set(['pending', 'confirmed', 'missed']);
@@ -55,9 +54,18 @@ const NOTE_FEATURE_KEYS = {
   配图: 'visual', 图文: 'visual', visual: 'visual',
   强调: 'emphasis', 强调密度: 'emphasis', emphasis: 'emphasis',
 };
-// 选题的受控词表：把自由文本收成稳定分组。AI/工具垂类优先细分到「模型发布 / 工具更新 / 开源项目 / 行业政策」，
-// 顺序即优先级，先命中先生效（案例复盘放最前，避免被「实测」类词抢走）。
+// 先识别具体业务主题，避免“模型”“工具”“更新”等宽泛词吞掉计费和规则变化。
 const TOPIC_RULES = [
+  ['硬件与采购', /内存|显存|硬件|整机|芯片价格|采购时点/],
+  ['办公集成', /办公套件|办公软件|协同办公|办公插件|办公集成/],
+  ['权限与默认值', /权限|默认值|默认设置|共享开关|复制边界|组织设置|产品规则/],
+  ['平台规则', /平台规则|配额|订阅额度|接入规则|平台准入|官方接纳/],
+  ['定价与账单', /模型定价|计费|账单|资费|调用成本|定价与账单/],
+  ['研究与评测', /研究披露|研究与评测|可靠性|水印|论文|基准评测/],
+  ['格式与标准', /通用格式|文件格式|行业标准|格式与标准|跨工具标准/],
+  ['智能体应用', /智能体|agent.{0,5}(?:接入|应用|技能)/i],
+  ['基础设施', /基础设施|算力中心|数据中心|云计算/],
+  ['企业应用', /组织与采购|企业采购|团队协作|商家经营|企业应用/],
   ['案例复盘', /案例|复盘|实测|经验|踩坑/],
   ['工具更新', /工具|插件|版本|功能|更新|升级/],
   ['模型发布', /模型|大模型|GPT|Claude|Gemini|Llama|发布|上新/],
@@ -74,6 +82,12 @@ const VISUAL_VALUES = ['无图', '1-2图', '3图+', '其他'];
 const EMPHASIS_VALUES = ['无强调', '少量强调', '密集强调', '其他'];
 // 角度 / 开篇 / 结尾同样是自由文本，靠受控词表收成稳定分组后才能进 cohort 对照。
 const ANGLE_RULES = [
+  ['成本取舍', /成本|预算|账单|定价|花费|多少钱|时间与钱|钱流向|涨.{0,12}跌|价格|采购/],
+  ['权限边界', /权限|边界|开关|授权|默认值|管理员|由你定|谁能改/],
+  ['使用门槛', /配额|额度|入口|门槛|谁能用|能用什么|等候名单|通用格式|同一份标准/],
+  ['风险影响', /风险|波及|影响谁|谁受影响|合同|供应商|可靠性/],
+  ['效果对照', /检测率|命中率|不成正比|效果差异|分化|准确率|效果对照/],
+  ['操作变化', /不用|替用户|代替|自动调用|自动执行|往返|拆成|贴一段|一键|减少操作|转视频/],
   ['亲测体验', /亲测|实测|体验|上手|试用|自用|手把手/],
   ['对比评测', /对比|评测|横评|比较|vs|VS|哪个好|孰优/],
   ['教程方法', /教程|方法|步骤|指南|怎么|如何|流程|技巧|模板/],
@@ -82,9 +96,12 @@ const ANGLE_RULES = [
 ];
 const ANGLE_VALUES = [...ANGLE_RULES.map(([name]) => name), '其他'];
 const OPENING_RULES = [
+  ['公告开场', /公告|官方动作|具体日期|当天公布|产品名|产品代号|组织调整/],
+  ['劝阻开场', /劝阻|先别|别急/],
+  ['对照开场', /价格对照|两类.{0,8}对照|正反对照/],
   ['冲突开场', /冲突|反常识|颠覆|争议|打脸|翻车|意外/],
   ['数字开场', /\d|数字/],
-  ['结论开场', /结论|先说|直接说|一句话|答案|结果/],
+  ['结论开场', /结论|先说|直接说|一句话|一句断言|答案|结果/],
   ['提问开场', /[?？]|提问|为什么|如何|怎么|是否|吗/],
   ['场景开场', /场景|当你|想象|假如|如果|最近|昨天|今天|上周/],
 ];
@@ -99,11 +116,7 @@ const ENDING_RULES = [
 const ENDING_VALUES = [...ENDING_RULES.map(([name]) => name), '其他'];
 
 function canonicalTopic(value) {
-  const text = String(value ?? '').replace(/[—–－~～]/g, '-').replace(/\s+/g, '').trim();
-  if (!text) return '';
-  if (text === '待定') return '待定';
-  const hit = TOPIC_RULES.find(([, pattern]) => pattern.test(text));
-  return hit ? hit[0] : '其他';
+  return canonicalRuleValue(value, TOPIC_RULES, TOPIC_VALUES);
 }
 
 function canonicalTitleStyle(value) {
@@ -124,7 +137,7 @@ function canonicalVisual(value) {
   if (!text) return '';
   if (text === '待定') return '待定';
   if (VISUAL_VALUES.includes(text)) return text;
-  if (/无|没有|零|0\s*(?:张|图)/.test(text)) return '无图';
+  if (/无|没有|零|(?:^|\D)0(?:张|图)/.test(text)) return '无图';
   const num = text.match(/\d+/);
   if (num) {
     const count = Number(num[0]);
@@ -141,7 +154,8 @@ function canonicalEmphasis(value) {
   if (!text) return '';
   if (text === '待定') return '待定';
   if (EMPHASIS_VALUES.includes(text)) return text;
-  if (/无|没有|零|0/.test(text)) return '无强调';
+  if (/无|没有|零|^0(?:处|次)?$/.test(text)) return '无强调';
+  if (Number(text.match(/\d+/)?.[0]) >= 3) return '密集强调';
   if (/多|密集|多处|充分|很多|频繁/.test(text)) return '密集强调';
   if (/少|局部|适量|一|两|1|2/.test(text)) return '少量强调';
   return '其他';
@@ -647,43 +661,11 @@ function normalizeFeatureInput(raw = {}) {
   return feature;
 }
 
-function timestampMs(value) {
-  if (value == null || value === '') return NaN;
-  const text = String(value).trim();
-  const direct = Date.parse(text);
-  if (Number.isFinite(direct)) return direct;
-  const parsed = Date.parse(text.replace(' ', 'T'));
-  return Number.isFinite(parsed) ? parsed : NaN;
-}
-
-/** 从采集快照里取发布后 ageHours 小时最接近的阅读数；偏离超过容差就视为没有。 */
-function readsAtAge(snapshots, publishedAt, ageHours) {
-  const published = timestampMs(publishedAt);
-  if (!Number.isFinite(published)) return null;
-  const target = published + ageHours * 3600000;
-  let best = null;
-  let bestDiff = Infinity;
-  for (const snapshot of Array.isArray(snapshots) ? snapshots : []) {
-    const captured = timestampMs(snapshot?.capturedAt);
-    const value = readCount(snapshot);
-    if (!Number.isFinite(captured) || value == null) continue;
-    const diff = Math.abs(captured - target);
-    if (diff < bestDiff) { bestDiff = diff; best = value; }
-  }
-  if (best == null) return null;
-  const tolerance = Math.max(6 * 3600000, ageHours * 0.35 * 3600000);
-  return bestDiff <= tolerance ? best : null;
-}
-
-/** 优先 24h、其次 72h，再退化到累计阅读；basis 标明用了哪一种。 */
-function normalizedMetric(item, snapshots) {
-  const reads24 = readsAtAge(snapshots, item?.publishedAt, 24);
-  if (reads24 != null) return { value: reads24, basis: '24h' };
-  const reads72 = readsAtAge(snapshots, item?.publishedAt, 72);
-  if (reads72 != null) return { value: reads72, basis: '72h' };
-  const total = readCount(item);
-  return total == null ? { value: null, basis: 'unknown' } : { value: total, basis: 'total' };
-}
+const LABELS = {
+  topic: TOPIC_VALUES, angle: ANGLE_VALUES, framework: FRAMEWORK_VALUES,
+  opening: OPENING_VALUES, ending: ENDING_VALUES, titleStyle: [...TITLE_STYLES, '其他'],
+  visual: VISUAL_VALUES, emphasis: EMPHASIS_VALUES,
+};
 
 function buildCohort(rows, dimension, allRows = rows) {
   const groups = new Map();
@@ -696,19 +678,28 @@ function buildCohort(rows, dimension, allRows = rows) {
     if (!isFilledValue(value)) continue;
     if (!Number.isFinite(row.metric)) continue;
     if (!groups.has(value)) groups.set(value, []);
-    groups.get(value).push(row.metric);
+    groups.get(value).push(row);
   }
   const all = rows.map(row => row.metric).filter(value => Number.isFinite(value));
   const baseline = median(all);
+  const classified = rows.filter(row => isFilledValue(row.features?.[dimension]) && row.features[dimension] !== '其他').length;
+  const usableCoverage = rows.length ? classified / rows.length : 0;
+  const coverage = allRows.length ? filled / allRows.length : 0;
   const groupsList = [...groups.entries()]
     .map(([value, values]) => {
-      const groupMedian = median(values);
+      const groupMedian = median(values.map(row => row.metric));
+      const reason = value === '其他' ? '未细分'
+        : values.length < MIN_COHORT_SIZE ? '样本少'
+          : coverage < 0.5 || usableCoverage < 0.5 ? '覆盖不足'
+            : values.length === classified ? '缺少对照' : baseline > 0 ? '' : '基准为零';
       return {
         value,
         count: values.length,
         medianReads: groupMedian,
         lift: baseline && groupMedian != null ? Math.round((groupMedian / baseline - 1) * 100) / 100 : null,
-        reliable: values.length >= MIN_COHORT_SIZE,
+        articleIds: values.map(row => row.item.id).filter(Boolean),
+        reliable: !reason,
+        reason,
       };
     })
     .sort((left, right) => (right.medianReads ?? -1) - (left.medianReads ?? -1));
@@ -716,9 +707,12 @@ function buildCohort(rows, dimension, allRows = rows) {
     dimension,
     baseline,
     minCohort: MIN_COHORT_SIZE,
+    labels: LABELS[dimension],
+    classified,
+    usableCoverage: Math.round(usableCoverage * 100) / 100,
     // 该维度的打标覆盖率：分母是全部近作（而不是缩小后的 cohort 子集），
     // 作为「这个维度能不能下结论」的护栏。
-    coverage: allRows.length ? Math.round((filled / allRows.length) * 100) / 100 : 0,
+    coverage: Math.round(coverage * 100) / 100,
     filled,
     groups: groupsList,
   };
@@ -746,13 +740,17 @@ function buildCohortReport(rows) {
     metric: 'reads@24h > 72h > total',
     basis,
     basisCount: cohortRows.length,
+    samples: cohortRows.map(row => ({
+      id: row.item.id, title: row.item.title, reads: row.metric,
+      ageHours: row.observations[basis]?.ageHours ?? null,
+    })),
     taxonomy: {
       topics: TOPIC_VALUES,
       angles: ANGLE_VALUES,
       frameworks: FRAMEWORK_VALUES,
       openings: OPENING_VALUES,
       endings: ENDING_VALUES,
-      titleStyles: TITLE_STYLES,
+      titleStyles: LABELS.titleStyle,
       visuals: VISUAL_VALUES,
       emphases: EMPHASIS_VALUES,
     },
@@ -774,108 +772,13 @@ function buildCohortReport(rows) {
   };
 }
 
-/** 在 cohort 里找 claim 提到的那个维度取值分组；找不到返回 null。 */
-function findCohortGroup(text, cohorts) {
-  const claim = String(text ?? '');
-  if (!claim) return null;
-  const dimensions = cohorts?.dimensions ?? {};
-  for (const dimension of FEATURE_DIMENSIONS) {
-    for (const group of dimensions[dimension]?.groups ?? []) {
-      const value = String(group.value ?? '');
-      if (!value || value === '其他' || value === '待定') continue;
-      if (claim.includes(value)) return { dimension, group, coverage: dimensions[dimension]?.coverage ?? 0 };
-    }
-  }
-  return null;
-}
-
-// 断言方向：多数结论写成「更高 / 提升」，明确写成「更低 / 下降」时反向；
-// 「没有提升」「并未更好」这类否定要翻转，避免把相反结论判成 supported。
-const CLAIM_UP = /更高|更好|有效|提升|多于|优于|带来|高于|增长|管用|表现好|超过|上涨/;
-const CLAIM_DOWN = /更低|更差|偏弱|低于|少于|不如|下降|不高|表现差|没用|下跌/;
-const CLAIM_NEGATION = /没有|并未|并非|并不|没能|无法|难以|不会|不能|不曾|谈不上|算不上|不见得/;
-
-function claimDirection(text) {
-  const value = String(text ?? '');
-  const up = CLAIM_UP.test(value);
-  const down = CLAIM_DOWN.test(value);
-  // 正负同时出现或都没出现时沿用默认「高于基准」，与历史口径一致。
-  if (up === down) return 1;
-  const direction = up ? 1 : -1;
-  return CLAIM_NEGATION.test(value) ? -direction : direction;
-}
-
-/**
- * 把一条假设和 cohort 数据比对：claim 里提到某个维度取值时，看该组是否可靠、lift 方向，
- * 给出 AI 建议状态（只读建议，不自动改写；Agent / 人在 UI 一键采纳）。
- * 返回 null 表示 claim 没命中任何 cohort 分组，或样本不足。
- */
-function evaluateHypothesisAgainstCohorts(hypothesis, cohorts) {
-  const text = String(hypothesis?.claim ?? '');
-  if (!text) return null;
-  const hit = findCohortGroup(text, cohorts);
-  if (!hit) return null;
-  const { dimension, group, coverage } = hit;
-  const base = {
-    dimension,
-    value: group.value,
-    count: group.count,
-    medianReads: group.medianReads,
-    lift: group.lift,
-    reliable: Boolean(group.reliable),
-    coverage,
-  };
-  // 覆盖率过低时 lift 不可信，只当线索。
-  if (!group.reliable || group.lift == null || coverage < 0.5) {
-    return { ...base, suggestedStatus: 'pending', confidence: 0.3 };
-  }
-  const direction = claimDirection(text);
-  const lift = group.lift;
-  if (direction > 0 && lift >= COHORT_LIFT_THRESHOLD) return { ...base, suggestedStatus: 'supported', confidence: 0.75 };
-  if (direction > 0 && lift <= -COHORT_LIFT_THRESHOLD) return { ...base, suggestedStatus: 'rejected', confidence: 0.7 };
-  if (direction < 0 && lift <= -COHORT_LIFT_THRESHOLD) return { ...base, suggestedStatus: 'supported', confidence: 0.75 };
-  if (direction < 0 && lift >= COHORT_LIFT_THRESHOLD) return { ...base, suggestedStatus: 'rejected', confidence: 0.7 };
-  return { ...base, suggestedStatus: 'pending', confidence: 0.4 };
-}
-
-/**
- * 把一条写前预测和 cohort 比对：claim 命中某组时，按 claim 方向看 lift 是否达到 expectedLift。
- * 「会下降」类预测在 lift 为负时命中；只读建议，状态由 Agent / 人最终确认。
- */
-function evaluatePredictionAgainstCohorts(prediction, cohorts) {
-  const hit = findCohortGroup(prediction?.claim, cohorts);
-  if (!hit) return null;
-  const { dimension, group, coverage } = hit;
-  const expectedLift = finiteNumber(prediction?.expectedLift) ?? DEFAULT_EXPECTED_LIFT;
-  const base = {
-    dimension,
-    value: group.value,
-    count: group.count,
-    medianReads: group.medianReads,
-    lift: group.lift,
-    expectedLift,
-    reliable: Boolean(group.reliable),
-    coverage,
-  };
-  if (!group.reliable || group.lift == null || coverage < 0.5) {
-    return { ...base, suggestedStatus: 'pending', confidence: 0.3 };
-  }
-  if (claimDirection(prediction?.claim) < 0) {
-    if (group.lift <= -expectedLift) return { ...base, suggestedStatus: 'confirmed', confidence: 0.8 };
-    if (group.lift >= 0) return { ...base, suggestedStatus: 'missed', confidence: 0.7 };
-    return { ...base, suggestedStatus: 'pending', confidence: 0.4 };
-  }
-  if (group.lift >= expectedLift) return { ...base, suggestedStatus: 'confirmed', confidence: 0.8 };
-  if (group.lift <= 0) return { ...base, suggestedStatus: 'missed', confidence: 0.7 };
-  return { ...base, suggestedStatus: 'pending', confidence: 0.4 };
-}
-
 function buildPredictionSummary(predictions) {
   const pending = predictions.filter(item => item.status === 'pending');
   const withSuggestion = pending.filter(item =>
     item.evaluation && item.evaluation.suggestedStatus && item.evaluation.suggestedStatus !== 'pending');
   return {
     pendingCount: pending.length,
+    unlinkedCount: pending.filter(item => item.basis && !item.targetArticleId).length,
     confirmedCount: predictions.filter(item => item.status === 'confirmed').length,
     missedCount: predictions.filter(item => item.status === 'missed').length,
     suggestedCount: withSuggestion.length,
@@ -990,7 +893,7 @@ function normalizeHypothesis(raw = {}) {
   const dimension = HYPOTHESIS_DIMENSIONS.has(raw.dimension) ? raw.dimension : 'topic';
   const status = HYPOTHESIS_STATUSES.has(raw.status) ? raw.status : 'pending';
   const evidence = Array.isArray(raw.evidenceArticleIds)
-    ? raw.evidenceArticleIds.map(id => String(id).trim()).filter(Boolean).slice(0, 20)
+    ? [...new Set(raw.evidenceArticleIds.map(id => String(id).trim()).filter(Boolean))].slice(0, 20)
     : [];
   const confidence = finiteNumber(raw.confidence);
   return {
@@ -1012,14 +915,26 @@ function normalizePrediction(raw = {}) {
   const dimension = FEATURE_DIMENSIONS.includes(raw.dimension) ? raw.dimension : 'topic';
   const status = PREDICTION_STATUSES.has(raw.status) ? raw.status : 'pending';
   const evidence = Array.isArray(raw.evidenceArticleIds)
-    ? raw.evidenceArticleIds.map(id => String(id).trim()).filter(Boolean).slice(0, 20)
+    ? [...new Set(raw.evidenceArticleIds.map(id => String(id).trim()).filter(Boolean))].slice(0, 20)
     : [];
   const expectedLift = finiteNumber(raw.expectedLift);
+  const implied = basisInClaim(claim);
+  const basis = raw.basis || implied;
+  if (basis && !['24h', '72h'].includes(basis)) throw evolutionError('预测口径只能是 24h 或 72h');
+  if (implied && basis !== implied) throw evolutionError('预测口径与原文不一致');
+  const declared = explicitBaseline(claim);
+  const baselineReads = raw.baselineReads == null ? declared : finiteNumber(raw.baselineReads);
+  if (raw.baselineReads != null && !(baselineReads > 0)) throw evolutionError('预测基准必须大于零');
+  if (declared != null && declared !== baselineReads) throw evolutionError('预测基准与原文不一致');
   return {
     id: String(raw.id ?? '').trim() || randomUUID(),
     dimension,
     claim,
     status,
+    basis,
+    targetArticleId: String(raw.targetArticleId ?? '').trim().slice(0, 160),
+    baselineReads: baselineReads > 0 ? baselineReads : null,
+    baselineSource: !(baselineReads > 0) ? null : raw.baselineSource || (declared != null ? 'claim' : 'manual'),
     expectedLift: expectedLift == null ? DEFAULT_EXPECTED_LIFT : Math.min(5, Math.max(0, expectedLift)),
     evidenceArticleIds: evidence,
     note: clipText(raw.note, 200),
@@ -1031,6 +946,7 @@ function normalizePrediction(raw = {}) {
  * @param {string} dataDir
  * @param {{
  *   listPublished?: (opts?: { days?: number, limit?: number }) => { items?: object[] },
+ *   getPublished?: (id: string) => object | null,
  *   listSnapshots?: (id: string, opts?: { limit?: number }) => object[],
  *   listSnapshotsBatch?: (ids: string[], opts?: { limit?: number }) => Map<string, object[]>,
  *   now?: () => number,
@@ -1039,7 +955,7 @@ function normalizePrediction(raw = {}) {
  *   会再按 days 时间窗在客户端裁剪，listPublished 是否支持 days 不影响最终结果。
  *   listSnapshotsBatch 可选：一次取回多个文章的采集快照，避免逐篇查询的 N+1。
  */
-export function createArticleEvolutionStore(dataDir, { listPublished, listSnapshots, listSnapshotsBatch, now } = {}) {
+export function createArticleEvolutionStore(dataDir, { listPublished, getPublished, listSnapshots, listSnapshotsBatch, now } = {}) {
   const nowMs = () => {
     try { return Number(now?.()) || Date.now(); }
     catch { return Date.now(); }
@@ -1047,6 +963,8 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
   const root = () => ensureDir(join(dataDir, 'article-evolution'));
   const publishedPath = () => join(root(), 'published-recent.json');
   const analysisPath = () => join(root(), 'latest-analysis.md');
+  const contextPath = () => join(root(), 'latest-analysis-context.json');
+  const analysisDigest = markdown => createHash('sha256').update(markdown.trim()).digest('hex');
   const logPath = () => join(root(), 'evolution-log.md');
   const rulesPath = () => join(root(), 'standing-rules.json');
   const featuresPath = () => join(root(), 'article-features.json');
@@ -1119,13 +1037,23 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     const normalized = (Array.isArray(items) ? items : []).map(normalizeItem);
     const cards = liveCards({ days });
     if (!cards.length) return uniqueItems(normalized).slice(0, MAX_ITEMS);
+    const titles = uniqueTitles(cards);
     return cards.map(card => {
       const id = String(card?.id ?? '').trim();
       const title = String(card?.title ?? '').trim();
-      const matched = normalized.find(item =>
-        (id && item.id === id) || (title && item.title === title));
+      const matched = (id && normalized.find(item => item.id === id))
+        || (titles.has(title) && normalized.find(item => item.title === title));
       return cardToItem(card, matched?.note ?? '');
     }).slice(0, MAX_ITEMS);
+  }
+
+  function uniqueTitles(items) {
+    const counts = new Map();
+    for (const item of items) {
+      const title = String(item.title ?? '').trim();
+      if (title) counts.set(title, (counts.get(title) || 0) + 1);
+    }
+    return new Set([...counts].filter(([, count]) => count === 1).map(([title]) => title));
   }
 
   function snapshotFromItems(items, { days, source, syncedAt, liveRefreshedAt }) {
@@ -1148,15 +1076,16 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     if (!cards.length) return null;
     const noteById = new Map();
     const noteByTitle = new Map();
+    const titles = uniqueTitles(cards);
     for (const raw of notes) {
       const item = normalizeItem(raw);
       if (item.id) noteById.set(item.id, item.note);
-      if (item.title) noteByTitle.set(item.title, item.note);
+      if (titles.has(item.title)) noteByTitle.set(item.title, item.note);
     }
     const items = cards.map(card => {
       const id = String(card?.id ?? '').trim();
       const title = String(card?.title ?? '').trim();
-      const note = noteById.get(id) || noteByTitle.get(title) || '';
+      const note = noteById.get(id) ?? noteByTitle.get(title) ?? '';
       return cardToItem(card, note);
     });
     return snapshotFromItems(items, {
@@ -1438,22 +1367,22 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     const stamp = new Date(nowMs()).toISOString();
     const existing = readFeatureOverrides()
       .map(raw => {
-        try { return normalizeFeatureInput(raw); } catch { return null; }
+        try { return { ...normalizeFeatureInput(raw), updatedAt: raw.updatedAt }; } catch { return null; }
       })
       .filter(Boolean);
     const merged = [...existing];
     for (const raw of items) {
       const feature = normalizeFeatureInput(raw);
-      const index = merged.findIndex(item =>
-        (feature.id && item.id === feature.id) || (feature.title && item.title === feature.title));
+      const index = merged.findIndex(item => feature.id ? item.id === feature.id : !item.id && item.title === feature.title);
       if (index < 0) {
-        merged.push({ ...feature, updatedAt: stamp });
+        merged.unshift({ ...feature, updatedAt: stamp });
         continue;
       }
       const current = merged[index];
       const next = { ...current };
       for (const key of FEATURE_DIMENSIONS) {
-        if (feature[key]) next[key] = feature[key];
+        if (raw[key] === null) next[key] = '';
+        else if (feature[key]) next[key] = feature[key];
       }
       next.id = feature.id || current.id;
       next.title = feature.title || current.title;
@@ -1461,9 +1390,11 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
       if (confidence != null) next.confidence = Math.min(1, Math.max(0, confidence));
       next.source = 'manual';
       next.updatedAt = stamp;
-      merged[index] = next;
+      merged.splice(index, 1);
+      merged.unshift(next);
     }
-    const normalized = merged.slice(0, MAX_FEATURES);
+    const normalized = merged.filter(item => FEATURE_DIMENSIONS.some(key => item[key]))
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))).slice(0, MAX_FEATURES);
     writeJsonAtomic(featuresPath(), { items: normalized, updatedAt: stamp });
     notifyChange('features');
     return normalized;
@@ -1474,11 +1405,12 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     const overrides = readFeatureOverrides();
     const byId = new Map();
     const byTitle = new Map();
+    const titles = uniqueTitles(items);
     for (const raw of overrides) {
       let feature;
       try { feature = normalizeFeatureInput(raw); } catch { continue; }
       if (feature.id) byId.set(feature.id, feature);
-      if (feature.title) byTitle.set(feature.title, feature);
+      if (!feature.id && titles.has(feature.title)) byTitle.set(feature.title, feature);
     }
     return (Array.isArray(items) ? items : []).map(item => {
       const parsed = parseNoteFeatures(item?.note);
@@ -1494,6 +1426,8 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
         id: String(item?.id ?? '').trim(),
         title: String(item?.title ?? '').trim(),
         note: String(item?.note ?? '').trim(),
+        inferred: parsed,
+        overriddenFields: FEATURE_DIMENSIONS.filter(key => Boolean(override?.[key])),
         ...merged,
         confidence: override ? override.confidence : Math.round((filled / FEATURE_DIMENSIONS.length) * 100) / 100,
         source: override ? 'manual' : (filled ? 'note' : 'none'),
@@ -1502,6 +1436,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
   }
 
   function buildMetricRows(items) {
+    const clock = nowMs();
     const features = buildFeatures(items);
     // 一次批量取回所有文章的采集快照，避免每篇一次查询（最多 50 次/GET）。
     let snapshotBatches = null;
@@ -1509,7 +1444,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
       const ids = features.map(feature => feature.id).filter(Boolean);
       if (ids.length) {
         try {
-          snapshotBatches = listSnapshotsBatch(ids, { limit: 200 });
+          snapshotBatches = listSnapshotsBatch(ids, { limit: 200, windows: snapshotWindows(items, clock) });
           if (!(snapshotBatches instanceof Map)) snapshotBatches = null;
         } catch {
           snapshotBatches = null;
@@ -1523,13 +1458,18 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
         try { snapshots = listSnapshots(item.id, { limit: 200 }) || []; } catch { snapshots = []; }
       }
       snapshots = snapshots ?? [];
-      const metric = normalizedMetric(item, snapshots);
+      const observations = {
+        '24h': matchSnapshot(snapshots, item.publishedAt, '24h', clock),
+        '72h': matchSnapshot(snapshots, item.publishedAt, '72h', clock),
+      };
+      const basis = observations['24h'] ? '24h' : observations['72h'] ? '72h' : readCount(item) != null ? 'total' : 'unknown';
       return {
         item,
         features: feature,
         featureCount: FEATURE_DIMENSIONS.filter(key => isFilledValue(feature[key])).length,
-        metric: metric.value,
-        basis: metric.basis,
+        observations,
+        metric: observations[basis]?.value ?? readCount(item),
+        basis,
       };
     });
   }
@@ -1603,7 +1543,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     return { id, deleted: true };
   }
 
-  /* ---------- 写前预测台账：写稿前登记，发布后按 cohort 判定命中/未中 ---------- */
+  /* ---------- 写前预测台账 ---------- */
 
   function readPredictions() {
     const stored = readJson(predictionsPath(), { predictions: [] });
@@ -1619,10 +1559,18 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     }).filter(Boolean).slice(0, MAX_PREDICTIONS);
   }
 
+  // 新建时固定同口径中位数。旧记录只读取其原文中的基准，不拿今天的数据补写历史。
+  function timedBaseline(basis, rows) {
+    const values = rows.map(row => row.observations[basis]).filter(sample => sample && sample.diff <= 3_600_000).map(sample => sample.value);
+    if (values.length < MIN_COHORT_SIZE) return null;
+    return median(values) || null;
+  }
+
   /** 按 id 或同维度同 claim 合并；状态明确改成 confirmed/missed 时补 resolvedAt。 */
   function savePredictions(items) {
     if (!Array.isArray(items)) throw evolutionError('predictions 需要数组', 'INVALID_EVOLUTION');
     const map = new Map(readPredictions().map(prediction => [prediction.id, prediction]));
+    let referenceRows;
     const stamp = new Date(nowMs()).toISOString();
     for (const raw of items) {
       const rawId = String(raw?.id ?? '').trim();
@@ -1634,11 +1582,16 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
         const claimText = String(raw?.claim ?? raw?.text ?? '').trim();
         if (!claimText) throw evolutionError('更新预测需要 id，或提供 dimension + claim', 'INVALID_EVOLUTION');
         normalized = normalizePrediction(raw);
-        target = [...map.values()].find(prediction =>
+        target = raw.newRound ? null : [...map.values()].find(prediction =>
           prediction.dimension === normalized.dimension
           && compactComparable(prediction.claim) === compactComparable(normalized.claim)) || null;
       }
       if (!target) {
+        if (normalized.basis && normalized.baselineReads == null && explicitBaseline(normalized.claim) == null && !normalized.targetArticleId) {
+          referenceRows ??= buildMetricRows(withLiveRefresh(readJson(publishedPath(), null))?.items ?? []);
+          normalized.baselineReads = timedBaseline(normalized.basis, referenceRows);
+          if (normalized.baselineReads != null) normalized.baselineSource = 'registration';
+        }
         map.set(normalized.id, {
           ...normalized,
           resolvedAt: normalized.status === 'pending' ? null : stamp,
@@ -1653,6 +1606,19 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
       }
       const mergedRaw = { ...target, ...patch, id: target.id };
       if (raw?.text !== undefined && raw?.claim === undefined) mergedRaw.claim = raw.text;
+      if (target.basis && target.status !== 'pending' && raw.targetArticleId !== undefined && raw.targetArticleId !== target.targetArticleId) {
+        throw evolutionError('先将预测退回待验证再更改关联');
+      }
+      if (target.basis && mergedRaw.claim !== target.claim) throw evolutionError('已登记的预测内容不能更改，请另建预测');
+      if (target.basis && raw.expectedLift !== undefined && finiteNumber(raw.expectedLift) !== target.expectedLift) throw evolutionError('已登记的预测幅度不能更改，请另建预测');
+      if (target.basis && mergedRaw.basis !== target.basis) throw evolutionError('已登记的预测口径不能更改，请另建预测');
+      if (raw.baselineReads != null && target.baselineReads != null && Number(raw.baselineReads) !== target.baselineReads) {
+        throw evolutionError('已登记的预测基准不能更改，请另建预测');
+      }
+      if (target.baselineReads != null) {
+        mergedRaw.baselineReads = target.baselineReads;
+        mergedRaw.baselineSource = target.baselineSource;
+      }
       const merged = normalizePrediction(mergedRaw);
       map.set(target.id, {
         ...target,
@@ -1690,23 +1656,38 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
     const published = withLiveRefresh(diskPublished);
     const standingRules = readStandingRules();
     const items = published?.items ?? [];
-    const rows = buildMetricRows(items);
+    const savedPredictions = readPredictions();
+    // 单篇预测可能跨过近作时间窗。补取指定文章，不让它们混入本轮基准。
+    const recentIds = new Set(items.map(item => item.id));
+    const extras = [];
+    if (getPublished) {
+      for (const id of new Set(savedPredictions.map(item => item.targetArticleId).filter(Boolean))) {
+        if (recentIds.has(id)) continue;
+        const article = getPublished(id);
+        if (article) extras.push(cardToItem(article));
+      }
+    }
+    const allRows = buildMetricRows([...items, ...extras]);
+    const rows = allRows.slice(0, items.length);
+    const observations = new Map(allRows.map(row => [row.item.id, row]));
     const cohorts = buildCohortReport(rows);
-    // 给每条假设附上 cohort 自动研判（只读建议，状态仍由 Agent / 人在 UI 采纳）。
+    const latestAnalysis = readText(analysisPath(), '');
+    const context = readJson(contextPath(), null);
+    const snapshot = context?.digest === analysisDigest(latestAnalysis) ? context.snapshot : null;
     const hypotheses = readHypotheses().map(hypothesis => ({
       ...hypothesis,
-      cohortEvidence: evaluateHypothesisAgainstCohorts(hypothesis, cohorts),
+      cohortEvidence: assessGroup(hypothesis, cohorts),
     }));
-    // 写前预测同样附 cohort 研判：lift 是否达到 expectedLift。
-    const predictions = readPredictions().map(prediction => ({
+    const predictions = savedPredictions.map(prediction => ({
       ...prediction,
-      evaluation: evaluatePredictionAgainstCohorts(prediction, cohorts),
+      evaluation: assessPrediction(prediction, cohorts, observations, nowMs()),
     }));
     return {
       path: 'DATA_DIR/article-evolution',
       publishedRecent: published,
       standingRules,
-      latestAnalysis: readText(analysisPath(), ''),
+      latestAnalysis,
+      reviewComparison: reviewComparison(latestAnalysis, snapshot, cohorts),
       evolutionLog: readEvolutionLog(),
       evolutionLogLimit: MAX_LOG_ENTRIES,
       features: rows.map(row => row.features),
@@ -1806,6 +1787,12 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
   function saveLatestAnalysis(markdown) {
     const text = clipText(markdown, MAX_ANALYSIS).trim();
     if (!text) throw evolutionError('latest-analysis 不能为空', 'INVALID_EVOLUTION');
+    const existing = readText(analysisPath(), '');
+    if (existing.trim() !== text) {
+      const items = withLiveRefresh(readJson(publishedPath(), null))?.items ?? [];
+      const snapshot = cohortSnapshot(buildCohortReport(buildMetricRows(items)));
+      writeJsonAtomic(contextPath(), { digest: analysisDigest(text), snapshot: { ...snapshot, source: 'saved', at: new Date(nowMs()).toISOString() } });
+    }
     writeTextAtomic(analysisPath(), `${text}\n`);
     notifyChange('latestAnalysis');
     return { bytes: Buffer.byteLength(`${text}\n`, 'utf8') };
