@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-const app = readFileSync(new URL('./app/main.jsx', import.meta.url), 'utf8');
+const app = ['main', 'ui', 'Reading', 'Review', 'Collect']
+  .map(name => readFileSync(new URL(`./app/${name}.jsx`, import.meta.url), 'utf8')).join('\n');
 const web = readFileSync(new URL('./main.jsx', import.meta.url), 'utf8');
 const css = readFileSync(new URL('./app/app.css', import.meta.url), 'utf8');
 const markdown = readFileSync(new URL('./app/markdown.js', import.meta.url), 'utf8');
@@ -22,7 +23,7 @@ test('app article body is rendered as markdown and stays inside the screen', () 
   assert.match(app, /if \(statusRequest\.current\) return statusRequest\.current/);
   assert.match(app, /timer = setTimeout\(poll, 2000\)/);
   assert.doesNotMatch(app, /setInterval\(load, 2000\)/);
-  assert.match(app, /近 30 天新增阅读折线/);
+  assert.match(app, /近 \$\{range\} 天新增阅读折线/);
   assert.match(css, /text-align:\s*start/);
   assert.match(app, /<Markdown text=\{article\.summary\}/);
   assert.doesNotMatch(app, /plainText/);
