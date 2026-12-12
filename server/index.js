@@ -17,7 +17,7 @@ import { WechatPublisher } from './wechat-publisher.js';
 import { uploadWechatDraft } from './draft-service.js';
 import { approveWechatSubmission, createWechatSubmission, deleteWechatSubmission, getWechatSubmission, listWechatSubmissions, rejectWechatSubmission, reopenWechatSubmission, updateWechatSubmission } from './draft-review.js';
 import { WechatBrowserCollector } from './wechat-browser.js';
-import { createCollectionScheduler } from './collect-scheduler.js';
+import { createCollectionScheduler, DEFAULT_COLLECT_DAYS } from './collect-scheduler.js';
 import { createDailyCompactionScheduler } from './compaction-scheduler.js';
 import { exportMigrationPackage, importMigrationPackage } from './migration.js';
 import { loadWechatCredentials, saveWechatCredentials } from './wechat-credentials.js';
@@ -145,10 +145,10 @@ const collectPageType = ['published', 'drafts', 'analytics'].includes(String(pro
   : 'published';
 const storedCollectDays = store.getSetting('wechat.collectDays', undefined);
 // 最近三天按自然日截断，无法覆盖满 72 小时的目标时刻。显式配置仍优先。
-const collectDaysEnv = String(process.env.WECHAT_COLLECT_DAYS ?? '4').trim().toLowerCase();
+const collectDaysEnv = String(process.env.WECHAT_COLLECT_DAYS ?? DEFAULT_COLLECT_DAYS).trim().toLowerCase();
 const collectDaysFromEnv = (collectDaysEnv === '' || collectDaysEnv === 'all')
   ? null
-  : (Number.isInteger(Number(collectDaysEnv)) && Number(collectDaysEnv) > 0 ? Number(collectDaysEnv) : 3);
+  : (Number.isInteger(Number(collectDaysEnv)) && Number(collectDaysEnv) > 0 ? Number(collectDaysEnv) : DEFAULT_COLLECT_DAYS);
 const collectDays = (() => {
   if (storedCollectDays === undefined || storedCollectDays === null) return collectDaysFromEnv;
   if (storedCollectDays === 'all' || storedCollectDays === '') return null;
@@ -754,6 +754,7 @@ app.post('/api/wechat/evolution/log', (request, response) => {
 app.put('/api/wechat/evolution/analysis', (request, response) => {
   try {
     const result = articleEvolution.saveAnalysisBundle({
+      days: request.body?.days, basis: request.body?.basis,
       latestAnalysis: request.body?.latestAnalysis ?? request.body?.markdown ?? '',
       logEntry: request.body?.logEntry ?? '',
       points: request.body?.points,
@@ -1154,7 +1155,7 @@ app.post('/api/wechat/collect', async (request, response) => {
     const hasDaysKey = Object.prototype.hasOwnProperty.call(request.body ?? {}, 'days');
     // 未显式传 days 时，与定时采集共用 wechat.collectDays
     const scheduleDays = collectScheduler.status()?.days;
-    const storedDays = store.getSetting('wechat.collectDays', scheduleDays === undefined ? 3 : scheduleDays);
+    const storedDays = store.getSetting('wechat.collectDays', scheduleDays === undefined ? DEFAULT_COLLECT_DAYS : scheduleDays);
     const requestedDays = hasDaysKey ? request.body.days : storedDays;
     const days = resolveCollectionDays(requestedDays, { hasExistingContent });
     const hasLimitKey = Object.prototype.hasOwnProperty.call(request.body ?? {}, 'limit');

@@ -77,6 +77,10 @@ async function openConsole(browser, mobile) {
       evolution.saveArticleFeatures(route.request().postDataJSON().features);
       return json({ memory: evolution.getMemory() });
     }
+    if (route.request().method() === 'PUT' && path === '/api/wechat/evolution/hypotheses') {
+      evolution.saveHypotheses(route.request().postDataJSON().hypotheses);
+      return json({ memory: evolution.getMemory() });
+    }
     if (!path.startsWith('/api/') || route.request().method() !== 'GET') return route.abort();
     const args = Object.fromEntries(url.searchParams);
     switch (path.slice(5)) {
@@ -94,13 +98,16 @@ async function openConsole(browser, mobile) {
       });
       case 'wechat/sync-runs': return json([]);
       case 'wechat/evolution/events': return route.fulfill({ contentType: 'text/event-stream', body: ': ok\n\n' });
-      case 'wechat/evolution': return json(evolution.getMemory());
+      case 'wechat/evolution': return json(evolution.getMemory(args));
       case 'wechat/submissions': return json({ items: args.status === 'pending' ? submissions : [], counts: { pending: 2 }, configured: true });
       case 'wechat/publisher': return json({ configured: true, covers: [] });
       case 'skills': return json({ items: [{ id: 'sample', name: '写稿指南' }] });
       case 'skills/sample': return json({ id: 'sample', name: '写稿指南', files: [{ path: 'SKILL.md', content: `# 指南内容 ${++skillVersion}` }] });
       case 'logs': return json({ items: [{ id: '1', source: 'import', level: 'info', message: '模拟导入完成' }] });
       default:
+        if (path.startsWith('/api/wechat/evolution/reviews/')) return json(evolution.review(path.split('/').at(-1)));
+        if (path.startsWith('/api/wechat/evolution/articles/')) return json(evolution.articleProfile(path.split('/').at(-1)));
+        if (path.endsWith('/changes')) return json({ changes: evolution.predictionChanges(path.split('/').at(-2)) });
         if (path.startsWith('/api/wechat/articles/')) return json(wechatArticleDetail(store, path.split('/').at(-1)));
         return json({});
     }
@@ -114,6 +121,10 @@ const check = (page, selector, hasText) => page.locator(selector).filter({ hasTe
 
 async function evolutionChecks(page, mobile) {
   const tab = name => page.getByRole('tab', { name }).click();
+  const fits = async () => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.locator('.learn-article summary').first().click();
+  await check(page,'.learn-article[open]','122 次');
+  await fits();
   await page.getByRole('button', { name: '编辑标签' }).first().click();
   assert.equal(await page.locator('.memory-fields select').count(), 8);
   await page.getByLabel('角度', { exact: true }).selectOption('权限边界');
@@ -124,23 +135,49 @@ async function evolutionChecks(page, mobile) {
   await click(page, '保存标签');
   await page.locator('.memory-fields').waitFor({ state: 'hidden' });
   assert.match(await page.locator(mobile ? '.app-evo-tags' : '.evolution-feature-tags').first().innerText(), /教程方法/);
+  await tab(/写稿建议/);
+  await check(page, '.learn-brief', '下一篇怎么写');
+  await page.getByLabel('筛选选题').selectOption('办公集成');
+  await check(page, '.learn-list', '办公集成');
+  await fits();
   await tab(mobile ? /归因/ : /选题\/框架/);
+  await check(page, '.learn-panel', '72h 精确观测');
+  await page.getByLabel('阅读时点').selectOption('72h');
+  await check(page, '.learn-panel', '24h 精确观测');
+  await page.getByLabel('阅读时点').selectOption('24h');
+  await page.getByLabel('验证天数').selectOption('30');
+  await check(page, '.learn-panel', '近似');
+  await fits();
   if (mobile) await page.locator('.app-evo-dim summary').first().click();
   await page.locator('.memory-samples summary').first().click();
   await check(page, '.memory-samples li', '示例文章第1篇');
   await tab(/假设/);
   await check(page, '.memory-evidence', '模型发布');
+  await page.getByText('核对比较条件',{exact:true}).click();
+  await page.getByLabel('比较符').selectOption('gte');
+  await click(page, '保存条件并重新验证');
+  await check(page, '.memory-evidence', '主组还需');
+  await fits();
   await tab(/预测/);
+  await check(page, '.learn-panel', '暂无可验证结果');
+  await page.getByText('查找更早发表的文章').click();
+  await click(page, '搜索历史');
+  await check(page,'.learn-more','可选 23 篇');
   await check(page, '.memory-evidence', '目标 ≥ 120 次');
   await page.getByLabel('选择预测对应的文章').selectOption('a0');
   await click(page, '关联文章');
   await check(page, '.memory-evidence', '采到 122 次');
   await check(page, '.memory-evidence', '达到目标');
+  await check(page,'.learn-panel','100%');
+  await fits();
   await page.getByLabel('选择预测对应的文章').selectOption('');
   await click(page, '解除关联');
   await check(page, '.memory-evidence', '待关联');
   await tab(/复盘/);
   await check(page, '.memory-evidence', '复盘后样本或基准已变化');
+  await page.getByText(/历史版本 · /).click();
+  await page.getByLabel('选择复盘版本').selectOption({index:1});
+  await check(page, '.learn-more pre', '样本复盘');
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 }
 

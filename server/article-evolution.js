@@ -413,7 +413,7 @@ const CONTRACT_OBSERVATION = [
 
 function parseWordingPoint(raw) {
   const text = String(raw ?? '').replace(/\s+/g, ' ').trim().replace(/^\d+[.、)\]]\s*/, '');
-  if (!text) return { error: 'points 需要恰好 3 条非空措辞观察' };
+  if (!text) return { error: '请移除空白观察，没有新发现可传空数组' };
   if (text.length > MAX_POINT) return { error: '一条措辞观察请控制在 360 字以内，并保留《标题》和「原文」' };
   const title = text.match(/《([^》]{1,80})》/);
   const quote = text.match(/[「“"]([^」”"]{4,160})[」”"]/);
@@ -789,7 +789,7 @@ function buildPredictionSummary(predictions) {
   return {
     metrics: forecastMetrics(predictions),
     pendingCount: pending.length,
-    unlinkedCount: pending.filter(item => item.basis && !item.targetArticleId).length,
+    unlinkedCount: pending.filter(item => item.basis && !item.targetArticleId && item.submission?.status !== 'pending').length,
     confirmedCount: predictions.filter(item => item.status === 'confirmed').length,
     missedCount: predictions.filter(item => item.status === 'missed').length,
     suggestedCount: withSuggestion.length,
@@ -905,6 +905,8 @@ function comparisonFields(raw, dimension) {
     fields[key] = raw[key];
   }
   if (fields.subject && fields.subject === fields.reference) throw evolutionError('主组和对照组不能相同');
+  const implied = basisInClaim(raw.claim);
+  if (implied && fields.basis && implied !== fields.basis) throw evolutionError('观测时点与原文不一致，请另建假设');
   if (raw.minLift != null && raw.minLift !== '') {
     const value = finiteNumber(raw.minLift);
     if (value == null || value < 0 || value > (['gte','lte'].includes(fields.operator) ? 1 : 5)) throw evolutionError('请检查最小差异或允许偏差');
@@ -1525,6 +1527,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
   function saveHypotheses(items) {
     if (!Array.isArray(items)) throw evolutionError('hypotheses 需要数组', 'INVALID_EVOLUTION');
     const map = new Map(readHypotheses().map(hypothesis => [hypothesis.id, hypothesis]));
+    const previous = new Map(map);
     const stamp = new Date(nowMs()).toISOString();
     for (const raw of items) {
       const rawId = String(raw?.id ?? '').trim();
@@ -1552,7 +1555,6 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
       if (raw?.text !== undefined && raw?.claim === undefined) mergedRaw.claim = raw.text;
       const merged = normalizeHypothesis(mergedRaw);
       map.set(target.id, {
-        ...target,
         ...merged,
         id: target.id,
         createdAt: target.createdAt || stamp,
@@ -1560,6 +1562,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
       });
     }
     const next = [...map.values()].sort((left, right) => String(right.updatedAt || '').localeCompare(String(left.updatedAt || '')));
+    history.record('hypothesis', next.filter(h => h !== previous.get(h.id)).map(h => ({ ...h, previous: previous.get(h.id) || null })));
     writeJsonAtomic(hypothesesPath(), { hypotheses: next, updatedAt: stamp });
     notifyChange('hypotheses');
     return next;
@@ -1627,7 +1630,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
           referenceRows ??= buildMetricRows(withLiveRefresh(readJson(publishedPath(), null))?.items ?? []);
           const { baseline, samples } = timedBaseline(normalized.basis, referenceRows);
           normalized.baselineReads = baseline;
-          normalized.baselineSamples = samples;
+          normalized.baselineSamples = baseline ? samples : [];
           if (normalized.baselineReads != null) normalized.baselineSource = 'registration';
         }
         map.set(normalized.id, {
@@ -1695,11 +1698,18 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
       if (p.status !== 'pending') throw evolutionError('同一投稿已有确认结果，请先退回待验证');
       map.set(id, { ...p, targetArticleId: shared.get(s.id), updatedAt: stamp });
     }
+    const owners = new Map();
+    for (const p of map.values()) {
+      const s = index.get(p.id);
+      if (!s || !p.targetArticleId) continue;
+      if (owners.has(p.targetArticleId) && owners.get(p.targetArticleId) !== s.id) throw evolutionError('文章已关联另一篇投稿，请核对');
+      owners.set(p.targetArticleId, s.id);
+    }
     const next = [...map.values()].sort((left, right) => String(right.updatedAt || '').localeCompare(String(left.updatedAt || '')));
     history.record('prediction', next.filter(p => p !== original.get(p.id)).map(p => ({ id: p.id, actor, status: p.status,
       targetArticleId: p.targetArticleId, previous: original.get(p.id)?.targetArticleId || null, reason: p.reason })));
     writeJsonAtomic(predictionsPath(), { predictions: next, updatedAt: stamp });
-    if (next.some(p => p.basis && p.targetArticleId)) history.pinResults(getMemory().predictions);
+    if (updates.some(p => p.targetArticleId)) history.pinResults(getMemory().predictions);
     notifyChange('predictions');
     return next;
   }
@@ -1732,7 +1742,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
     }
     const validationDays = [7, 30, 90].includes(Number(days)) ? Number(days) : published?.windowDays || 7;
     const validation = validationDays !== published?.windowDays && listPublished ? liveCards({ days: validationDays }) : items;
-    const previous = history.articles(validation.map(item => item.id));
+    const previous = validation === items ? new Map() : history.articles(validation.map(item => item.id));
     const sampleItems = validation === items ? items : validation.map(item =>
       cardToItem(item, items.find(row => row.id === item.id)?.note ?? previous.get(item.id)?.note ?? ''));
     // 单篇预测可能跨过近作时间窗。补取指定文章，不让它们混入本轮基准。
@@ -1822,7 +1832,8 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
   function articleProfile(id) {
     const stored = history.articles([id]).get(id);
     const live = getPublished?.(id);
-    const article = live ? cardToItem(live, stored?.note) : stored;
+    const recent = readJson(publishedPath(), null)?.items?.find(row => row.id === id);
+    const article = live ? cardToItem(live, recent?.note ?? stored?.note) : recent ?? stored;
     if (!article) return null;
     const memory = getMemory();
     const predictions = memory.predictions.filter(p => p.targetArticleId === id);
@@ -1914,22 +1925,27 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
     return payload;
   }
 
-  function saveLatestAnalysis(markdown, { points = [], apply = '' } = {}) {
+  function saveLatestAnalysis(markdown, { points = [], apply = '', newReview = false, days, basis } = {}) {
     const text = clipText(markdown, MAX_ANALYSIS).trim();
     if (!text) throw evolutionError('latest-analysis 不能为空', 'INVALID_EVOLUTION');
     const existing = readText(analysisPath(), '');
-    const memory = getMemory();
+    const memory = getMemory({ days, basis });
     if (existing.trim() && !memory.reviews.length) {
       history.saveReview({ markdown: existing, digest: analysisDigest(existing), snapshot: memory.reviewComparison?.previous ?? null,
         created: fileMtimeIso(analysisPath()), samples: [], evidence: [] });
     }
-    if (existing.trim() !== text || points.length) {
-      const snapshot = { ...cohortSnapshot(memory.cohorts), source: 'saved', at: new Date(nowMs()).toISOString() };
+    if (existing.trim() !== text || newReview) {
+      const snapshot = { ...cohortSnapshot(memory.cohorts), days: memory.cohorts.days, source: 'saved', at: new Date(nowMs()).toISOString() };
       const evidence = memory.hypotheses.map(h => roundEvidence(h, h.cohortEvidence));
-      const wording = points.map(point => {
+      const wording = (points || []).map(point => {
         const title = point.match(/《([^》]+)》/)?.[1];
         const articles = memory.publishedRecent?.items.filter(item => item.title === title) || [];
-        return { point, articleId: articles.length === 1 ? articles[0].id : null, verification: '待核对原文' };
+        const articleId = articles.length === 1 ? articles[0].id : null;
+        const submissionId = articleId && memory.predictions.find(p => p.targetArticleId === articleId && p.submission?.status === 'uploaded')?.submission?.id;
+        const quote = point.match(/[「“"]([^」”"]{4,160})[」”"]/)?.[1];
+        const content = submissionId ? getSubmission?.(submissionId)?.article?.content : null;
+        const verification = !content || !quote ? '待核对原文' : content.includes(quote) ? '已在投稿正文找到' : '投稿正文未找到，请核对发表版';
+        return { point, articleId, verification };
       });
       const digest = analysisDigest(text);
       const reviewId = history.saveReview({ markdown: text, digest, snapshot, samples: memory.samplesByBasis,
@@ -1965,7 +1981,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
     };
   }
 
-  function saveAnalysisBundle({ latestAnalysis, logEntry, points, apply, hypotheses } = {}) {
+  function saveAnalysisBundle({ latestAnalysis, logEntry, points, apply, hypotheses, days, basis } = {}) {
     const analysisText = clipText(latestAnalysis, MAX_ANALYSIS).trim();
     if (!analysisText) throw evolutionError('latest-analysis 不能为空', 'INVALID_EVOLUTION');
     if (hypotheses != null && !Array.isArray(hypotheses)) {
@@ -1999,7 +2015,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, getPublish
       }
     }
     const savedHypotheses = hypotheses == null ? null : saveHypotheses(hypotheses);
-    const analysis = saveLatestAnalysis(analysisText, { points, apply });
+    const analysis = saveLatestAnalysis(analysisText, { points: points ?? [], apply, days, basis, newReview: true });
     const log = appendEvolutionLog(entry);
     return { analysis, log, hypotheses: savedHypotheses, memory: getMemory() };
   }

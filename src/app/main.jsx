@@ -9,7 +9,8 @@ import { Capacitor } from '@capacitor/core';
 import { installApk } from '@bangnote/apk-install';
 import { renderMarkdownHtml } from './markdown.js';
 import { readingPoints } from '../wechat-range.js';
-import { FeatureEditor, GroupEvidence, PredictionEvidence, PredictionTarget, ReviewContext, SampleList } from '../EvolutionEvidence.jsx';
+import { FeatureEditor, GroupEvidence, PredictionActions, RuleEvidence, PredictionEvidence, PredictionTarget, ReviewContext, SampleList } from '../EvolutionEvidence.jsx';
+import { ArticleRecord, Brief, ComparisonEditor, Coverage, ForecastScore, VersionList, useComparison } from '../EvolutionLearning.jsx';
 import { splitTrendSegments } from '../wechat-chart.js';
 import { useReadRequest } from '../lib/read-request.js';
 import { authHeaders, clearSessionToken, getSessionToken, resolveApiUrl, setSessionToken } from '../lib/api-base.js';
@@ -1002,6 +1003,7 @@ function UpdatePage({ active, onBack, onLogout, onAuthError }) {
 
 const EVOLUTION_SECTIONS = [
   { id: 'published', label: '近作' },
+  { id: 'brief', label: '写稿建议' },
   { id: 'cohorts', label: '归因' },
   { id: 'predictions', label: '预测' },
   { id: 'hypotheses', label: '假设' },
@@ -1135,8 +1137,11 @@ function EvolutionPage({ active, onOpenArticle }) {
   const published = memory?.publishedRecent ?? null;
   const items = published?.items ?? [];
   const rules = memory?.standingRules ?? [];
-  const cohorts = memory?.cohorts ?? null;
-  const hypotheses = memory?.hypotheses ?? [];
+  const comparison = useComparison(api, memory, active);
+  const comparing = ['cohorts','hypotheses','brief'].includes(section);
+  const selected = comparing ? comparison.data : memory;
+  const cohorts = selected?.cohorts ?? null;
+  const hypotheses = selected?.hypotheses ?? [];
   const predictions = memory?.predictions ?? [];
   const decisions = memory?.decisions ?? [];
   const features = memory?.features ?? [];
@@ -1149,24 +1154,24 @@ function EvolutionPage({ active, onOpenArticle }) {
   const featureOf = item => features.find(feature =>
     item.id ? feature.id === item.id : feature.title === item.title) || {};
   const sectionCount = {
-    predictions: predictions.filter(prediction => prediction.status === 'pending').length,
+    predictions: memory?.predictionSummary?.pendingCount ?? 0,
     hypotheses: hypotheses.filter(hypothesis => hypothesis.status === 'pending').length,
     rules: rules.filter(rule => rule.status === 'active').length,
     decisions: activeAiDecisions,
   };
 
-  const patchHypothesis = (hypothesis, status) => run(async () => {
+  const patchHypothesis = (hypothesis, status, conditions = {}) => run(async () => {
     const data = await api('/wechat/evolution/hypotheses', {
       method: 'PUT',
-      body: { hypotheses: [{ id: hypothesis.id, status }] },
+      body: { hypotheses: [{ id: hypothesis.id, status, ...conditions }] },
     });
-    setMemory(current => ({ ...(current || {}), hypotheses: data.hypotheses || [], aiSuggestions: data.aiSuggestions ?? current?.aiSuggestions }));
+    setMemory(current => data.memory || ({ ...(current || {}), hypotheses: data.hypotheses || [], aiSuggestions: data.aiSuggestions ?? current?.aiSuggestions }));
   }, `假设已标记为${HYPOTHESIS_STATUS[status] || status}`);
 
-  const resolvePrediction = (prediction, status) => run(async () => {
+  const resolvePrediction = (prediction, status, reason) => run(async () => {
     const data = await api(`/wechat/evolution/predictions/${encodeURIComponent(prediction.id)}/resolve`, {
       method: 'POST',
-      body: { status },
+      body: { status, reason },
     });
     if (data?.memory) setMemory(data.memory); else await load({ silent: true });
   }, `预测已标记为${PREDICTION_STATUS[status] || status}`);
@@ -1264,6 +1269,10 @@ function EvolutionPage({ active, onOpenArticle }) {
       <p>写稿 Agent 完成近作落盘与表现复盘后，数据会出现在这里。</p>
     </div> : null) : null}
 
+    {comparing && comparison.controls}
+    {section === 'brief' && <Brief memory={selected} navigate={setSection} />}
+    {section === 'cohorts' && <Coverage cohorts={cohorts} />}
+    {section === 'predictions' && <ForecastScore summary={memory?.predictionSummary} />}
     {!emptyAll && !error && section === 'published' ? <>
       <div className="app-evo-baseline">
         <div className="app-evo-baseline-title">近 {windowDays} 天对照基准</div>
@@ -1285,6 +1294,7 @@ function EvolutionPage({ active, onOpenArticle }) {
             <span className="app-evo-card-meta">{formatWhen(item.publishedAt)} · 阅读次数 {formatCount(item.reads)} · 人数 {formatCount(item.readers)}</span>
           </div>
           {featureTags(item)}
+          <ArticleRecord feature={featureOf(item)} api={api} />
           {item.note ? <p className="app-evo-sub">{item.note}</p> : null}
           <div className="app-evo-actions">
             <button className="app-chip-btn is-ghost" type="button" disabled={busy} onClick={() => setEditingId(item.id || item.title)}>编辑标签</button>
@@ -1328,8 +1338,8 @@ function EvolutionPage({ active, onOpenArticle }) {
                   <SampleList ids={group.articleIds} cohorts={cohorts} summary="查看样本" />
                 </div>
                 <div className="app-evo-lift">
-                  <b className={dir}>{pct == null ? '—' : `${pct > 0 ? '+' : ''}${pct}%`}</b>
-                  <span className="app-evo-lift-bar"><i className={dir} style={{ width: `${Math.min(100, Math.abs(pct || 0))}%` }} /></span>
+                  <b className={group.reliable ? dir : ''}>{!group.reliable ? '仅作线索' : pct == null ? '—' : `${pct > 0 ? '+' : ''}${pct}%`}</b>
+                  {group.reliable && <span className="app-evo-lift-bar"><i className={dir} style={{ width: `${Math.min(100, Math.abs(pct || 0))}%` }} /></span>}
                 </div>
               </div>;
             })}
@@ -1340,7 +1350,7 @@ function EvolutionPage({ active, onOpenArticle }) {
     </> : <p className="app-note">还没有分组统计。写稿 Agent 落盘近作并打标后会生成。</p>) : null}
 
     {!emptyAll && !error && section === 'predictions' ? (predictions.length ? predictions.map(prediction => {
-      const status = prediction.status || 'pending';
+      const status = prediction.status === 'pending' && prediction.evaluation?.frozenAt && prediction.evaluation.reliable ? prediction.evaluation.suggestedStatus : prediction.status || 'pending';
       const pill = status === 'confirmed' ? 'confirmed' : status === 'missed' ? 'missed' : 'pending';
       return <article className="app-evo-card" key={prediction.id}>
         <div className="app-evo-card-head">
@@ -1351,15 +1361,10 @@ function EvolutionPage({ active, onOpenArticle }) {
           </span>
         </div>
         <strong className="app-evo-claim">{prediction.claim}</strong>
-        <PredictionEvidence prediction={prediction} items={items} cohorts={cohorts} busy={busy}
+        <PredictionEvidence prediction={prediction} items={items} cohorts={cohorts} busy={busy} api={api}
           onLink={id => run(() => linkPrediction(prediction, id), id ? '已关联预测文章' : '已解除关联')}
-          onAccept={value => resolvePrediction(prediction, value)} />
-        <div className="app-evo-actions">
-          {status !== 'confirmed' ? <button className="app-chip-btn" type="button" disabled={busy} onClick={() => resolvePrediction(prediction, 'confirmed')}>标记命中</button> : null}
-          {status !== 'missed' ? <button className="app-chip-btn" type="button" disabled={busy} onClick={() => resolvePrediction(prediction, 'missed')}>标记未中</button> : null}
-          {status !== 'pending' ? <button className="app-chip-btn is-ghost" type="button" disabled={busy} onClick={() => resolvePrediction(prediction, 'pending')}>退回</button> : null}
-          <button className="app-chip-btn is-ghost" type="button" disabled={busy} onClick={() => removePrediction(prediction.id)}>删除</button>
-        </div>
+          onAccept={value => resolvePrediction(prediction, value, '按到期快照采纳建议')} />
+        <PredictionActions prediction={prediction} busy={busy} resolve={resolvePrediction} remove={removePrediction} />
       </article>;
     }) : <p className="app-note">还没有写前预测。动笔前登记基准和预期，发布后关联对应文章进行复核。</p>) : null}
 
@@ -1372,8 +1377,9 @@ function EvolutionPage({ active, onOpenArticle }) {
           <span className="app-evo-card-meta">证据 {hypothesis.evidenceArticleIds?.length || 0} 篇 · 置信 {Math.round((hypothesis.confidence ?? 0) * 100)}%</span>
         </div>
         <strong className="app-evo-claim">{hypothesis.claim}</strong>
-        <GroupEvidence evidence={ev} cohorts={cohorts} status={hypothesis.status} busy={busy}
+        <GroupEvidence evidence={ev} cohorts={cohorts} status={hypothesis.status} busy={busy} track={hypothesis.track} samplesByBasis={selected?.samplesByBasis}
           onAccept={status => patchHypothesis(hypothesis, status)} />
+        <ComparisonEditor hypothesis={hypothesis} cohorts={cohorts} busy={busy} save={patch => patchHypothesis(hypothesis, 'pending', patch)} />
         <div className="app-evo-actions">
           {hypothesis.status !== 'supported' ? <button className="app-chip-btn" type="button" disabled={busy} onClick={() => patchHypothesis(hypothesis, 'supported')}>标记已验证</button> : null}
           {hypothesis.status !== 'rejected' ? <button className="app-chip-btn" type="button" disabled={busy} onClick={() => patchHypothesis(hypothesis, 'rejected')}>标记已否定</button> : null}
@@ -1392,7 +1398,7 @@ function EvolutionPage({ active, onOpenArticle }) {
           <div className="app-evo-card-head">
             {evolutionPill(rule.status, RULE_STATUS[rule.status] || rule.status)}
             {rule.autoActive ? <span className="app-evo-pill ai">AI 自动生效</span> : null}
-            {rule.promotedBy === 'agent' && rule.status === 'proposed' ? <span className="app-evo-pill ai">AI 提议 {Math.round((rule.confidence ?? 0) * 100)}%</span> : null}
+            <RuleEvidence rule={rule} />{rule.promotedBy === 'agent' && rule.status === 'proposed' ? <span className="app-evo-pill ai">AI 提议 {Math.round((rule.confidence ?? 0) * 100)}%</span> : null}
             <span className="app-evo-card-meta">{RULE_SOURCE[rule.source] || '人工'}</span>
           </div>
           <strong className="app-evo-claim">{rule.text}</strong>
@@ -1417,16 +1423,17 @@ function EvolutionPage({ active, onOpenArticle }) {
         </div>
         <p className="app-evo-sub">{decision.summary}</p>
         {decision.evidence && Object.keys(decision.evidence).length ? <p className="app-evo-sub">
-          {Object.entries(decision.evidence).map(([key, value]) => `${key}: ${String(value)}`).join(' · ')}
+          {Object.entries(decision.evidence).map(([key, value]) => `${key}: ${Array.isArray(value) ? `${value.length} 轮` : String(value)}`).join(' · ')}
         </p> : null}
         <div className="app-evo-actions">
           {decision.actor === 'ai' && !decision.overridden ? <button className="app-chip-btn is-danger" type="button" disabled={busy} onClick={() => overrideDecision(decision.id)}>撤回</button> : null}
           <span className="app-evo-card-meta">{decision.createdAt ? formatWhen(decision.createdAt) : ''}</span>
         </div>
       </article>
-    )) : <p className="app-note">还没有 AI 决策记录。Agent 提议且证据充分的规则自动生效后，会出现在这里，可逐条撤回。</p>) : null}
+    )) : <p className="app-note">这里记录 AI 提议、人工确认和撤回。新提议需要你确认后才会生效。</p>) : null}
 
     {section === 'analysis' && <ReviewContext comparison={memory?.reviewComparison} />}
+    {section === 'analysis' && <VersionList reviews={memory?.reviews} api={api} />}
     {!emptyAll && !error && section === 'analysis' ? (analysis
       ? <div className="app-evo-round"><Markdown text={analysis} onImage={viewer.onImage} /></div>
       : <p className="app-note">本轮复盘尚未写入。</p>) : null}

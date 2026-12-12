@@ -177,7 +177,7 @@ npm start        # http://127.0.0.1:3001
 
 ### `wechat_get_evolution_memory`
 
-无参数。读取线上数据盘 `DATA_DIR/article-evolution`：近作快照（指标和对照基准按最近 7 天重算）、`standingRules`（长期全局记忆，只遵守 `status=active`；AI 提议且证据充分的会自动生效，`autoActive=true`）、本轮复盘、最近 12 轮措辞观察，以及 `features`（逐篇结构化标签：选题/角度/框架/开篇/结尾 + 标题句式/配图/强调）、`cohorts`（各维度的样本数、阅读中位、lift、`featureCoverage` 打标覆盖率）、`hypotheses`（假设台账，每条带 `cohortEvidence`）、`predictions`（写前预测台账，每条带 `evaluation`）、`aiSuggestions`、`predictionSummary` 和 `decisions`（AI 自主决策日志，人可在进化页撤回）。写稿前先调用。
+写前先读完整记忆，或传 `view=brief` 获取生效规则、写稿建议、反例、待办与命中表现。传 `topic` 筛选选题，`days` 选 7、30、90 天，`basis` 指定 `24h` 或 `72h`。按 `articleId` 查询文章档案，按 `reviewId` 回看对应复盘正文、证据与历史样本。
 
 ### `wechat_save_published_memory`
 
@@ -185,7 +185,7 @@ npm start        # http://127.0.0.1:3001
 
 ### `wechat_save_evolution_analysis`
 
-参数：`latestAnalysis`、`points`（恰好 3 条）、`apply`、可选的 `hypotheses`（已有 pending 假设时必填，可只带 id + 状态）。每条 `points` 写成 `《近作标题》「一句原文」这句的问题以及本篇怎么换说法`。覆盖本轮复盘，并由服务端生成一节措辞观察（含当前近作篇数和中位数）。与已生效全局记忆或技能里已经规定的结构重复时会拒绝。日志只保留最近 12 轮。`logEntry` 仅兼容旧调用，传入 `points` 时忽略。
+传 `latestAnalysis`、`points`、`apply` 和对应的 `days`、`basis`。有待验证假设时传 `hypotheses`。可保存 0 到 3 条带《标题》和「原句」的措辞观察，无新发现传空数组。完整复盘存入 `article-evolution/history.sqlite`，迁移包包含该文件。近期日志展示 12 轮。
 
 ### `wechat_save_article_features`
 
@@ -195,7 +195,7 @@ npm start        # http://127.0.0.1:3001
 
 `predictions` 是数组。新预测需提供 `dimension` 和 `claim`。单篇预测在 `basis` 或原文写明 `24h` 或 `72h`，用 `expectedLift` 指定幅度，方向由原文确定。登记时可传正数 `baselineReads`，也可用原文的明确基准。两者均缺省时从至少三篇同口径快照的中位数取值。原始基准不会随近作滚动。相同判断用于另一篇稿件时设置 `newRound: true`。
 
-发布后用 `id` 和 `targetArticleId` 关联确认过的文章。`evidenceArticleIds` 只保存参考文章。单篇目标与自动计算的登记基准均采用距离目标时点不超过一小时的快照。`evaluation` 给出 `threshold`、`actualReads`、`ageHours`、`suggestedStatus` 和待定原因 `reason`。可单独传 `id` 和 `status` 确认结果。未指明时点且未关联稿件的历史预测保留分组比较。
+`wechat_submit_draft` 支持 `predictionIds` 和 `hypothesisIds`。确认稿件后按预测 `id` 绑定 `targetArticleId`，同一投稿的所有预测同步关联。仅标题相同会列为候选。精确读数与目标时点最多相差一小时，采集越过窗口后冻结结果。`predictionSummary.metrics` 按已关联且有效的单篇读数计分，人工结果单独保留。`GET /api/wechat/evolution/predictions/:id/changes` 可回查变更。
 
 `wechat_get_evolution_memory` 的 `reviewComparison` 给出复盘时和当前分组口径、纳入篇数及基准。`cohorts.samples` 可按 `groups[].articleIds` 追溯样本。`coverage` 以所有近作为分母，`usableCoverage` 以本轮同口径样本为分母，剔除未标注、待定和其他。`hypotheses[].cohortEvidence` 给出主组及对照组各自中位数、篇数和文章 ID。差异仅描述相关性。
 
@@ -205,11 +205,11 @@ npm start        # http://127.0.0.1:3001
 
 ### `wechat_save_hypotheses`
 
-参数：`hypotheses`（数组）。每条含 `dimension`（`topic` / `framework` / `angle` / `opening` / `ending` / `titleStyle` / `visual` / `emphasis` / `wording`）、`claim`（4–240 字）、`status`（`pending` / `supported` / `rejected`，默认 `pending`）、`evidenceArticleIds`、`confidence`、`nextCheckAt`。按 `id` 或同 `dimension` + 同 `claim` 合并，用于跨轮保存选题/框架假设。
+`hypotheses` 列表支持 `dimension`、`claim`、`status`、`evidenceArticleIds`、`nextCheckAt` 及结构化的 `subject`、`reference`、`operator`、`basis`、`metric`、`minLift`。`gt/lt` 默认差异至少 10%，`gte/lte` 默认允许相等，`minLift` 表示容差。新条目使用维度和判断原文，更新按 ID。`matchedTopics` 提供同一选题下的对照，`track` 提供独立轮次、反例和过期状态。
 
 ### `wechat_propose_standing_rule`
 
-参数：`text`（必填）、`source`（`rejection` 或 `repeated`）、`sourceNote`、可选 `confidence`（0–1，默认 0.6）。AI 为主：`source` 为拒稿或连续出现、且 `confidence ≥ 0.6` 的提议会**自动生效**并写入 `decisions` 日志，不必等人确认；置信度不足的保持 `proposed` 等人确认。每次只新增一条，不能覆盖已有记忆；人不认可时在进化记忆页停用/删除即覆盖该 AI 决策。
+`text` 必填。可选 `source`、`sourceNote`、`confidence` 和对应的 `rejectionId` 或 `hypothesisId`。新提议保留待确认状态。已有生效规则不受影响。
 
 ### `wechat_list_drafts`
 

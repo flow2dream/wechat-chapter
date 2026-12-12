@@ -612,6 +612,7 @@ export const mcpTools = [
       type: 'object',
       properties: {
         latestAnalysis: { type: 'string', description: '完整的本轮复盘 Markdown（覆盖写入，原因和对照写在这里）' },
+        days: { type: 'integer', enum: [7,30,90] }, basis: { type: 'string', enum: ['24h','72h'] },
         points: {
           type: 'array',
           minItems: 0,
@@ -645,6 +646,7 @@ export const mcpTools = [
     },
     handler: async (args, { request }) => okText(await request('PUT', '/api/wechat/evolution/analysis', {
       latestAnalysis: String(args.latestAnalysis ?? ''),
+      days: args.days, basis: args.basis,
       points: args.points,
       apply: args.apply == null ? '' : String(args.apply),
       hypotheses: args.hypotheses,

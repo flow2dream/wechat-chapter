@@ -3,20 +3,20 @@
 每次写稿前（Skill §1）必须经 MCP 写入服务器 `DATA_DIR/article-evolution/`。  
 换 Agent / 换电脑后，只要连同一套线上服务，记忆仍在。
 
-进化日志**只保留最近 12 轮**。更早的轮次会被丢掉，不要在新日志里复述旧的总篇数或总阅读量。
+近期措辞日志展示 12 轮。完整复盘按版本保存，历史证据可用 `reviewId` 单独读取。
 
 ## 0. 先读历史
 
 调用 `wechat_get_evolution_memory`。
 
-- `standingRules`：长期全局记忆。只遵守 `status=active`（含 `autoActive=true` 的 AI 自动生效规则）。`proposed` 是证据不足、仍待确认的，不要当成已通过。这些记忆不跟 12 轮丢掉。
+- `standingRules` 中仅 `status=active` 的规则生效。新提议需作者确认。
 - `evolutionLog`：最近 12 轮措辞观察。样本摘要里的篇数和中位数是写入当时的服务端数字，只用来看当时的判断，不要抄进下一轮。
 - `latestAnalysis`：上一轮完整复盘。**先读它的选题归因、框架归因和假设台账**，再决定本轮选题与框架；措辞观察放最后。
 - `publishedRecent`：近作指标按本机最新采集刷新。`baseline.publishedCount` / `medianReads` / `medianLikes` 由服务端按最近 7 天重算。条目上的 `note` 是选题/框架归因的稳定标签，务必用固定格式。
 - `hypotheses` / `aiSuggestions`：跨轮假设台账；每条带 `cohortEvidence`（AI 按 cohort 给出的建议状态，只读参考），`aiSuggestions` 汇总有明确建议的 pending 数。
 - `predictions` 和 `predictionSummary` 记录写前预测及待关联数量。先看 `evaluation.scope`，单篇只对照已确认目标文章的读数。`reviewComparison.changed` 为真时，说明当前分组口径、篇数或阅读中位数与复盘时不同，原文只代表保存时的判断。
 - 分组证据使用 `cohorts.samples` 和 `articleIds` 回查。先核对 `cohortEvidence.value` 与 `reference` 的方向，再看双方各自的中位数和篇数。每组至少三篇，全部近作打标率和同口径有效分类率都达到一半才可给出建议。对照不足时沿用 `reason`，勿将“其他”解释成一个题材。
-- `decisions`：AI 自主决策日志（自动生效的规则等），人可在进化记忆页「AI 决策」页撤回。
+- `decisions` 记录提议、确认和撤回。`track` 按互不重叠的样本计算独立轮次，90 天前的依据需要更新。
 
 ## 1. `wechat_save_published_memory`（覆盖写入 published-recent.json）
 
@@ -41,14 +41,14 @@
 一次写入两份东西，优先级固定为 **选题 > 框架 > 措辞**：
 
 - `latestAnalysis`：覆盖 `latest-analysis.md`。**选题归因、框架归因、跨轮假设台账**、偏低篇目、高阅读对照都写在这里。
-- `points`：恰好 3 条措辞观察，属于第三优先级。每条带《近作标题》和「一句原文」。服务端用它们生成 `evolution-log.md` 的新一节。
-- `apply`：本轮如何把这 3 句写进正文。
+- `points` 写 0 到 3 条措辞观察，每条带《近作标题》和「一句原文」。无新发现传空数组，无法核实的原句不写。
+- `apply` 记录实际改法。没有新观察可传空字符串。
 
 **选题和框架的结论不要塞进 `points`**，服务端只收措辞观察。和已生效全局记忆重复、或复述六段式 / 结尾三步 / 字数 / 「标题带上今天」的 points 会被拒绝。结构已经写在 `SKILL.md`，本轮 points 只记语言文字上的新问题。
 
-若同一选题或框架规律连续 **≥2 轮**出现，用 `wechat_propose_standing_rule` 提议一条全局记忆（`source=repeated`，`sourceNote` 写清规律与轮次，`confidence` 默认 0.6）；证据充分的会**自动生效**，不必等人确认。
+相同选题下比较框架，缺乏共同选题时不能归因。遇到 `cohorts.overlaps` 先核对样本是否相同。`cohorts.windows` 分开统计 24h 和 72h 精确、近似、缺测篇数。
 
-全局记忆**以 AI 为主**：Agent 提议且证据充分（拒稿 / 连续 ≥2 轮 + `confidence ≥ 0.6`）的自动生效并写入 `decisions` 日志；Agent 不直接停用或删除已生效规则（那是人工干预）。人不认可时在进化记忆页停用/删除，即覆盖该 AI 决策。
+用 `wechat_propose_standing_rule` 提议规则，按来源传入 `rejectionId` 或 `hypothesisId`。作者确认后才生效。
 
 同一分钟内重复保存会替换最后一节，不会再追加一条。超过 12 轮时丢掉最旧的。
 
@@ -90,7 +90,7 @@
 ## 高阅读对照
 - 《高阅读标题》：优先拆选题与框架，可复用点…
 
-## 本轮措辞观察（第三优先级，必须写进本篇）
+## 本轮措辞观察（有新发现时填写）
 1. 《近作标题》「一句原文」这句的问题，以及本篇怎么换说法
 2. …
 3. …
@@ -146,7 +146,7 @@
 
 ### 4.1 预测台账 `wechat_save_predictions`
 
-动笔前登记本篇的观测时点、阅读方向和预期幅度。若省略 `baselineReads`，服务端优先识别原文的明确基准，否则根据登记时至少三篇同口径快照计算中位数。将返回的预测 ID 记在本轮选题说明里。
+动笔前登记时点、阅读方向和幅度。省略 `baselineReads` 时，服务端先识别原文基准，再取至少三篇同口径精确读数的中位数。投稿传 `predictionIds` 和实际采用的 `hypothesisIds`。
 
 ```json
 {
@@ -160,7 +160,7 @@
 
 再读取 `predictions[].evaluation`。先看 `threshold` 和 `dueAt`，到期后核对实际取样时刻 `ageHours` 与 `actualReads`。达到目标时建议 `confirmed`，未达到时建议 `missed`。未关联、未到期、缺基准或缺快照时保留 `pending`，并给出 `reason`。未注明观测时点且未关联文章的旧预测按分组比较。
 
-出结果后用同一工具把 `status` 改成 `confirmed` / `missed`（可只传 `id` + `status`）。`hypotheses` 记跨轮规律，`predictions` 记单篇赌注，两者都要维护。
+在 `predictionSummary.metrics` 查看基于快照的结果，人工确认单独记录。按月趋势分别统计 24h、72h。没有有效分母时命中率为 `null`。
 
 ### 4.2 措辞自检 `wechat_analyze_wording`
 
@@ -169,4 +169,4 @@
 - `aiSmell`：0-100，越高越像 AI 稿（≥50 先改）；
 - `issues`：`LONG_SENTENCES`（长句比例高）、`TRANSITIONS`（与此同时 / 不难发现…）、`HEDGES`（在一定程度上…）、`NO_EMPHASIS`（没有加粗等重音）。
 
-把 `issues` 当修改清单，改完再 `wechat_submit_draft`。这一步补的是「措辞」维度过去只能靠主观 3 条观察的问题。
+按 `issues` 检查正文，再提交待审核。

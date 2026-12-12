@@ -162,7 +162,7 @@ export function assessGroup(entry, cohorts, { prediction = false } = {}) {
   if (!vsGroup && data.count === dim.classified) return pending(data, '已明确分类的样本都属于同一组，缺少可对照的文章。');
   if (data.lift == null) return pending(data, '对照读数缺失或为零，无法计算相对差异。');
   let effect = (group.medianReads - baseline) / baseline;
-  if (dimension !== 'topic' && vsGroup) {
+  if (dimension !== 'topic' && (vsGroup || cohorts.basis !== 'total')) {
     data.matchedTopics = matchedTopics(cohorts.samples, data.articleIds, data.referenceArticleIds, dim.minCohort);
     const usable = data.matchedTopics.filter(row => row.usable);
     if (!usable.length) return pending({ ...data, blocker: 'match' }, '同类选题证据不足。至少一个相同选题下双方各需 3 篇且对照中位数大于零。');
@@ -216,7 +216,7 @@ export function assessPrediction(prediction, cohorts, observations, now) {
 
 export function cohortSnapshot(cohorts) {
   const evidence = [...cohorts.samples].sort((a, b) => a.id.localeCompare(b.id));
-  return { basis: cohorts.basis, count: cohorts.basisCount, baseline: cohorts.dimensions.topic.baseline,
+  return { basis: cohorts.basis, days: cohorts.days, count: cohorts.basisCount, baseline: cohorts.dimensions.topic.baseline,
     fingerprint: createHash('sha256').update(JSON.stringify(evidence)).digest('hex') };
 }
 
@@ -230,7 +230,7 @@ export function reviewComparison(markdown, saved, cohorts) {
     const match = header?.match(/cohort\s*口径\s*(24h|72h|累计)[^\n]*?basisCount\s*[:：=]?\s*(\d+)[^\n]*?cohort\s*基准\s*[:：=]?\s*(\d+(?:\.\d+)?)/i);
     if (match) previous = { basis: match[1] === '累计' ? 'total' : match[1].toLowerCase(), count: Number(match[2]), baseline: Number(match[3]), source: 'markdown' };
   }
-  const changed = previous ? ['basis', 'count', 'baseline'].some(key => previous[key] !== current[key])
+  const changed = previous ? ['basis', 'count', 'baseline'].some(key => previous[key] !== current[key]) || Boolean(previous.days && previous.days !== current.days)
     || Boolean(previous.fingerprint && previous.fingerprint !== current.fingerprint) : null;
   return { previous, current, changed };
 }

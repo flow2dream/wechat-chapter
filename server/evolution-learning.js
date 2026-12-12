@@ -117,7 +117,7 @@ export function evidenceTrack(hypothesis, ev, reviews, now) {
   const stale = Boolean(last && now - Date.parse(last.createdAt) > 90 * DAY);
   const conflict = (hypothesis.status === 'supported' && fact.verdict === 'rejected') || (hypothesis.status === 'rejected' && fact.verdict === 'supported');
   const counter = conflict || last?.verdict === 'rejected' || fact.verdict === 'rejected';
-  const repeated = support >= 2 && rounds.slice(0, 2).every(row => row.verdict === 'supported');
+  const repeated = support >= 2 && rounds.slice(0, 2).every(row => row.verdict === 'supported' && now - Date.parse(row.createdAt) <= 90 * DAY);
   const level = stale ? '需要更新' : counter ? '出现反例' : fact.verdict === 'pending' ? '等待证据'
     : repeated ? '重复支持' : '初步线索';
   return { level, support, against, rounds, stale, conflict, repeated: repeated && !stale && !counter,
@@ -125,7 +125,9 @@ export function evidenceTrack(hypothesis, ev, reviews, now) {
 }
 
 export function writingAdvice(hypotheses, predictions, rules, topic) {
-  const relevant = hypotheses.filter(h => !topic || h.dimension !== 'topic' || [h.cohortEvidence.value, h.cohortEvidence.reference].includes(topic));
+  const relevant = hypotheses.filter(h => !topic || (h.dimension === 'topic'
+    ? [h.cohortEvidence.value, h.cohortEvidence.reference].includes(topic)
+    : !h.cohortEvidence.matchedTopics?.some(t => t.usable) || h.cohortEvidence.matchedTopics.some(t => t.usable && t.topic === topic)));
   const advice = relevant.map(h => {
     const ev = h.cohortEvidence;
     const uses = predictions.filter(p => p.submission?.hypothesisIds?.includes(h.id) && p.evaluation.reliable && p.evaluation.scope === 'article');
@@ -134,7 +136,7 @@ export function writingAdvice(hypotheses, predictions, rules, topic) {
     return { id: h.id, claim: h.claim, level: h.track.level, action, due: h.track.due,
       adopted: new Set(uses.map(p => p.targetArticleId)).size, verified: uses.length,
       hits: uses.filter(p => p.evaluation.suggestedStatus === 'confirmed').length,
-      topic: ev.dimension === 'topic' ? ev.value : '', reference: ev.reference,
+      topic: ev.dimension === 'topic' ? ev.value : '', reference: ev.reference, relatedTopics: ev.matchedTopics?.filter(row => row.usable).map(row => row.topic),
       recommend: h.track.repeated && ev.suggestedStatus === 'supported' && h.status !== 'rejected' };
   });
   return { topic, preferences: rules.filter(r => r.status === 'active' && r.source === 'human').map(r => r.text),

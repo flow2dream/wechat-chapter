@@ -9,7 +9,8 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import './styles.css';
 import WechatAnalytics from './WechatAnalytics.jsx';
-import { FeatureEditor, GroupEvidence, PredictionEvidence, PredictionTarget, ReviewContext, SampleList } from './EvolutionEvidence.jsx';
+import { FeatureEditor, GroupEvidence, PredictionActions, RuleEvidence, PredictionEvidence, PredictionTarget, ReviewContext, SampleList } from './EvolutionEvidence.jsx';
+import { ArticleRecord, Brief, ComparisonEditor, Coverage, ForecastScore, VersionList, useComparison } from './EvolutionLearning.jsx';
 import { ArticleDetailDrawer, ArticlesPage } from './ArticlesPage.jsx';
 import { api } from './lib/web-api.js';
 import { formatDate } from './lib/format-date.js';
@@ -1683,12 +1684,15 @@ function EvolutionMemoryPage({ notify, active = true }) {
   const published = memory?.publishedRecent ?? null;
   const items = published?.items ?? [];
   const rules = memory?.standingRules ?? [];
-  const cohorts = memory?.cohorts ?? null;
-  const hypotheses = memory?.hypotheses ?? [];
+  const comparison = useComparison(api, memory, active);
+  const comparing = ['cohorts','hypotheses','brief'].includes(tab);
+  const selected = comparing ? comparison.data : memory;
+  const cohorts = selected?.cohorts ?? null;
+  const hypotheses = selected?.hypotheses ?? [];
   const predictions = memory?.predictions ?? [];
   const predictionSummary = memory?.predictionSummary ?? { pendingCount: 0, suggestedCount: 0, confirmedCount: 0, missedCount: 0 };
   const decisions = memory?.decisions ?? [];
-  const aiSuggestions = memory?.aiSuggestions ?? { pendingCount: 0, suggestedCount: 0, suggestedSupported: 0, suggestedRejected: 0 };
+  const aiSuggestions = selected?.aiSuggestions ?? { pendingCount: 0, suggestedCount: 0, suggestedSupported: 0, suggestedRejected: 0 };
   const features = memory?.features ?? [];
   const analysisMarkdown = memory?.latestAnalysis || '';
   const logMarkdown = memory?.evolutionLog || '';
@@ -1707,6 +1711,7 @@ function EvolutionMemoryPage({ notify, active = true }) {
   const activeAiDecisions = decisions.filter(d => d.actor === 'ai' && !d.overridden).length;
   const tabs = [
     { id: 'published', label: '近作快照', count: items.length || null },
+    { id: 'brief', label: '写稿建议' },
     { id: 'cohorts', label: '选题/框架' },
     { id: 'hypotheses', label: '假设台账', count: hypotheses.length || null },
     { id: 'predictions', label: '写前预测', count: predictions.length || null },
@@ -1716,7 +1721,7 @@ function EvolutionMemoryPage({ notify, active = true }) {
     { id: 'log', label: '措辞观察' },
   ];
   const copyLabel = tab === 'analysis' || tab === 'log' ? '复制 Markdown' : '复制 JSON';
-  const copyPayload = tab === 'published'
+  const copyPayload = tab === 'brief' ? JSON.stringify(selected?.advice || {}, null, 2) : tab === 'published'
     ? (published ? JSON.stringify(published, null, 2) : '')
     : tab === 'cohorts'
       ? (cohorts ? JSON.stringify(cohorts, null, 2) : '')
@@ -1864,14 +1869,14 @@ function EvolutionMemoryPage({ notify, active = true }) {
     } catch (err) { notify?.(err.message, 'error'); }
     finally { setRuleBusy(false); }
   };
-  const patchHypothesis = async (hypothesis, status) => {
+  const patchHypothesis = async (hypothesis, status, conditions = {}) => {
     setRuleBusy(true);
     try {
       const data = await api('/wechat/evolution/hypotheses', {
         method: 'PUT',
-        body: { hypotheses: [{ id: hypothesis.id, status }] },
+        body: { hypotheses: [{ id: hypothesis.id, status, ...conditions }] },
       });
-      setMemory(current => ({ ...(current || {}), hypotheses: data.hypotheses || [], aiSuggestions: data.aiSuggestions ?? current?.aiSuggestions }));
+      setMemory(current => data.memory || ({ ...(current || {}), hypotheses: data.hypotheses || [], aiSuggestions: data.aiSuggestions ?? current?.aiSuggestions }));
       notify?.(`假设已标记为${HYPOTHESIS_STATUS[status] || status}`);
     } catch (err) {
       notify?.(err.message, 'error');
@@ -1879,12 +1884,12 @@ function EvolutionMemoryPage({ notify, active = true }) {
       setRuleBusy(false);
     }
   };
-  const resolvePrediction = async (prediction, status) => {
+  const resolvePrediction = async (prediction, status, reason) => {
     setRuleBusy(true);
     try {
       const data = await api(`/wechat/evolution/predictions/${encodeURIComponent(prediction.id)}/resolve`, {
         method: 'POST',
-        body: { status },
+        body: { status, reason },
       });
       if (data?.memory) setMemory(data.memory); else await load();
       notify?.(`预测已标记为${PREDICTION_STATUS[status] || status}`);
@@ -1971,8 +1976,8 @@ function EvolutionMemoryPage({ notify, active = true }) {
           ) : null}
           {tab === 'predictions' ? (
             <div className="agent-panel-meta">
-              <span>待验证 {predictionSummary.pendingCount}</span><span>待关联 {predictionSummary.unlinkedCount ?? 0}</span>
-              <span>可复核 {predictionSummary.suggestedCount}</span><span>命中 {predictionSummary.confirmedCount}</span><span>未中 {predictionSummary.missedCount}</span>
+              <span>待关联 {predictionSummary.unlinkedCount ?? 0}</span><span>人工复核 {predictionSummary.suggestedCount}</span>
+              <span>登记命中 {predictionSummary.confirmedCount}</span><span>登记未中 {predictionSummary.missedCount}</span>
             </div>
           ) : null}
           {tab === 'rules' ? (
@@ -1980,7 +1985,7 @@ function EvolutionMemoryPage({ notify, active = true }) {
               <span>生效 {rules.filter(rule => rule.status === 'active').length} 条</span>
               <span>其中 AI 自动生效 {rules.filter(rule => rule.autoActive && rule.status === 'active').length} 条</span>
               <span>待确认 {rules.filter(rule => rule.status === 'proposed').length} 条</span>
-              <span>AI 为主，不认可可在此撤回</span>
+              <span>新提议需人工确认</span>
             </div>
           ) : null}
           {tab === 'decisions' ? (
@@ -1999,6 +2004,10 @@ function EvolutionMemoryPage({ notify, active = true }) {
           ) : null}
         </div>
         <div className="evolution-body" ref={bodyRef}>
+          {comparing && comparison.controls}
+          {tab === 'brief' && <Brief memory={selected} navigate={setTab} />}
+          {tab === 'predictions' && <ForecastScore summary={predictionSummary} />}
+          {tab === 'cohorts' && <Coverage cohorts={cohorts} />}
           {emptyAll && tab !== 'rules' ? (
             <div className="empty-state evolution-empty">
               <div className="empty-icon"><TrendingUp size={22} /></div>
@@ -2050,11 +2059,12 @@ function EvolutionMemoryPage({ notify, active = true }) {
                                       <>
                                         <span className="evolution-feature-tags">
                                           {FEATURE_DIMENSION_LABELS.filter(([key]) => feat[key] && feat[key] !== '待定').map(([key, name]) => (
-                                            <span className={`evolution-pill is-${key}`} key={key} title={name}>{feat[key]}{feat.overriddenFields?.includes(key) ? ' · 手动' : ''}</span>
+                                            <span className={`evolution-pill is-${key}`} key={key} title={name}>{feat[key]}{feat.sources?.[key] === 'agent' ? ' · AI' : feat.sources?.[key] === 'manual' ? ' · 手动' : ''}</span>
                                           ))}
                                           {!FEATURE_DIMENSION_LABELS.some(([key]) => feat[key] && feat[key] !== '待定') && <span className="evolution-feature-none">尚未标注</span>}
                                         </span>
                                         <button type="button" className="button secondary-button tiny-button" disabled={ruleBusy} onClick={() => setFeatureEditingId(item.id || item.title)}>编辑标签</button>
+                                        <ArticleRecord feature={feat} api={api} />
                                       </>
                                     ) : (
                                       <FeatureEditor feature={feat} taxonomy={cohorts?.taxonomy} busy={ruleBusy}
@@ -2120,12 +2130,12 @@ function EvolutionMemoryPage({ notify, active = true }) {
                                       <td>{formatMetric(group.medianReads)}</td>
                                       <td>
                                         <div className="evolution-lift-cell">
-                                          <span className={group.lift > 0 ? 'is-up' : group.lift < 0 ? 'is-down' : ''}>
-                                            {group.lift == null ? '—' : `${group.lift > 0 ? '+' : ''}${pct}%`}
+                                          <span className={!group.reliable ? '' : group.lift > 0 ? 'is-up' : group.lift < 0 ? 'is-down' : ''}>
+                                            {!group.reliable ? '仅作线索' : group.lift == null ? '—' : `${group.lift > 0 ? '+' : ''}${pct}%`}
                                           </span>
-                                          <span className="evolution-lift-bar" title={`相对基准 ${pct}%`}>
+                                          {group.reliable && <span className="evolution-lift-bar" title={`相对基准 ${pct}%`}>
                                             <span className={group.lift > 0 ? 'is-up' : group.lift < 0 ? 'is-down' : ''} style={{ width: `${Math.min(100, Math.abs(pct))}%` }} />
-                                          </span>
+                                          </span>}
                                         </div>
                                       </td>
                                       <td>{group.reason || (group.reliable ? '可对照' : '样本少')}</td>
@@ -2157,8 +2167,9 @@ function EvolutionMemoryPage({ notify, active = true }) {
                         </span>
                       </div>
                       <strong>{hypothesis.claim}</strong>
-                      <GroupEvidence evidence={hypothesis.cohortEvidence} cohorts={cohorts} status={hypothesis.status}
+                      <GroupEvidence evidence={hypothesis.cohortEvidence} cohorts={cohorts} status={hypothesis.status} track={hypothesis.track} samplesByBasis={selected?.samplesByBasis}
                         onAccept={status => patchHypothesis(hypothesis, status)} busy={ruleBusy} />
+                      <ComparisonEditor hypothesis={hypothesis} cohorts={cohorts} busy={ruleBusy} save={patch => patchHypothesis(hypothesis, 'pending', patch)} />
                       <div className="evolution-rule-actions">
                         {hypothesis.status !== 'supported' ? <button type="button" className="button" disabled={ruleBusy} onClick={() => patchHypothesis(hypothesis, 'supported')}>标记已验证</button> : null}
                         {hypothesis.status !== 'rejected' ? <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => patchHypothesis(hypothesis, 'rejected')}>标记已否定</button> : null}
@@ -2175,7 +2186,7 @@ function EvolutionMemoryPage({ notify, active = true }) {
               {predictions.length ? (
                 <div className="evolution-hypothesis-list">
                   {predictions.map(prediction => {
-                    const status = prediction.status;
+                    const status = prediction.status === 'pending' && prediction.evaluation?.frozenAt && prediction.evaluation.reliable ? prediction.evaluation.suggestedStatus : prediction.status;
                     return (
                       <article className="evolution-hypothesis" key={prediction.id}>
                         <div className="evolution-hypothesis-head">
@@ -2186,14 +2197,9 @@ function EvolutionMemoryPage({ notify, active = true }) {
                           </span>
                         </div>
                         <strong>{prediction.claim}</strong>
-                        <PredictionEvidence prediction={prediction} items={items} cohorts={cohorts} busy={ruleBusy}
-                          onLink={id => assignArticle(prediction, id)} onAccept={value => resolvePrediction(prediction, value)} />
-                        <div className="evolution-rule-actions">
-                          {status !== 'confirmed' ? <button type="button" className="button" disabled={ruleBusy} onClick={() => resolvePrediction(prediction, 'confirmed')}>标记命中</button> : null}
-                          {status !== 'missed' ? <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => resolvePrediction(prediction, 'missed')}>标记未中</button> : null}
-                          {status !== 'pending' ? <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => resolvePrediction(prediction, 'pending')}>退回待验证</button> : null}
-                          <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => removePrediction(prediction.id)}>删除</button>
-                        </div>
+                        <PredictionEvidence prediction={prediction} items={items} cohorts={cohorts} busy={ruleBusy} api={api}
+                          onLink={id => assignArticle(prediction, id)} onAccept={value => resolvePrediction(prediction, value, '按到期快照采纳建议')} />
+                        <PredictionActions prediction={prediction} busy={ruleBusy} resolve={resolvePrediction} remove={removePrediction} />
                       </article>
                     );
                   })}
@@ -2218,7 +2224,7 @@ function EvolutionMemoryPage({ notify, active = true }) {
                         <span>
                           {RULE_STATUS[rule.status] || rule.status} · {RULE_SOURCE[rule.source] || '人工'}{rule.sourceNote ? ` · ${rule.sourceNote}` : ''}
                           {rule.autoActive ? <span className="evolution-badge is-ai">AI 自动生效</span> : null}
-                          {rule.promotedBy === 'agent' && rule.status === 'proposed' ? <span className="evolution-badge is-ai">AI 提议 · 置信 {Math.round((rule.confidence ?? 0) * 100)}%</span> : null}
+                          <RuleEvidence rule={rule} />{rule.promotedBy === 'agent' && rule.status === 'proposed' ? <span className="evolution-badge is-ai">AI 提议 · 置信 {Math.round((rule.confidence ?? 0) * 100)}%</span> : null}
                         </span>
                       </div>
                       <div className="evolution-rule-actions">
@@ -2261,7 +2267,7 @@ function EvolutionMemoryPage({ notify, active = true }) {
                       {decision.evidence && Object.keys(decision.evidence).length ? (
                         <div className="evolution-decision-evidence">
                           {Object.entries(decision.evidence).map(([key, value]) => (
-                            <span key={key}>{key}: {String(value)}</span>
+                            <span key={key}>{key}: {Array.isArray(value) ? `${value.length} 轮` : String(value)}</span>
                           ))}
                         </div>
                       ) : null}
@@ -2272,12 +2278,13 @@ function EvolutionMemoryPage({ notify, active = true }) {
                     </article>
                   ))}
                 </div>
-              ) : <div className="empty-small">还没有 AI 决策记录。Agent 提议且证据充分的规则自动生效后，会出现在这里，可逐条撤回。</div>}
+              ) : <div className="empty-small">这里记录 AI 提议、人工确认和撤回。新提议需要你确认后才会生效。</div>}
             </section>
           ) : null}
           {!emptyAll && tab === 'analysis' ? (
             <section className="evolution-section" aria-label="本轮复盘">
               <ReviewContext comparison={memory?.reviewComparison} />
+              <VersionList reviews={memory?.reviews} api={api} />
               {analysisMarkdown
                 ? <article className="skills-markdown" dangerouslySetInnerHTML={{ __html: analysisHtml }} />
                 : <div className="empty-small">本轮复盘尚未写入。</div>}
