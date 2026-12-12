@@ -1,7 +1,7 @@
 import { aggregateWechatDays } from './wechat-daily.js';
 import { shanghaiDay } from '../src/wechat-range.js';
 import { isWechatArticleTitle } from './wechat-content-filter.js';
-import { collectMetricChanges } from './wechat-data.js';
+import { collectMetricChanges, latestMetricValue } from './wechat-data.js';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -43,6 +43,11 @@ db.exec(`
     UNIQUE(content_id, run_id)
   );
   CREATE INDEX IF NOT EXISTS wechat_snapshots_content_idx ON wechat_content_snapshots(content_id, captured_at DESC);
+  CREATE TABLE IF NOT EXISTS wechat_evolution_checkpoints (
+    content_id TEXT NOT NULL REFERENCES wechat_contents(id) ON DELETE CASCADE,
+    hours INTEGER NOT NULL, captured_at TEXT NOT NULL, deviation_ms INTEGER NOT NULL,
+    snapshot_id TEXT NOT NULL, metrics TEXT NOT NULL, PRIMARY KEY(content_id, hours)
+  );
   CREATE TABLE IF NOT EXISTS wechat_sync_runs (
     id TEXT PRIMARY KEY,
     data TEXT NOT NULL,
@@ -83,7 +88,7 @@ db.exec(`
 const staticTopicMigration = 'migration:remove_static_topics';
 const migrationTables = [
   'topic_research', 'topics', 'articles', 'workflows', 'audit_events', 'settings',
-  'operation_keys', 'wechat_contents', 'wechat_content_snapshots', 'wechat_sync_runs',
+  'operation_keys', 'wechat_contents', 'wechat_content_snapshots', 'wechat_evolution_checkpoints', 'wechat_sync_runs',
   'wechat_drafts', 'wechat_submissions', 'app_logs', 'hotspot_snapshots',
 ];
 const quoteIdentifier = value => `"${String(value).replaceAll('"', '""')}"`;
@@ -334,7 +339,11 @@ export const store = {
       db.exec('BEGIN IMMEDIATE');
       for (const table of migrationTables) {
         const sourceColumns = db.prepare(`PRAGMA migration.table_info(${quoteIdentifier(table)})`).all().map(row => row.name);
-        if (!sourceColumns.length) continue;
+        if (!sourceColumns.length) {
+          // 旧迁移包没有关键观测，不能保留上一账号的读数。
+          if (table === 'wechat_evolution_checkpoints') db.exec('DELETE FROM wechat_evolution_checkpoints');
+          continue;
+        }
         const localColumns = new Set(db.prepare(`PRAGMA main.table_info(${quoteIdentifier(table)})`).all().map(row => row.name));
         const columns = sourceColumns.filter(name => localColumns.has(name));
         if (!columns.length) continue;
@@ -453,6 +462,10 @@ export const store = {
     const row = db.prepare('SELECT data FROM wechat_submissions WHERE id = ?').get(String(id ?? ''));
     return row ? JSON.parse(row.data) : null;
   },
+  evolutionSubmissions() {
+    return db.prepare(`SELECT data FROM wechat_submissions WHERE json_type(data, '$.evolution')='object'
+      ORDER BY updated_at DESC`).all().map(row => JSON.parse(row.data));
+  },
   deleteWechatSubmission(id) {
     const existing = this.getWechatSubmission(id);
     if (!existing) return null;
@@ -505,6 +518,7 @@ export const store = {
     }
     const updates = [];
     const drop = [];
+    const checkpoints = [];
     let kept = 0;
     let days = 0;
     for (const byDay of byContent.values()) {
@@ -513,6 +527,14 @@ export const store = {
         let merged = null;
         for (const row of bucket) {
           const entry = { ...JSON.parse(row.data), capturedAt: row.captured_at };
+          // 折叠前提取原始样本。只存真实阅读次数，绝不把日末合并值回填到目标时间。
+          const age = Date.parse(row.captured_at) - Date.parse(entry.publishedAt);
+          if (Number.isFinite(age) && latestMetricValue(entry.metrics, 'reads') != null) {
+            for (const hours of [24, 72]) {
+              const diff = Math.abs(age - hours * 3600000);
+              if (diff <= 3600000) checkpoints.push([row.content_id, hours, row.captured_at, diff, row.id, JSON.stringify(entry.metrics)]);
+            }
+          }
           merged = merged ? mergeWechatContent(merged, entry) : entry;
         }
         const keeper = bucket[bucket.length - 1];
@@ -526,8 +548,13 @@ export const store = {
     if (!updates.length) return { scanned: rows.length, kept: 0, deleted: 0, days: 0, cutoffDay };
     const update = db.prepare('UPDATE wechat_content_snapshots SET data = ?, captured_at = ? WHERE id = ?');
     const remove = db.prepare('DELETE FROM wechat_content_snapshots WHERE id = ?');
+    const pin = db.prepare(`INSERT INTO wechat_evolution_checkpoints(content_id,hours,captured_at,deviation_ms,snapshot_id,metrics)
+      VALUES (?,?,?,?,?,?) ON CONFLICT(content_id,hours) DO UPDATE SET captured_at=excluded.captured_at,
+      deviation_ms=excluded.deviation_ms, snapshot_id=excluded.snapshot_id, metrics=excluded.metrics
+      WHERE excluded.deviation_ms < deviation_ms OR (excluded.deviation_ms = deviation_ms AND excluded.captured_at > captured_at)`);
     db.exec('BEGIN IMMEDIATE');
     try {
+      for (const sample of checkpoints) pin.run(...sample);
       for (const item of updates) update.run(item.data, item.capturedAt, item.id);
       for (const id of drop) remove.run(id);
       db.exec('COMMIT');
@@ -559,12 +586,21 @@ export const store = {
     if (!windows.length) return batches;
     const ranges = windows.map(() => '(?, ?, ?)').join(',');
     const query = db.prepare(`WITH ranges(content_id, first_at, last_at) AS (VALUES ${ranges})
-      SELECT s.content_id, s.captured_at, s.data FROM ranges r
+      SELECT s.content_id, s.captured_at, s.data, s.id FROM ranges r
       JOIN wechat_content_snapshots s ON s.content_id = r.content_id
         AND s.captured_at BETWEEN r.first_at AND r.last_at
       ORDER BY s.content_id, s.captured_at, s.created_at DESC, s.id DESC`);
-    for (const row of query.iterate(...windows.flatMap(({ id, start, end }) => [id, start, end]))) {
-      batches.get(row.content_id).push({ capturedAt: row.captured_at, metrics: JSON.parse(row.data).metrics });
+    const args = windows.flatMap(({ id, start, end }) => [id, start, end]);
+    const pins = db.prepare(`WITH ranges(content_id, first_at, last_at) AS (VALUES ${ranges})
+      SELECT c.* FROM ranges r JOIN wechat_evolution_checkpoints c ON c.content_id=r.content_id
+        AND c.captured_at BETWEEN r.first_at AND r.last_at`);
+    const seen = new Set();
+    for (const row of pins.iterate(...args)) {
+      seen.add(row.snapshot_id);
+      batches.get(row.content_id).push({ capturedAt: row.captured_at, metrics: JSON.parse(row.metrics), snapshotId: row.snapshot_id });
+    }
+    for (const row of query.iterate(...args)) {
+      if (!seen.has(row.id)) batches.get(row.content_id).push({ capturedAt: row.captured_at, metrics: JSON.parse(row.data).metrics, snapshotId: row.id });
     }
     return batches;
   },

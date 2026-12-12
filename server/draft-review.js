@@ -19,6 +19,7 @@ function checkRevision(submission, expectedUpdatedAt) {
 function clientSubmission(submission) {
   return {
     id: submission.id,
+    evolution: submission.evolution ?? null,
     status: submission.status,
     article: submission.article,
     rationale: submission.rationale ?? '',
@@ -35,11 +36,12 @@ function clientSubmission(submission) {
   };
 }
 
-export function createWechatSubmission({ store, input, source = 'mcp', actor = 'agent' } = {}) {
+export function createWechatSubmission({ store, input, source = 'mcp', actor = 'agent', evolution = null } = {}) {
   const prepared = prepareDraftArticle(input);
   const now = new Date().toISOString();
   const submission = {
     id: randomUUID(),
+    ...(evolution && { evolution }),
     status: 'pending',
     article: prepared.article,
     rationale: String(input.rationale ?? '').trim().slice(0, 8000),
@@ -94,6 +96,8 @@ export function updateWechatSubmission({ store, id, input = {}, actor = 'workspa
   const updated = store.saveWechatSubmission({
     ...submission,
     article: prepared.article,
+    ...(submission.evolution && (prepared.article.title !== submission.article.title || prepared.article.content !== submission.article.content)
+      ? { evolution: { ...submission.evolution, editedAt: now } } : {}),
     rationale,
     warnings: prepared.warnings,
     strippedImageCount: prepared.strippedImageCount,
