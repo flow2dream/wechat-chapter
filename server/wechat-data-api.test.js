@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -105,7 +106,9 @@ test('overview and trend aggregate the same records without cross-article dedupl
   const trend = dailyTrend(fakeStore(), { days: 30 });
   assert.equal(trend.points.length, 2);
   assert.equal(trend.totals.dailyReads, 22);
-  assert.equal(trend.totals.cumulativeReads, 2500);
+  assert.equal(trend.totals.cumulativeReads, 1200);
+  assert.equal(trend.totals.cumulativeReaders, 900);
+  assert.equal(overview.trendSummary.cumulativeReads, 1200);
 });
 
 test('article detail returns metrics, history and snapshots', () => {
@@ -174,7 +177,11 @@ async function withServer(work) {
     }
     await work(base);
   } finally {
-    child.kill('SIGKILL');
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill('SIGKILL');
+      await exited;
+    }
     rmSync(dataDir, { recursive: true, force: true });
   }
 }
@@ -193,6 +200,9 @@ test('HTTP API serves article data, overview, trend and detail', async () => {
     const overview = await (await fetch(`${base}/api/overview?days=30`)).json();
     assert.equal(overview.totalArticles, 2);
     assert.equal(overview.metrics.reads.value, 1600);
+    const lean = await (await fetch(`${base}/api/overview?days=30&includeTrend=0`)).json();
+    assert.deepEqual(lean.metrics, overview.metrics);
+    assert.equal(lean.trendPoints, undefined);
 
     const list = await (await fetch(`${base}/api/wechat/articles?sort=reads&limit=10`)).json();
     assert.equal(list.total, 2);
@@ -220,8 +230,37 @@ test('HTTP API serves article data, overview, trend and detail', async () => {
     assert.equal(importResult.itemCount, 1);
     const importedList = await (await fetch(`${base}/api/wechat/articles?keyword=${encodeURIComponent('导入测试文章')}`)).json();
     const importedItem = importedList.items.find(item => item.title === '导入测试文章');
+    assert.equal(importedList.total, 1);
     assert.ok(importedItem);
     assert.equal(importedItem.reads, 321);
+  });
+});
+
+test('大文件导入先整体验证，跨 500 行分界的同一文章只记录一次', async () => {
+  await withServer(async base => {
+    const first = Array.from({ length: 500 }, (_, i) => `批量测试第${i}篇,${i}`);
+    const upload = last => fetch(`${base}/api/wechat/import?name=rows.csv&pageType=published&limit=all`, {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' },
+      body: Buffer.from(['文章标题,阅读次数,文章链接', ...first, last].join('\n')),
+    });
+    const overview = () => fetch(`${base}/api/overview`).then(response => response.json());
+    const before = await overview();
+    const invalid = await upload(`错误链接行,3,https://mp.weixin.qq.com/s/${'a'.repeat(4096)}`);
+    assert.equal(invalid.status, 400);
+    assert.match((await invalid.json()).error, /url exceeds/);
+    const unchanged = await overview();
+    assert.equal(unchanged.snapshots, before.snapshots);
+    assert.equal(unchanged.totalArticles, before.totalArticles);
+    assert.deepEqual(unchanged.sync.runs, before.sync.runs);
+    const valid = await upload('批量测试第0篇,99');
+    assert.equal(valid.status, 201);
+    const saved = await valid.json();
+    assert.equal(saved.runIds.length, 1);
+    assert.equal(saved.insertedCount, 500);
+    assert.equal(saved.skippedCount, 1);
+    const after = await overview();
+    assert.equal(after.snapshots, before.snapshots + 500);
+    assert.equal(after.metrics.reads.value, before.metrics.reads.value + 499 * 500 / 2 + 99);
   });
 });
 

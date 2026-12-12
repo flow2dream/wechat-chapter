@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { parse } from 'csv-parse/sync';
 import * as XLSX from '@e965/xlsx';
 import { filterWechatItemsByDays, takeLatestWechatItems } from './collection.mjs';
+import { parseWechatArticleDate } from './page.mjs';
+import { shanghaiDay } from '../../src/wechat-range.js';
 
 const metricHeader = /阅读|分享|收藏|点赞|在看|送达|打开/;
 
@@ -23,6 +25,16 @@ function parseDate(value) {
   const normalized = text.replace(/[年月]/g, '-').replace(/日/g, '').replace(/[/.]/g, '-');
   const date = new Date(normalized);
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+function statisticDay(value, capturedAt) {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  const instant = /T\d{2}:\d{2}.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)
+    ? text : parseWechatArticleDate(text.replace('T', ' '), new Date(capturedAt));
+  const day = shanghaiDay(instant);
+  if (!day) throw new Error(`无法识别统计日期“${text}”，请使用 YYYY-MM-DD 格式`);
+  return day;
 }
 
 function findColumn(headers, pattern) {
@@ -65,7 +77,7 @@ export function parseWechatCsv(csvText, { fileName = '公众号导出.csv', capt
     const title = String(row[titleIndex] ?? '').trim();
     if (!title) continue;
     const publishedAt = parseDate(dateIndex >= 0 ? row[dateIndex] : '');
-    const metricDate = parseDate(metricDateIndex >= 0 ? row[metricDateIndex] : '');
+    const metricDate = statisticDay(metricDateIndex >= 0 ? row[metricDateIndex] : '', capturedAt);
     const candidateUrl = safeArticleUrl(urlIndex >= 0 ? row[urlIndex] : '');
     const url = candidateUrl;
     const metrics = metricIndexes.flatMap(index => {
@@ -75,13 +87,14 @@ export function parseWechatCsv(csvText, { fileName = '公众号导出.csv', capt
         name: rawHeaders[index].slice(0, 80),
         value,
         unit: 'count',
-        period: metricDate ? `day:${metricDate.slice(0, 10)}` : null,
+        period: metricDate ? `day:${metricDate}` : null,
         measuredAt: capturedAt,
       }];
     });
     const identitySource = `${title}\n${candidateUrl}\n${publishedAt ?? ''}`;
     items.push({
-      externalId: candidateUrl || createHash('sha256').update(identitySource).digest('hex'),
+      externalId: candidateUrl && candidateUrl.length <= 256
+        ? candidateUrl : createHash('sha256').update(candidateUrl || identitySource).digest('hex'),
       title: title.slice(0, 200),
       author: String(authorIndex >= 0 ? row[authorIndex] ?? '' : '').slice(0, 256),
       summary: String(summaryIndex >= 0 ? row[summaryIndex] ?? '' : '').slice(0, 2000),
@@ -111,7 +124,7 @@ export function parseWechatSpreadsheet(buffer, { fileName = '公众号导出.csv
   const extension = String(fileName).split('.').at(-1).toLowerCase();
   if (extension === 'csv') return parseWechatCsv(Buffer.from(buffer).toString('utf8'), { fileName, capturedAt, pageType, days, limit });
   if (!['xls', 'xlsx'].includes(extension)) throw new Error('仅支持 CSV、XLS、XLSX 文件');
-  const workbook = XLSX.read(buffer, { type: 'buffer', cellDates: false, dense: false, bookVBA: false });
+  const workbook = XLSX.read(buffer, { type: 'buffer', cellDates: false, dateNF: 'yyyy-mm-dd', dense: false, bookVBA: false });
   const firstSheetName = workbook.SheetNames[0];
   if (!firstSheetName) throw new Error('Excel 文件没有可导入的工作表');
   const csvText = XLSX.utils.sheet_to_csv(workbook.Sheets[firstSheetName], { FS: ',' });

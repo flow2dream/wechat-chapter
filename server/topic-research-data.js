@@ -1,9 +1,11 @@
 import { isWechatArticleTitle } from './wechat-content-filter.js';
-const dayOf = value => new Date(Date.parse(value)+8*3600000).toISOString().slice(0,10);
+import { firstDay, shanghaiDay, validDay } from '../src/wechat-range.js';
+import { isCount, isCumulative, metricFields, preferMetric } from '../src/wechat-metrics.js';
 export function researchRange(input={}, now=new Date()) {
-  const end=input.end || dayOf(now.toISOString());
-  const start=input.start || new Date(Date.parse(end+'T00:00:00Z')-9*86400000).toISOString().slice(0,10);
-  for(const day of [start,end]) if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||!Number.isFinite(Date.parse(day))||new Date(day).toISOString().slice(0,10)!==day) throw new Error('分析日期无效');
+  const end = input.end || shanghaiDay(now);
+  if (!validDay(end)) throw new Error('分析日期无效');
+  const start = input.start || firstDay(end, 10);
+  if (!validDay(start)) throw new Error('分析日期无效');
   if(start>end) throw new Error('开始日期不能晚于结束日期');
   return {start,end};
 }
@@ -33,16 +35,19 @@ export function analyzeReading(records,range) {
   for(const row of records){
     if(row.pageType==='drafts'||!isWechatArticleTitle(row.title)||!Number.isFinite(Date.parse(row.capturedAt)))continue;
     for(const metric of row.metrics || []){
-      const kind=['阅读次数','阅读量','图文阅读次数','浏览量'].includes(metric.name)?'次数':['阅读人数','图文阅读人数'].includes(metric.name)?'人数':null;
-      if(!kind||!Number.isFinite(metric.value)||metric.value<0||!['count','人','次','',null,undefined].includes(metric.unit))continue;
+      const kind = metricFields.reads.includes(metric.name) ? '次数' : metricFields.readers.includes(metric.name) ? '人数' : null;
+      if (!kind || !isCount(metric)) continue;
       const explicit=/^day:(\d{4}-\d{2}-\d{2})$/.exec(metric.period || '');
-      if(!explicit&&metric.period&&!['total','累计','全部'].includes(metric.period))continue;
-      const day=explicit?.[1] || dayOf(row.capturedAt);
+      if (explicit ? !validDay(explicit[1]) : !isCumulative(metric.period)) continue;
+      const day = explicit?.[1] || shanghaiDay(row.capturedAt);
       if(day<range.start||day>range.end)continue;
       if(!articles.has(row.contentId))articles.set(row.contentId,{id:row.contentId,title:row.title,publishedAt:row.publishedAt || null,daily:new Map(),cumulative:new Map()});
       const article=articles.get(row.contentId);const map=explicit?article.daily:article.cumulative;const key=explicit?`${kind}:${day}`:kind;
       const prev=map.get(key);
-      if(!prev||row.capturedAt>=prev.at)map.set(key,{kind,value:metric.value,at:row.capturedAt,day});
+      const names = kind === '次数' ? metricFields.reads : metricFields.readers;
+      if (!prev || row.capturedAt > prev.at || (row.capturedAt === prev.at && preferMetric(metric, prev.metric, names))) {
+        map.set(key, { kind, value: metric.value, at: row.capturedAt, day, metric });
+      }
     }
   }
   return [...articles.values()].map(article=>{

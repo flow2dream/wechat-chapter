@@ -1,6 +1,7 @@
 // 服务端公众号采集器：用 Playwright 持久化 Chromium 会话，扫码登录后读取后台列表。
 // 不发布、不群发；页面脚本只读可见 DOM，登录态只保存在本机 DATA_DIR。
 import { createHash } from 'node:crypto';
+import { publicationCutoff } from '../src/wechat-range.js';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { filterWechatItemsByDays, normalizeCollectionDays, normalizeCollectionLimit, takeLatestWechatItems, uniqueWechatMetrics, wechatMetricPeriod } from './wechat/collection.mjs';
@@ -512,7 +513,12 @@ export class WechatBrowserCollector {
             metrics: uniqueWechatMetrics(metrics),
           };
           const existing = gatheredCandidates.get(identity);
-          if (!existing || item.metrics.length > existing.metrics.length) gatheredCandidates.set(identity, item);
+          if (!existing) gatheredCandidates.set(identity, item);
+          else {
+            // 同一文章可能同时出现在卡片、表格或相邻页，保留互补列和不同统计日。
+            existing.metrics = uniqueWechatMetrics([...existing.metrics, ...item.metrics]);
+            for (const key of ['author', 'summary', 'publishedAt', 'dateLabel']) existing[key] ||= item[key];
+          }
         }
       }
       const repeatedPage = seenIdentities.has(pageKey);
@@ -523,7 +529,7 @@ export class WechatBrowserCollector {
       if (gatheredCandidates.size >= extractionLimit) { capped = true; break; }
       // 列表通常按发布时间倒序：本页已发表日期全部早于「最近 N 天」窗口时停止翻页。
       if (collectionDays !== null && Number.isFinite(Date.parse(extracted.capturedAt))) {
-        const cutoff = Date.parse(extracted.capturedAt) - collectionDays * 24 * 60 * 60 * 1000;
+        const cutoff = publicationCutoff(collectionDays, extracted.capturedAt);
         let datedOnPage = 0;
         let allOlderThanWindow = true;
         for (const table of extracted.tables) {

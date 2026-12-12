@@ -4,13 +4,19 @@
  * 不依赖真实公众号或模型密钥。
  */
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const port = 3911;
+const probe = createServer();
+probe.listen(0, '127.0.0.1');
+await once(probe, 'listening');
+const { port } = probe.address();
+await new Promise(resolve => probe.close(resolve));
 const dataDir = mkdtempSync(join(tmpdir(), 'wechat-e2e-'));
 const base = `http://127.0.0.1:${port}`;
 const child = spawn(process.execPath, ['--env-file-if-exists=.env', 'server/index.js'], {
@@ -30,12 +36,6 @@ const child = spawn(process.execPath, ['--env-file-if-exists=.env', 'server/inde
 let output = '';
 child.stdout.on('data', chunk => { output += chunk; process.stdout.write(chunk); });
 child.stderr.on('data', chunk => { output += chunk; process.stderr.write(chunk); });
-
-const shutdown = (code = 0) => {
-  try { child.kill('SIGTERM'); } catch { /* ignore */ }
-  try { rmSync(dataDir, { recursive: true, force: true }); } catch { /* ignore */ }
-  process.exit(code);
-};
 
 const waitReady = async () => {
   for (let attempt = 0; attempt < 40; attempt += 1) {
@@ -72,8 +72,14 @@ try {
   assert('enabled' in schedule, 'collect schedule 应返回 enabled');
 
   console.log('API e2e OK');
-  shutdown(0);
 } catch (error) {
   console.error(error.message || error);
-  shutdown(1);
+  process.exitCode = 1;
+} finally {
+  if (child.exitCode === null && child.signalCode === null) {
+    const closed = once(child, 'close');
+    child.kill('SIGTERM');
+    await closed;
+  }
+  rmSync(dataDir, { recursive: true, force: true, maxRetries: 3 });
 }

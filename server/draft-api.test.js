@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -76,7 +77,11 @@ async function withDraftServer(work, { thumbMediaId = 'thumb-test', env: envExtr
     assert.ok(ready, '数据服务未启动');
     await work({ base, draftBodies });
   } finally {
-    child.kill('SIGKILL');
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill('SIGKILL');
+      await exited;
+    }
     await new Promise(done => wechat.close(done));
     rmSync(dataDir, { recursive: true, force: true });
   }
@@ -369,12 +374,22 @@ test('editing a pending submission changes the approved draft content', async ()
     const edited = await fetch(`${base}/api/wechat/submissions/${created.submissionId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: '改后标题', content: '# 改后正文\n\n审核页直接编辑。', digest: '改后摘要' }),
+        body: JSON.stringify({ title: '改后标题', content: '# 改后正文\n\n审核页直接编辑。', digest: '改后摘要', expectedUpdatedAt: created.submission.updatedAt }),
     });
     assert.equal(edited.status, 200);
     const result = await edited.json();
     assert.equal(result.submission.article.title, '改后标题');
     assert.equal(result.submission.article.digest, '改后摘要');
+    assert.notEqual(result.submission.updatedAt, created.submission.updatedAt);
+    for (const [method, suffix] of [['PATCH', ''], ['POST', '/approve']]) {
+      const stale = await fetch(`${base}/api/wechat/submissions/${created.submissionId}${suffix}`, {
+        method, headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: '旧窗口的标题', expectedUpdatedAt: created.submission.updatedAt }),
+      });
+      assert.equal(stale.status, 409);
+      assert.match((await stale.json()).error, /新版本/);
+    }
+    assert.equal(draftBodies.length, 0);
     assert.equal(result.submission.rationale, '**初始选题说明**\n\n热点和账号数据。');
 
     const rationaleEdited = await (await fetch(`${base}/api/wechat/submissions/${created.submissionId}`, {

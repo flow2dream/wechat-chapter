@@ -24,7 +24,7 @@ export function niceScale(rawMin, rawMax, count = 4, { minSpan = 0 } = {}) {
  * 累计口径下，覆盖文章集合变化会让总数跳变，需要断开折线，避免被读成真实暴跌。
  * 只按「覆盖篇数」的变化幅度判断（超过 20% 才断），不再叠加数值比值——
  * 否则真实的大涨大跌也会被误标成覆盖变化。
- * 当天口径统计的是真实日增量，覆盖变化不会改变它，因此从不断线。
+ * 当天口径不按覆盖率断开。日期缺口由 splitTrendSegments 单独处理。
  */
 export function isCoverageBreak(previous, next, mode = 'cumulative') {
   if (!previous || !next) return false;
@@ -44,7 +44,7 @@ export function splitTrendSegments(points, mode = 'cumulative') {
   for (let index = 1; index < points.length; index++) {
     const previous = points[index - 1];
     const current = points[index];
-    if (isCoverageBreak(previous, current, mode)) segments.push([current]);
+    if (isCoverageBreak(previous, current, mode) || (mode === 'daily' && Date.parse(current.day) - Date.parse(previous.day) > 86_400_000)) segments.push([current]);
     else segments.at(-1).push(current);
   }
   return segments;

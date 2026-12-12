@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { uniqueWechatMetrics } from './wechat/collection.mjs';
 
 const MAX_ITEMS = 500;
 const MAX_METRICS = 64;
@@ -121,7 +122,7 @@ export function validateWechatSyncPayload(input) {
     if (!Array.isArray(metricsInput) || metricsInput.length > MAX_METRICS) throw new Error(`items[${itemIndex}].metrics must be an array with at most ${MAX_METRICS} entries`);
     const publishedAt = validDate(item.publishedAt, `items[${itemIndex}].publishedAt`);
     const normalizedMetrics = metricsInput.map((metric, metricIndex) => normalizeMetric(metric, metricIndex, itemIndex, capturedAt));
-    const metrics = [...new Map(normalizedMetrics.map(metric => [`${metric.name}\n${metric.period ?? ''}`, metric])).values()];
+    const metrics = uniqueWechatMetrics(normalizedMetrics);
     const normalized = {
       externalId: boundedString(item.externalId, `items[${itemIndex}].externalId`, 256),
       title: boundedString(item.title, `items[${itemIndex}].title`, MAX_TEXT, { required: true }),

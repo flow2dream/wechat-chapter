@@ -1,3 +1,5 @@
+import { publicationCutoff, shanghaiDay } from '../../src/wechat-range.js';
+
 const MAX_COLLECTION_DAYS = 3650;
 const MAX_COLLECTION_LIMIT = 1000;
 
@@ -59,7 +61,7 @@ export function filterWechatItemsByDays(items, days, capturedAt = new Date().toI
   if (range === null) return { items, filteredOutCount: 0, undatedCount: 0 };
   const capturedTime = Date.parse(capturedAt);
   if (!Number.isFinite(capturedTime)) throw new Error('采集时间无效');
-  const cutoff = capturedTime - range * 24 * 60 * 60 * 1000;
+  const cutoff = publicationCutoff(range, capturedTime);
   const filtered = [];
   let filteredOutCount = 0;
   let undatedCount = 0;
@@ -81,12 +83,16 @@ export function uniqueWechatMetrics(metrics = []) {
   const byNameAndPeriod = new Map();
   for (const metric of metrics) {
     const key = `${metric.name}\n${metric.period ?? ''}`;
-    byNameAndPeriod.set(key, metric);
+    const previous = byNameAndPeriod.get(key);
+    if (!previous || (Date.parse(metric.measuredAt) || 0) >= (Date.parse(previous.measuredAt) || 0)) {
+      byNameAndPeriod.set(key, metric);
+    }
   }
   return [...byNameAndPeriod.values()];
 }
 
 // A publication date does not turn cumulative list counters into daily metrics.
 export function wechatMetricPeriod(pageType, publishedAt) {
-  return pageType === 'analytics' && publishedAt ? 'day:' + publishedAt.slice(0, 10) : null;
+  const day = pageType === 'analytics' && publishedAt && shanghaiDay(publishedAt);
+  return day ? `day:${day}` : null;
 }

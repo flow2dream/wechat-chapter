@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { publicationCutoff } from '../src/wechat-range.js';
 
 const MAX_ANALYSIS = 80_000;
 const MAX_LOG_ENTRIES = 12;
@@ -256,9 +257,7 @@ function cardToItem(card = {}, note = '') {
 }
 
 function readCount(item) {
-  const reads = finiteNumber(item?.reads);
-  if (reads != null) return reads;
-  return finiteNumber(item?.readers);
+  return finiteNumber(item?.reads);
 }
 
 function median(values) {
@@ -276,6 +275,7 @@ function computeBaseline(items, windowDays) {
     basis: 'total',
     publishedCount: list.length,
     medianReads: median(list.map(readCount)),
+    medianReaders: median(list.map(item => finiteNumber(item?.readers))),
     medianLikes: median(list.map(item => finiteNumber(item?.likes))),
   };
 }
@@ -665,7 +665,7 @@ function readsAtAge(snapshots, publishedAt, ageHours) {
   let bestDiff = Infinity;
   for (const snapshot of Array.isArray(snapshots) ? snapshots : []) {
     const captured = timestampMs(snapshot?.capturedAt);
-    const value = finiteNumber(snapshot?.reads ?? snapshot?.readers);
+    const value = readCount(snapshot);
     if (!Number.isFinite(captured) || value == null) continue;
     const diff = Math.abs(captured - target);
     if (diff < bestDiff) { bestDiff = diff; best = value; }
@@ -1085,7 +1085,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listSnapsh
   function liveCards({ days = DEFAULT_LIVE_DAYS, limit = LIVE_FETCH_LIMIT } = {}) {
     if (typeof listPublished !== 'function') return [];
     const windowDays = clampDays(days);
-    const cutoff = nowMs() - windowDays * 86400000;
+    const cutoff = publicationCutoff(windowDays, nowMs());
     try {
       const result = listPublished({
         days: windowDays,

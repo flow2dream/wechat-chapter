@@ -17,6 +17,7 @@
     "start": "node --env-file-if-exists=.env server/index.js",
     "mcp": "node server/mcp-stdio.js",
     "test": "node --test server/*.test.js src/*.test.js",
+    "test:ui": "npm run build && npm run build:capacitor && node scripts/e2e-console.mjs",
     "browser:install": "playwright install chromium"
   },
   "dependencies": {

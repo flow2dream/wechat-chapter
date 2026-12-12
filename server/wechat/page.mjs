@@ -129,6 +129,7 @@ export function extractWechatArticleTitle(lines = []) {
 export function inferWechatMetricName(value) {
   const label = String(value ?? '').toLowerCase();
   if (/阅读原文/.test(label)) return '阅读原文人数';
+  if (/阅读人数|浏览人数|read_user|readers/.test(label)) return '阅读人数';
   // 发表记录列表的阅读图标对应阅读量（次数口径），不是阅读人数。
   if (/阅读|浏览|read|view|eye/.test(label)) return '阅读量';
   if (/点赞|like|thumb/.test(label)) return '点赞人数';

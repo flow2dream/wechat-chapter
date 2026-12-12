@@ -1,16 +1,7 @@
 // 公众号文章数据查询：网页、MCP 和导出共用同一套读取与统计口径。
-// 只看已经采集到本机的快照，不推断微信后台没有返回的数字。
-
-export const metricFields = {
-  reads: ['阅读次数', '阅读量', '浏览量', '图文阅读次数', '阅读', 'read_count', 'reads'],
-  readers: ['阅读人数', '图文阅读人数', 'readers', 'read_user'],
-  likes: ['点赞次数', '点赞数', '点赞', 'like_count', 'likes'],
-  likers: ['点赞人数'],
-  shares: ['分享次数', '分享数', '分享', 'share_count', 'shares'],
-  sharers: ['分享人数', '转发人数'],
-  favorites: ['收藏次数', '收藏数', '收藏', 'favorite_count', 'favorites'],
-  favoriters: ['收藏人数'],
-};
+import { metricValue as latestMetricValue } from '../src/wechat-metrics.js';
+import { publicationCutoff, readingPoints, readingRange, readingRangeSummary } from '../src/wechat-range.js';
+export { metricFields, metricValue as latestMetricValue } from '../src/wechat-metrics.js';
 
 const CHANGE_METRIC_FIELDS = [
   ['reads', '阅读量'],
@@ -33,30 +24,13 @@ export function collectMetricChanges(previousMetrics = [], nextMetrics = []) {
   return changes;
 }
 
-const cumulativePeriods = new Set(['', 'total', '累计', '全部', 'lifetime', 'all']);
-const metricUnits = new Set(['count', '次', '个', '人', 'views']);
 const metricFallbacks = { likes: 'likers', shares: 'sharers', favorites: 'favoriters' };
-
-export function latestMetricValue(metrics, field) {
-  const names = metricFields[field] ?? [];
-  if (!names.length) return null;
-  const matches = (Array.isArray(metrics) ? metrics : []).filter(metric => names.includes(metric.name)
-    && (!metric.period || cumulativePeriods.has(String(metric.period)))
-    && (!metric.unit || metricUnits.has(String(metric.unit)))
-    && typeof metric.value === 'number' && Number.isFinite(metric.value) && metric.value >= 0);
-  if (!matches.length) return null;
-  return [...matches].sort((left, right) => String(right.measuredAt ?? '').localeCompare(String(left.measuredAt ?? '')))[0].value;
-}
 
 function latestDisplayMetricValue(metrics, field) {
   const direct = latestMetricValue(metrics, field);
   if (direct !== null) return direct;
   const fallback = metricFallbacks[field];
   return fallback ? latestMetricValue(metrics, fallback) : null;
-}
-
-function numericValues(records, field) {
-  return records.map(record => latestDisplayMetricValue(record.metrics, field)).filter(value => value !== null);
 }
 
 function sum(values) {
@@ -86,9 +60,12 @@ export function toArticleCard(record) {
   };
 }
 
-function metricSummary(records, field, label) {
-  const values = numericValues(records, field);
-  return { field, label, value: sum(values), coverage: values.length };
+// 复用已经解析过的卡片，列表与概览都按同一组字段统计。
+function summarizeCards(cards) {
+  return Object.fromEntries(CHANGE_METRIC_FIELDS.map(([field, label]) => {
+    const values = cards.map(card => card[field]).filter(Number.isFinite);
+    return [field, { field, label, value: sum(values), coverage: values.length }];
+  }));
 }
 
 const timeValue = value => {
@@ -97,7 +74,9 @@ const timeValue = value => {
 };
 
 const sorters = {
-  reads: (left, right) => (right.reads ?? right.readers ?? -1) - (left.reads ?? left.readers ?? -1)
+  reads: (left, right) => (right.reads ?? -1) - (left.reads ?? -1)
+    || timeValue(right.publishedAt) - timeValue(left.publishedAt),
+  readers: (left, right) => (right.readers ?? -1) - (left.readers ?? -1)
     || timeValue(right.publishedAt) - timeValue(left.publishedAt),
   title: (left, right) => String(left.title).localeCompare(String(right.title), 'zh-CN')
     || String(right.id).localeCompare(String(left.id)),
@@ -108,23 +87,26 @@ const sorters = {
     || timeValue(right.publishedAt) - timeValue(left.publishedAt),
 };
 
-export function listWechatArticles(store, { query = '', pageType = '', accountId = '', sort = 'published', minReads = 0, limit = 20, offset = 0, days = 0 } = {}) {
+export function listWechatArticles(store, { query = '', pageType = '', accountId = '', sort = 'published', minReads = 0, requireReads = false, limit = 20, offset = 0, days = 0 } = {}) {
   const records = store.wechatContentRecords({
     accountId: String(accountId ?? '').slice(0, 128),
     pageType: ['published', 'drafts', 'analytics'].includes(pageType) ? pageType : '',
     query: String(query ?? '').trim().slice(0, 200),
   });
-  const all = records.map(toArticleCard);
-  // days > 0 时只保留最近 N 天发布的文章（无发布时间的沉底，不会进入窗口）。
-  const windowDays = Math.max(0, Math.min(3650, Number(days) || 0));
-  const windowed = windowDays > 0
-    ? all.filter(item => timeValue(item.publishedAt) >= Date.now() - windowDays * 86400000)
-    : all;
-  const visible = minReads > 0 ? windowed.filter(item => (item.reads ?? item.readers ?? 0) >= minReads) : windowed;
-  const visibleIds = new Set(visible.map(item => item.id));
-  const filtered = records.filter(record => visibleIds.has(record.id));
-  const sorter = sorters[sort] ?? sorters.published;
-  const sorted = [...visible].sort((left, right) => sorter(left, right) || String(right.id).localeCompare(String(left.id)));
+  const windowDays = Math.max(0, Math.min(3650, Math.trunc(days) || 0));
+  const now = Date.now();
+  const since = windowDays ? publicationCutoff(windowDays, now) : null;
+  const filtered = [];
+  for (const record of records) {
+    const time = timeValue(record.publishedAt);
+    if (since !== null && (time < since || time > now)) continue;
+    const card = toArticleCard(record);
+    if ((requireReads || minReads > 0) && (card.reads === null || card.reads < minReads)) continue;
+    filtered.push(card);
+  }
+  const order = Object.hasOwn(sorters, sort) ? sort : 'published';
+  const sorter = sorters[order];
+  filtered.sort((left, right) => sorter(left, right) || String(right.id).localeCompare(String(left.id)));
   const safeLimit = Math.max(1, Math.min(200, Number(limit) || 20));
   const safeOffset = Math.max(0, Number(offset) || 0);
   const published = filtered.filter(item => item.pageType !== 'drafts');
@@ -132,32 +114,27 @@ export function listWechatArticles(store, { query = '', pageType = '', accountId
     total: filtered.length,
     limit: safeLimit,
     offset: safeOffset,
-    sort: sorters[sort] ? sort : 'published',
+    sort: order,
     summary: {
       articles: filtered.length,
       publishedArticles: published.length,
-      reads: metricSummary(published, 'reads', '阅读量'),
-      readers: metricSummary(published, 'readers', '阅读人数'),
-      likes: metricSummary(published, 'likes', '点赞'),
-      shares: metricSummary(published, 'shares', '分享'),
-      favorites: metricSummary(published, 'favorites', '收藏'),
+      ...summarizeCards(published),
     },
-    items: sorted.slice(safeOffset, safeOffset + safeLimit),
+    items: filtered.slice(safeOffset, safeOffset + safeLimit),
   };
 }
 
-export function wechatOverview(store, { days = 30 } = {}) {
+export function wechatOverview(store, { days = 30, includeTrend = true } = {}) {
   const records = store.wechatContentRecords();
-  const published = records.filter(record => record.pageType !== 'drafts');
-  const cards = published.map(toArticleCard);
+  const cards = records.filter(record => record.pageType !== 'drafts').map(toArticleCard);
   const runs = store.wechatSyncRuns({ limit: 5 });
   const accountMap = new Map();
-  for (const record of records) {
+  for (const record of cards) {
     const key = record.accountId || 'wechat-account';
-    const current = accountMap.get(key) ?? { accountId: key, articles: 0, reads: 0, readers: 0, lastSeenAt: null };
+    const current = accountMap.get(key) ?? { accountId: key, articles: 0, reads: null, readers: null, lastSeenAt: null };
     current.articles += 1;
-    current.reads += latestMetricValue(record.metrics, 'reads') ?? 0;
-    current.readers += latestMetricValue(record.metrics, 'readers') ?? 0;
+    if (record.reads !== null) current.reads = (current.reads ?? 0) + record.reads;
+    if (record.readers !== null) current.readers = (current.readers ?? 0) + record.readers;
     const capturedAt = record.capturedAt ?? record.lastSeenAt;
     if (!current.lastSeenAt || String(capturedAt) > current.lastSeenAt) current.lastSeenAt = capturedAt;
     accountMap.set(key, current);
@@ -167,40 +144,33 @@ export function wechatOverview(store, { days = 30 } = {}) {
       const value = record.capturedAt ?? record.lastSeenAt ?? '';
       return value > latest ? value : latest;
     }, '');
-  const since = Date.now() - Math.max(1, Math.min(3650, Number(days) || 30)) * 86400000;
-  const recent = cards.filter(card => Number.isFinite(Date.parse(card.publishedAt)) && Date.parse(card.publishedAt) >= since);
-  const trend = dailyTrend(store, { days });
+  const now = Date.now();
+  const windowDays = Math.max(1, Math.min(3650, Math.trunc(days) || 30));
+  const since = publicationCutoff(windowDays, now);
+  const recent = cards.filter(card => {
+    const time = timeValue(card.publishedAt);
+    return time >= since && time <= now;
+  });
+  // Web 自行拉取可切换区间的完整趋势，轻量轮询无需重复扫描所有快照。
+  const trend = includeTrend ? dailyTrend(store, { days: windowDays }) : null;
   return {
     totalArticles: records.length,
-    publishedArticles: published.length,
-    draftArticles: records.length - published.length,
+    publishedArticles: cards.length,
+    draftArticles: records.length - cards.length,
     latestCapturedAt: latestCapturedAt || null,
     snapshots: store.wechatSnapshotCount(),
-    metrics: {
-      reads: metricSummary(published, 'reads', '阅读量'),
-      readers: metricSummary(published, 'readers', '阅读人数'),
-      likes: metricSummary(published, 'likes', '点赞'),
-      shares: metricSummary(published, 'shares', '分享'),
-      favorites: metricSummary(published, 'favorites', '收藏'),
-    },
+    metrics: summarizeCards(cards),
     recent: {
-      days: Number(days) || 30,
+      days: windowDays,
       articles: recent.length,
-      reads: sum(recent.map(card => card.reads).filter(value => value !== null)) ?? 0,
+      reads: sum(recent.map(card => card.reads).filter(Number.isFinite)),
     },
     accounts: [...accountMap.values()].sort((left, right) => right.articles - left.articles),
     sync: {
       runs,
       lastRun: runs[0] ?? null,
     },
-    trendPoints: trend.points,
-    trendSummary: {
-      days: trend.points.length,
-      dailyReads: trend.totals.dailyReads,
-      dailyReaders: trend.totals.dailyReaders,
-      cumulativeReads: trend.totals.cumulativeReads,
-      cumulativeReaders: trend.totals.cumulativeReaders,
-    },
+    ...(trend && { trendPoints: trend.points, trendSummary: { days: trend.points.length, ...trend.totals } }),
     generatedAt: new Date().toISOString(),
     note: '阅读量为各篇文章累计阅读之和；数据来自本机已采集快照，微信后台统计存在更新延迟。',
   };
@@ -213,16 +183,15 @@ export function dailyTrend(store, { days = 0, startDate = '', endDate = '', metr
   if (startDate || endDate) {
     points = points.filter(point => (!startDate || point.day >= startDate) && (!endDate || point.day <= endDate));
   } else if (Number(days) > 0) {
-    const cutoff = new Date(Date.now() - Number(days) * 86400000).toISOString().slice(0, 10);
-    points = points.filter(point => point.day >= cutoff);
+    points = readingRange(all, Math.min(3650, Math.trunc(days))).days;
   }
-  const totals = points.reduce((result, point) => {
-    result.dailyReads += point.daily.reads?.value ?? 0;
-    result.dailyReaders += point.daily.readers?.value ?? 0;
-    result.cumulativeReads += point.cumulative.reads?.value ?? 0;
-    result.cumulativeReaders += point.cumulative.readers?.value ?? 0;
-    return result;
-  }, { dailyReads: 0, dailyReaders: 0, cumulativeReads: 0, cumulativeReaders: 0 });
+  const summary = (mode, field) => readingRangeSummary(readingPoints(points, mode, field), mode);
+  const totals = {
+    dailyReads: summary('daily', 'reads'),
+    dailyReaders: summary('daily', 'readers'),
+    cumulativeReads: summary('cumulative', 'reads'),
+    cumulativeReaders: summary('cumulative', 'readers'),
+  };
   return {
     metric: safeMetric,
     range: {
@@ -236,7 +205,7 @@ export function dailyTrend(store, { days = 0, startDate = '', endDate = '', metr
       cumulative: point.cumulative,
     })),
     totals,
-    note: '当天数据只使用带统计日期的日数据；累计数据是当天各篇最后一次累计读数之和，不能当作当天新增。',
+    note: '趋势以最新数据日为截止日。日阅读量优先采用实际统计，仅在连续两天有累计快照时估算差值，estimatedCoverage 表示估算篇数。日合计只加有数据的日期，人数未去重，累计取区间各指标末次有效值。',
   };
 }
 
@@ -249,9 +218,9 @@ export function wechatArticleDetail(store, id, { snapshotLimit = 60 } = {}) {
     capturedAt: snapshot.capturedAt,
     reads: latestMetricValue(snapshot.metrics, 'reads'),
     readers: latestMetricValue(snapshot.metrics, 'readers'),
-    likes: latestMetricValue(snapshot.metrics, 'likes'),
-    shares: latestMetricValue(snapshot.metrics, 'shares'),
-    favorites: latestMetricValue(snapshot.metrics, 'favorites'),
+    likes: latestDisplayMetricValue(snapshot.metrics, 'likes'),
+    shares: latestDisplayMetricValue(snapshot.metrics, 'shares'),
+    favorites: latestDisplayMetricValue(snapshot.metrics, 'favorites'),
   })).reverse();
   return {
     article: card,

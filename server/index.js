@@ -8,7 +8,7 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { store } from './store.js';
 import { createLogger } from './app-logger.js';
-import { validateWechatSyncPayload } from './wechat-sync.js';
+import { MAX_ITEMS, validateWechatSyncPayload } from './wechat-sync.js';
 import { backupDatabase, exportFilename } from './backup.js';
 import { listWechatArticles, wechatOverview, dailyTrend, wechatArticleDetail, wechatDump, latestMetricValue } from './wechat-data.js';
 import { createMcpHttpHandler } from './mcp-http.js';
@@ -483,18 +483,20 @@ app.post('/api/settings/wechat-credentials', (request, response) => {
 // 总览：文章数、指标汇总、覆盖率、最近采集、账号分布与趋势摘要。
 app.get('/api/overview', (request, response) => {
   const days = Math.min(3650, Math.max(1, Number.parseInt(request.query.days, 10) || 30));
-  return response.json({ ...wechatOverview(store, { days }), account: store.getSetting('account', { name: '我的公众号', type: '订阅号' }) });
+  const includeTrend = request.query.includeTrend !== '0';
+  return response.json({ ...wechatOverview(store, { days, includeTrend }), account: store.getSetting('account', { name: '我的公众号', type: '订阅号' }) });
 });
 
 // 文章列表：服务端排序、筛选与分页，MCP 与网页共用。
 app.get('/api/wechat/articles', (request, response) => {
   try {
     return response.json(listWechatArticles(store, {
-      query: String(request.query.q ?? ''),
+      query: String(request.query.q ?? request.query.keyword ?? ''),
       pageType: String(request.query.pageType ?? ''),
       accountId: String(request.query.accountId ?? ''),
       sort: String(request.query.sort ?? 'captured'),
       minReads: Number(request.query.minReads ?? 0),
+      requireReads: request.query.requireReads === '1',
       limit: Number(request.query.limit ?? 20),
       offset: Number(request.query.offset ?? 0),
       days: Number(request.query.days ?? 0),
@@ -896,7 +898,7 @@ app.patch('/api/wechat/submissions/:id', (request, response) => {
     return response.json({ submission });
   } catch (error) {
     const status = error.code === 'SUBMISSION_NOT_FOUND' ? 404
-      : error.code === 'SUBMISSION_ALREADY_UPLOADED' || error.code === 'SUBMISSION_REJECTED' || error.code === 'SUBMISSION_BUSY' ? 409
+      : ['SUBMISSION_ALREADY_UPLOADED', 'SUBMISSION_REJECTED', 'SUBMISSION_BUSY', 'SUBMISSION_CHANGED'].includes(error.code) ? 409
         : error.code === 'INVALID_DRAFT' ? 400
           : 500;
     return response.status(status).json({ error: error.message, code: error.code ?? '', errcode: error.errcode ?? null, action: error.action ?? '' });
@@ -919,12 +921,12 @@ app.delete('/api/wechat/submissions/:id', async (request, response) => {
 
 app.post('/api/wechat/submissions/:id/approve', async (request, response) => {
   try {
-    const result = await approveWechatSubmission({ store, publisher: wechatPublisher, id: request.params.id, actor: 'workspace-owner' });
+    const result = await approveWechatSubmission({ store, publisher: wechatPublisher, id: request.params.id, expectedUpdatedAt: request.body?.expectedUpdatedAt, actor: 'workspace-owner' });
     logger.info('wechat', result.alreadyUploaded ? '待审核文章已在草稿箱' : '待审核文章已通过并入草稿箱', `${result.submission.article.title} · ${result.submission.mediaId}`);
     return response.json(result);
   } catch (error) {
     const status = error.code === 'SUBMISSION_NOT_FOUND' ? 404
-      : error.code === 'SUBMISSION_BUSY' || error.code === 'SUBMISSION_REJECTED' ? 409
+      : ['SUBMISSION_BUSY', 'SUBMISSION_REJECTED', 'SUBMISSION_CHANGED'].includes(error.code) ? 409
         : error.code === 'WECHAT_NOT_CONFIGURED' || error.code === 'WECHAT_NOT_READY' || error.code === 'COVER_REQUIRED' ? 400
           : 502;
     return response.status(status).json({ error: error.message, errcode: error.errcode ?? null, action: error.action ?? '' });
@@ -986,34 +988,24 @@ app.delete('/api/wechat/drafts/:mediaId', async (request, response) => {
 });
 
 function saveWechatCollection(payload) {
-  const aggregate = { itemCount: 0, insertedCount: 0, updatedCount: 0, skippedCount: 0, runIds: [], changes: [] };
-  const batchSize = 500;
-  for (let offset = 0; offset < payload.items.length; offset += batchSize) {
+  // 分批校验，整次采集只开一个写事务。跨批次重复项也只占一个快照。
+  let collection;
+  for (let offset = 0; offset < payload.items.length; offset += MAX_ITEMS) {
     const normalized = validateWechatSyncPayload({
       sourceUrl: payload.sourceUrl,
       sourcePageTitle: payload.sourcePageTitle,
       pageType: payload.pageType,
       accountId: payload.accountId,
       capturedAt: payload.capturedAt,
-      items: payload.items.slice(offset, offset + batchSize),
+      items: payload.items.slice(offset, offset + MAX_ITEMS),
     });
-    const runId = randomUUID();
-    const run = store.saveWechatSync(normalized, runId);
-    store.addAudit({
-      id: randomUUID(),
-      action: 'wechat.content_synced',
-      actor: 'server-browser',
-      targetId: runId,
-      detail: `采集 ${run.itemCount} 条公众号内容`,
-      createdAt: run.createdAt,
-    });
-    for (const field of ['itemCount', 'insertedCount', 'updatedCount', 'skippedCount']) aggregate[field] += run[field] ?? 0;
-    if (Array.isArray(run.changes)) {
-      for (const change of run.changes) {
-        if (aggregate.changes.length >= 100) break;
-        aggregate.changes.push(change);
-      }
-    }
+    if (collection) collection.items.push(...normalized.items);
+    else collection = normalized;
+  }
+  const aggregate = { itemCount: 0, insertedCount: 0, updatedCount: 0, skippedCount: 0, runIds: [], changes: [] };
+  if (collection) {
+    const run = store.saveWechatSync(collection, randomUUID(), { audit: true });
+    for (const key of ['itemCount', 'insertedCount', 'updatedCount', 'skippedCount', 'changes']) aggregate[key] = run[key];
     aggregate.runIds.push(run.id);
   }
   logger.info('wechat', '公众号数据已保存', `${aggregate.itemCount} 条 · 新增 ${aggregate.insertedCount} · 更新 ${aggregate.updatedCount}`);
@@ -1131,7 +1123,7 @@ app.post('/api/wechat/collect', async (request, response) => {
     const hasDaysKey = Object.prototype.hasOwnProperty.call(request.body ?? {}, 'days');
     // 未显式传 days 时，与定时采集共用 wechat.collectDays
     const scheduleDays = collectScheduler.status()?.days;
-    const storedDays = store.getSetting('wechat.collectDays', scheduleDays ?? 3);
+    const storedDays = store.getSetting('wechat.collectDays', scheduleDays === undefined ? 3 : scheduleDays);
     const requestedDays = hasDaysKey ? request.body.days : storedDays;
     const days = resolveCollectionDays(requestedDays, { hasExistingContent });
     const hasLimitKey = Object.prototype.hasOwnProperty.call(request.body ?? {}, 'limit');
