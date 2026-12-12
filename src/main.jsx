@@ -9,6 +9,10 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import './styles.css';
 import WechatAnalytics from './WechatAnalytics.jsx';
+import { ArticleDetailDrawer, ArticlesPage } from './ArticlesPage.jsx';
+import { api } from './lib/web-api.js';
+import { formatDate } from './lib/format-date.js';
+import { useReadRequest } from './lib/read-request.js';
 import { resolveApiUrl, authHeaders, setSessionToken, clearSessionToken } from './lib/api-base.js';
 
 const sanitizeHtml = html => DOMPurify.sanitize(html, { ADD_ATTR: ['target'], ADD_TAGS: ['img'], ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|\/api\/media\/|data:image\/)/i });
@@ -65,23 +69,6 @@ function skillFileLabel(path) {
   if (value === 'SKILL.md') return 'SKILL.md';
   if (value.startsWith('references/')) return value.slice('references/'.length);
   return value;
-}
-
-async function api(path, options = {}) {
-  const response = await fetch(resolveApiUrl(`/api${path}`), {
-    ...options,
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json', ...authHeaders(), ...(options.headers ?? {}) },
-    body: options.body ? JSON.stringify(options.body) : undefined,
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const error = new Error(data.error ?? '请求失败');
-    error.status = response.status;
-    error.authRequired = Boolean(data.authRequired);
-    throw error;
-  }
-  return data;
 }
 
 function LoginPage({ onSuccess }) {
@@ -175,7 +162,6 @@ function App({ onAuthChange } = {}) {
   const [page, setPage] = useState(initialPage);
   const [visitedPages, setVisitedPages] = useState(() => new Set([initialPage()]));
   const [overview, setOverview] = useState(null);
-  const [analyticsItems, setAnalyticsItems] = useState([]);
   const [topArticles, setTopArticles] = useState([]);
   const [syncRuns, setSyncRuns] = useState([]);
   const [mcpInfo, setMcpInfo] = useState(null);
@@ -193,16 +179,22 @@ function App({ onAuthChange } = {}) {
   const collectionSnapshotRef = useRef({ running: false, scheduled: false, status: 'idle' });
   const dataRefreshRef = useRef(null);
   const sessionEnsureRef = useRef({ started: false, promise: null });
+  const statusRead = useReadRequest();
 
   const refreshWechatStatus = async ({ ensure = false } = {}) => {
+    const task = statusRead.start(!ensure);
+    if (!task) return;
     try {
-      const state = await api(`/wechat/browser/status${ensure ? '?ensure=1' : ''}`);
+      const state = await api(`/wechat/browser/status${ensure ? '?ensure=1' : ''}`, { signal: task.signal });
+      if (task.signal.aborted) return;
       setWechatStatus(state);
+      setWechatError('');
       return state;
     } catch (error) {
+      if (task.signal.aborted) return;
       setWechatError(error.message);
       throw error;
-    }
+    } finally { task.finish(); }
   };
 
   const ensureWechatSession = async () => {
@@ -225,14 +217,12 @@ function App({ onAuthChange } = {}) {
   const refreshData = () => {
     if (dataRefreshRef.current) return dataRefreshRef.current;
     const request = Promise.all([
-      api('/overview?days=30'),
-      api('/wechat/articles?sort=reads&limit=6'),
-      api('/wechat/content?limit=500'),
+      api('/overview?days=30&includeTrend=0'),
+      api('/wechat/articles?sort=reads&limit=6&pageType=published&requireReads=1'),
       api('/wechat/sync-runs?limit=10'),
-    ]).then(([overviewData, articleData, analog, runs]) => {
+    ]).then(([overviewData, articleData, runs]) => {
       setOverview(overviewData);
       setTopArticles(articleData?.items ?? []);
-      setAnalyticsItems(analog?.items ?? []);
       setSyncRuns(Array.isArray(runs) ? runs : (runs?.items ?? []));
     }).finally(() => {
       if (dataRefreshRef.current === request) dataRefreshRef.current = null;
@@ -314,38 +304,19 @@ function App({ onAuthChange } = {}) {
     setMobileNav(false);
   };
 
-  const openWechatLogin = async () => {
+  const updateBrowser = async action => {
+    statusRead.cancel();
     setWechatBusy(true); setWechatError('');
-    setWechatStatus(current => ({ ...current, open: true, status: 'opening', error: '' }));
     try {
-      const state = await api('/wechat/browser/open', { method: 'POST' });
+      const state = await api(`/wechat/browser/${action}`, { method: 'POST' });
       setWechatStatus(state);
     } catch (error) { setWechatError(error.message); }
     finally { setWechatBusy(false); }
   };
-
-  const reloadWechatLogin = async () => {
-    setWechatBusy(true); setWechatError('');
-    try {
-      const state = await api('/wechat/browser/reload', { method: 'POST' });
-      setWechatStatus(state);
-    } catch (error) { setWechatError(error.message); }
-    finally { setWechatBusy(false); }
-  };
-
-  const closeWechat = async () => {
-    try {
-      const state = await api('/wechat/browser/close', { method: 'POST' });
-      setWechatStatus(state);
-    } catch (error) { setWechatError(error.message); }
-  };
-
-  const signOutWechat = async () => {
-    try {
-      const state = await api('/wechat/browser/signout', { method: 'POST' });
-      setWechatStatus(state);
-    } catch (error) { setWechatError(error.message); }
-  };
+  const openWechatLogin = () => updateBrowser('open');
+  const reloadWechatLogin = () => updateBrowser('reload');
+  const closeWechat = () => updateBrowser('close');
+  const signOutWechat = () => updateBrowser('signout');
 
   const saveCollectSchedule = async payload => {
     const body = typeof payload === 'number' ? { intervalMinutes: payload } : payload;
@@ -410,9 +381,17 @@ function App({ onAuthChange } = {}) {
   useEffect(() => {
     if (page !== 'admin') return undefined;
     ensureWechatSession().catch(() => {});
-    const timer = window.setInterval(() => refreshWechatStatus().catch(() => {}), 2000);
-    return () => window.clearInterval(timer);
   }, [page]);
+  useEffect(() => {
+    if (page !== 'admin' || wechatBusy) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') refreshWechatStatus().catch(() => {});
+    }, 2000);
+    return () => {
+      window.clearInterval(timer);
+      if (!sessionEnsureRef.current.promise) statusRead.cancel();
+    };
+  }, [page, wechatBusy, statusRead]);
   // 已访问的页面保留实例，切换时只隐藏而不是卸载重建，避免每次切页都重新请求和闪 loading。
   useEffect(() => {
     setVisitedPages(previous => previous.has(page) ? previous : new Set(previous).add(page));
@@ -422,8 +401,8 @@ function App({ onAuthChange } = {}) {
   }, [page]);
 
   const renderPage = id => {
-    if (id === 'overview') return <div className="page-scroll"><OverviewPage overview={overview} topArticles={topArticles} analyticsItems={analyticsItems} status={wechatStatus} onOpenArticle={setSelectedArticleId} onNavigate={choosePage} runs={syncRuns} /></div>;
-    if (id === 'articles') return <ArticlesPage externalQuery={query} onQueryChange={setQuery} busy={wechatBusy} active={page === 'articles'} refreshKey={`${overview?.latestCapturedAt ?? ''}:${overview?.snapshots ?? ''}`} onOpenArticle={setSelectedArticleId} onNavigate={choosePage} onRefreshApp={() => refreshData().then(() => setToast('文章列表已刷新')).catch(error => setToast(error.message, 'error'))} />;
+    if (id === 'overview') return <div className="page-scroll"><OverviewPage overview={overview} topArticles={topArticles} status={wechatStatus} onOpenArticle={setSelectedArticleId} onNavigate={choosePage} runs={syncRuns} /></div>;
+    if (id === 'articles') return <ArticlesPage externalQuery={query} onQueryChange={setQuery} busy={wechatBusy} active={page === 'articles'} refreshKey={`${overview?.latestCapturedAt ?? ''}:${overview?.snapshots ?? ''}`} onOpenArticle={setSelectedArticleId} onNavigate={choosePage} onRefreshApp={refreshData} notify={setToast} />;
     if (id === 'sync') return <SyncPage runs={syncRuns} status={wechatStatus} progress={wechatProgress} busy={wechatBusy} error={wechatError} hasArticles={(overview?.totalArticles ?? 0) > 0} onRefresh={() => refreshData().then(() => setToast('采集数据已刷新')).catch(error => setToast(error.message, 'error'))} onOpenAdmin={() => choosePage('admin')} onSync={syncWechatPage} onImportCsv={importWechatCsv} onSaveSchedule={saveCollectSchedule} notify={setToast} />;
     if (id === 'media') return <MediaPage notify={setToast} />;
     if (id === 'review') return <ReviewPage notify={setToast} active={page === 'review'} onOpenSettings={() => choosePage('settings')} />;
@@ -472,26 +451,27 @@ function StatCard({ label, value, note, icon: Icon }) {
   return <div className="metric metric-static"><div className="metric-top"><span>{label}</span>{Icon ? <span className="metric-icon"><Icon size={15} strokeWidth={1.75} /></span> : null}</div><div className="metric-value">{value === null || value === undefined ? '—' : Number(value).toLocaleString('zh-CN')}</div><div className="metric-note">{note}</div></div>;
 }
 
-function OverviewPage({ overview, topArticles, analyticsItems, status, onOpenArticle, onNavigate, runs }) {
+function OverviewPage({ overview, topArticles, status, onOpenArticle, onNavigate, runs }) {
   const metrics = overview?.metrics ?? {};
   const coverage = metric => `${metric?.coverage ?? 0} 篇有数据`;
   const empty = !overview?.totalArticles;
   const needsLogin = !status?.loggedIn;
-  const readValue = (metrics.reads?.coverage ?? 0) > 0 ? metrics.reads : (metrics.readers?.coverage ?? 0) > 0 ? metrics.readers : null;
+  const readValue = metrics.reads;
+  const people = metrics.readers?.value;
   return <>
     {empty ? <div className="empty-state overview-empty"><div className="empty-icon"><BookOpenText size={22} /></div><strong>还没有公众号数据</strong><span>{needsLogin ? '先完成采集扫码，再到「数据采集」拉取或导入；也可以直接导入后台导出的 CSV/XLSX。' : '采集扫码已就绪。去「数据采集」开始采集，或导入后台导出的 CSV/XLSX。'}</span><div className="empty-actions">{needsLogin ? <button className="button primary-button" onClick={() => onNavigate('admin')}><Globe2 size={15} />去扫码登录</button> : null}<button className={`button ${needsLogin ? 'secondary-button' : 'primary-button'}`} onClick={() => onNavigate('sync')}><Download size={15} />去数据采集</button></div></div> : <>
       <div className="metric-row">
         <StatCard label="已采集文章" value={overview?.publishedArticles ?? 0} note={`共 ${overview?.totalArticles ?? 0} 条记录，含后台草稿 ${overview?.draftArticles ?? 0}`} icon={BookOpenText} />
-        <StatCard label="阅读量" value={readValue?.value} note={readValue ? coverage(readValue) : '暂无阅读数据'} icon={Eye} />
+        <StatCard label="阅读次数" value={readValue?.value} note={`${coverage(readValue)}${people != null ? ` · 各篇人数合计 ${people.toLocaleString('zh-CN')}` : ''}`} icon={Eye} />
         <StatCard label="分享" value={metrics.shares?.value} note={coverage(metrics.shares)} icon={TrendingUp} />
         <StatCard label="点赞" value={metrics.likes?.value} note={coverage(metrics.likes)} icon={Heart} />
       </div>
-      <div className="overview-analytics"><WechatAnalytics items={analyticsItems} hideSummary variant="overview" refreshKey={`${overview?.latestCapturedAt ?? ''}:${overview?.snapshots ?? ''}`} /></div>
+      <div className="overview-analytics"><WechatAnalytics hideSummary variant="overview" refreshKey={`${overview?.latestCapturedAt ?? ''}:${overview?.snapshots ?? ''}`} /></div>
       <div className="dashboard-grid">
         <section className="content-section topic-section">
           <div className="section-heading"><div><h2>阅读最高的文章</h2></div><button className="text-action" onClick={() => onNavigate('articles')}>全部文章<ChevronRight size={15} /></button></div>
-          <div className="wechat-content-list">{topArticles.map(item => {
-            const rankValue = item.reads ?? item.readers;
+          <div className="wechat-content-list">{!topArticles.length && <div className="empty-small">暂无带阅读次数的已发表文章</div>}{topArticles.map(item => {
+            const rankValue = item.reads;
             return <button key={item.id} className="overview-article-row" onClick={() => onOpenArticle(item.id)}><span className="overview-article-rank">{rankValue?.toLocaleString('zh-CN') ?? '—'}<small>阅读量</small></span><span className="overview-article-copy"><strong>{item.title}</strong><small>{item.publishedAt ? formatDate(item.publishedAt) : '发布时间未知'} · 点赞 {item.likes?.toLocaleString('zh-CN') ?? '—'} · 分享 {item.shares?.toLocaleString('zh-CN') ?? '—'}</small></span><ChevronRight size={15} /></button>;
           })}</div>
         </section>
@@ -499,111 +479,11 @@ function OverviewPage({ overview, topArticles, analyticsItems, status, onOpenArt
           <div className="section-heading"><div><h2>最近采集</h2></div><button className="text-action" onClick={() => onNavigate('sync')}>数据采集<ChevronRight size={15} /></button></div>
           <div className="sync-summary-card"><div><span className="sync-summary-label">最近一次</span><strong>{overview?.latestCapturedAt ? formatDate(overview.latestCapturedAt) : '尚未采集'}</strong></div><div><span className="sync-summary-label">累计快照</span><strong>{overview?.snapshots ?? 0} 条</strong></div><div><span className="sync-summary-label">近 30 天发布</span><strong>{overview?.recent?.articles ?? 0} 篇</strong></div></div>
           <div className="task-list">{runs.slice(0, 4).map(run => <div className="wechat-sync-run" key={run.id}><span className={`sync-run-dot ${run.status}`} /><strong>{run.status === 'succeeded' ? '采集完成' : run.status === 'partial' ? '部分完成' : '采集失败'}</strong><span>{run.sourcePageTitle || run.pageType || '微信后台'}</span><small>{formatDate(run.capturedAt ?? run.createdAt)} · 新增 {run.insertedCount ?? 0} · 更新 {run.updatedCount ?? 0}</small></div>)}{!runs.length && <div className="empty-small">暂无采集记录</div>}</div>
-          <p className="settings-data-note">微信后台统计有更新延迟；这里只展示本机快照，不补零、不推断缺失日期。</p>
+          <p className="settings-data-note">微信后台统计可能延迟。趋势图标明了估算数据，榜单按已发表文章的阅读次数排序。</p>
         </section>
       </div>
     </>}
   </>;
-}
-
-function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, onOpenArticle, onNavigate, onRefreshApp, active = true }) {
-  const PAGE_SIZE = 20;
-  const [keyword, setKeyword] = useState(externalQuery ?? '');
-  const [applied, setApplied] = useState((externalQuery ?? '').trim());
-  const [sort, setSort] = useState('published');
-  const [page, setPage] = useState(1);
-  const [result, setResult] = useState({ items: [], total: 0, summary: null });
-  const [loading, setLoading] = useState(false);
-  const [loadError, setLoadError] = useState('');
-  const requestRef = useRef(0);
-  const busyRef = useRef(Boolean(busy));
-
-  useEffect(() => { setKeyword(externalQuery ?? ''); }, [externalQuery]);
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      const next = keyword.trim();
-      setApplied(next);
-      setPage(1);
-      onQueryChange?.(next);
-    }, 300);
-    return () => window.clearTimeout(timer);
-  }, [keyword, onQueryChange]);
-  useEffect(() => { setPage(1); }, [sort]);
-
-  const loadArticles = async ({ silent = false } = {}) => {
-    const requestId = ++requestRef.current;
-    if (!silent) { setLoading(true); setLoadError(''); }
-    const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String((page - 1) * PAGE_SIZE), sort, pageType: 'published' });
-    if (applied) params.set('q', applied);
-    try {
-      const data = await api(`/wechat/articles?${params.toString()}`);
-      if (requestId !== requestRef.current) return;
-      setResult({ items: data.items ?? [], total: data.total ?? 0, summary: data.summary ?? null });
-      setLoadError('');
-    } catch (loadErrorValue) {
-      if (requestId !== requestRef.current) return;
-      if (!silent) {
-        setResult({ items: [], total: 0, summary: null });
-        setLoadError(loadErrorValue.message);
-      }
-    } finally {
-      if (requestId === requestRef.current && !silent) setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    loadArticles({ silent: false });
-  }, [applied, sort, page, refreshKey]);
-  useEffect(() => {
-    if (!active) return undefined;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'visible' || busy) return;
-      loadArticles({ silent: true });
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [applied, sort, page, busy, active]);
-  useEffect(() => {
-    const wasBusy = busyRef.current;
-    busyRef.current = Boolean(busy);
-    if (wasBusy && !busy) loadArticles({ silent: true });
-  }, [busy]);
-
-  const totalPages = Math.max(1, Math.ceil(result.total / PAGE_SIZE));
-  const currentPage = Math.min(page, totalPages);
-  const pageNumbers = totalPages <= 7 ? Array.from({ length: totalPages }, (_, index) => index + 1)
-    : [...new Set([1, totalPages, ...Array.from({ length: 3 }, (_, index) => Math.max(2, Math.min(currentPage - 1, totalPages - 3)) + index)])].sort((a, b) => a - b);
-  const summary = result.summary;
-
-  return <div className="wechat-page articles-page">
-    {summary && summary.articles > 0 && <div className="article-summary-inline articles-summary-bar" aria-label="本筛选汇总"><span>{summary.articles} 篇</span><span>阅读量 {summary.reads?.value?.toLocaleString('zh-CN') ?? summary.readers?.value?.toLocaleString('zh-CN') ?? '—'}</span><span>赞 {summary.likes?.value?.toLocaleString('zh-CN') ?? '—'}</span><span>分享 {summary.shares?.value?.toLocaleString('zh-CN') ?? '—'}</span></div>}
-    <section className="wechat-content-section">
-      <div className="article-toolbar"><label className="inline-search"><Search size={15} /><input id="article-search" aria-label="搜索已采集文章" placeholder="搜索标题、摘要或作者" value={keyword} onChange={event => setKeyword(event.target.value)} /></label><select className="sort-select" aria-label="文章排序" value={sort} onChange={event => setSort(event.target.value)}><option value="published">按时间排序</option><option value="reads">按阅读量排序</option></select><div className="wechat-toolbar-actions collection-toolbar"><button className="button secondary-button" onClick={() => { loadArticles({ silent: false }); onRefreshApp?.(); }} disabled={busy}><RefreshCw size={14} />刷新</button><button className="button secondary-button" onClick={() => onNavigate?.('sync')}><Download size={14} />去采集</button></div></div>
-      {loadError && <p className="article-page-note" role="alert">文章加载失败：{loadError}</p>}
-      {loading ? <div className="empty-state"><div className="empty-icon"><LoaderCircle size={19} className="spin" /></div><strong>正在读取文章…</strong></div> : result.items.length ? <>
-        <div className="data-article-table" role="table" aria-label="文章列表">
-          <div className="data-article-head" role="row">
-            <span role="columnheader">文章</span>
-            <span role="columnheader">阅读</span>
-            <span role="columnheader">点赞</span>
-            <span role="columnheader">分享</span>
-            <span role="columnheader">发布时间</span>
-            <span aria-hidden="true" />
-          </div>
-          <div className="data-article-body" role="rowgroup">
-            {result.items.map(item => <button className="data-article-row" role="row" key={item.id} onClick={() => onOpenArticle(item.id)}>
-              <span className="data-article-title"><strong>{item.title || '无标题'}</strong><small>{item.author || '公众号'} · 采集于 {formatDate(item.lastSeenAt)}</small></span>
-              <span className="data-article-number" data-label="阅读量">{item.reads?.toLocaleString('zh-CN') ?? item.readers?.toLocaleString('zh-CN') ?? '—'}</span>
-              <span className="data-article-number" data-label="点赞">{item.likes?.toLocaleString('zh-CN') ?? '—'}</span>
-              <span className="data-article-number" data-label="分享">{item.shares?.toLocaleString('zh-CN') ?? '—'}</span>
-              <span className="data-article-date" data-label="发布">{item.publishedAt ? formatDate(item.publishedAt) : '未知'}</span>
-              <ChevronRight size={15} aria-hidden="true" />
-            </button>)}
-          </div>
-        </div>
-        {result.total > PAGE_SIZE && <nav className="content-pagination" aria-label="文章分页"><span aria-live="polite">共 {result.total} 篇 · 第 {currentPage} / {totalPages} 页</span><div className="pagination-controls"><button className="button secondary-button" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>上一页</button>{pageNumbers.map((item, index) => <React.Fragment key={item}>{index > 0 && item - pageNumbers[index - 1] > 1 && <span className="pagination-ellipsis" aria-hidden="true">…</span>}<button className={`button pagination-number ${item === currentPage ? 'is-current' : ''}`} aria-current={item === currentPage ? 'page' : undefined} onClick={() => setPage(item)}>{item}</button></React.Fragment>)}<button className="button secondary-button" disabled={currentPage >= totalPages} onClick={() => setPage(currentPage + 1)}>下一页</button></div></nav>}
-      </> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>{applied ? '没有匹配的文章' : '还没有采集的文章'}</strong><span>{applied ? '试试其他关键词。' : '去「数据采集」拉取公众号文章，或导入后台导出的 CSV/XLSX。'}</span>{!applied && <button className="button primary-button" onClick={() => onNavigate?.('sync')}><Download size={14} />去数据采集</button>}</div>}
-    </section>
-  </div>;
 }
 
 function ReviewPage({ notify, onOpenSettings, active = true }) {
@@ -622,37 +502,62 @@ function ReviewPage({ notify, onOpenSettings, active = true }) {
   const [coverBusy, setCoverBusy] = useState(false);
   const [form, setForm] = useState({ title: '', author: '', digest: '', content: '', rationale: '', cover: '' });
 
+  const requests = useReadRequest();
+  const publisherRequest = useReadRequest();
+  const locked = Boolean(busy) || coverBusy;
+  const pauseRefresh = locked || editing || confirmReject || confirmDelete || confirmReopen || Boolean(note);
+  const [discardAction, setDiscardAction] = useState(null);
+  const initialForm = useRef(null);
+  const dirty = editing && Object.keys(form).some(key => form[key] !== initialForm.current?.[key]);
+  const leaveEditor = action => {
+    if (locked) return;
+    if (dirty) setDiscardAction(() => action);
+    else action();
+  };
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = event => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+
   const refresh = async (nextFilter = filter, { silent = false } = {}) => {
+    const task = requests.start(silent);
+    if (!task) return;
     if (!silent) { setLoading(true); setError(''); }
     try {
-      const result = await api(`/wechat/submissions?status=${encodeURIComponent(nextFilter)}&limit=100`);
+      const result = await api(`/wechat/submissions?status=${encodeURIComponent(nextFilter)}&limit=100`, { signal: task.signal });
+      if (task.signal.aborted) return;
       setData(result);
       setSelectedId(current => {
         if (result.items?.some(item => item.id === current)) return current;
-        // 静默刷新时保留当前选中，避免 MCP 新稿到达时打断正在查看的内容。
-        if (silent && current) return current;
         return result.items?.[0]?.id ?? '';
       });
-    } catch (err) { if (!silent) setError(err.message); }
-    finally { if (!silent) setLoading(false); }
+    } catch (err) { if (!task.signal.aborted && !silent) setError(err.message); }
+    finally { if (task.finish() && !silent) setLoading(false); }
   };
 
-  const loadPublisher = async () => {
-    try { setPublisher(await api('/wechat/publisher')); } catch { /* 封面信息只影响选择，不阻断正文审核 */ }
+  const loadPublisher = async (silent = false) => {
+    const task = publisherRequest.start(silent);
+    if (!task) return;
+    try {
+      const result = await api('/wechat/publisher', { signal: task.signal });
+      if (!task.signal.aborted) setPublisher(result);
+    } catch { /* 封面列表不可用时仍能阅读正文。 */ }
+    finally { task.finish(); }
   };
 
   useEffect(() => { refresh(filter); }, [filter]);
   useEffect(() => { loadPublisher(); }, []);
-  // MCP 新投稿静默出现：停留在待审核页时无需手动点刷新。
   useEffect(() => {
-    if (!active) return undefined;
+    if (!active || pauseRefresh) return;
     const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'visible' || busy || editing) return;
+      if (document.visibilityState !== 'visible') return;
       refresh(filter, { silent: true });
-      loadPublisher();
+      loadPublisher(true);
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [filter, busy, editing, active]);
+  }, [filter, pauseRefresh, active]);
 
   const selected = data.items.find(item => item.id === selectedId) ?? null;
   const article = selected?.article ?? {};
@@ -663,43 +568,38 @@ function ReviewPage({ notify, onOpenSettings, active = true }) {
   const assignedCover = coverKey(article.cover);
   const hasAssignedCover = Boolean(String(article.cover || '').trim());
   const contentInputRef = useRef(null);
-  const previewHtml = useMemo(() => {
-    if (!article.content) return '';
-    try { return sanitizeHtml(marked.parse(article.content, { gfm: true, breaks: true })); }
-    catch { return ''; }
-  }, [article.content]);
-  const rationaleHtml = useMemo(() => {
-    if (!selected?.rationale) return '';
-    try { return sanitizeHtml(marked.parse(selected.rationale, { gfm: true, breaks: true })); }
-    catch { return ''; }
-  }, [selected?.rationale]);
+  const previewHtml = useMemo(() => renderMarkdownHtml(article.content), [article.content]);
+  const rationaleHtml = useMemo(() => renderMarkdownHtml(selected?.rationale), [selected?.rationale]);
 
   useEffect(() => {
     document.querySelectorAll('.review-preview-scroll, .review-editor').forEach(node => { node.scrollTop = 0; });
   }, [selectedId]);
 
   const choose = item => {
-    setSelectedId(item.id); setNote(''); setEditing(false); setError('');
-    setForm({
-      title: item.article?.title ?? '',
-      author: item.article?.author ?? '',
-      digest: item.article?.digest ?? '',
-      content: item.article?.content ?? '',
-      rationale: item.rationale ?? '',
-      cover: item.article?.cover || '',
+    if (item.id === selectedId) return;
+    leaveEditor(() => {
+      setSelectedId(item.id); setNote(''); setEditing(false); setError('');
+    });
+  };
+  const changeFilter = value => {
+    if (filter === value) return;
+    leaveEditor(() => {
+      requests.cancel();
+      setEditing(false); setSelectedId(''); setNote('');
+      setData(current => ({ ...current, items: [] }));
+      setFilter(value);
     });
   };
 
   const beginEdit = () => {
-    if (!selected) return;
-    setForm({
-      title: article.title ?? '',
-      author: article.author ?? '',
-      digest: article.digest ?? '',
-      content: article.content ?? '',
-      rationale: selected.rationale ?? '',
-      cover: article.cover || '',
-    });
+    if (!selected || loading || locked) return;
+    requests.cancel();
+    initialForm.current = {
+      title: article.title ?? '', author: article.author ?? '', digest: article.digest ?? '',
+      content: article.content ?? '', rationale: selected.rationale ?? '', cover: article.cover || '',
+      expectedUpdatedAt: selected.updatedAt,
+    };
+    setForm(initialForm.current);
     setError(''); setEditing(true);
   };
 
@@ -709,14 +609,7 @@ function ReviewPage({ notify, onOpenSettings, active = true }) {
     if (!selected) return;
     await api(`/wechat/submissions/${encodeURIComponent(selected.id)}`, {
       method: 'PATCH',
-      body: {
-        title: article.title ?? '',
-        author: article.author ?? '',
-        digest: article.digest ?? '',
-        content: article.content ?? '',
-        rationale: selected.rationale ?? '',
-        cover,
-      },
+      body: { cover, expectedUpdatedAt: selected.updatedAt },
     });
   };
 
@@ -799,7 +692,7 @@ function ReviewPage({ notify, onOpenSettings, active = true }) {
       if (area) {
         const start = area.selectionStart ?? form.content.length;
         const end = area.selectionEnd ?? start;
-        const next = `${form.content.slice(0, start)}\n${snippet}\n${form.content.slice(end)}`;
+        const next = `${area.value.slice(0, start)}\n${snippet}\n${area.value.slice(end)}`;
         updateField('content', next);
         window.requestAnimationFrame(() => {
           area.focus();
@@ -822,7 +715,7 @@ function ReviewPage({ notify, onOpenSettings, active = true }) {
     }
     setBusy('approve'); setError('');
     try {
-      const result = await api(`/wechat/submissions/${encodeURIComponent(selected.id)}/approve`, { method: 'POST' });
+      const result = await api(`/wechat/submissions/${encodeURIComponent(selected.id)}/approve`, { method: 'POST', body: { expectedUpdatedAt: selected.updatedAt } });
       notify?.(`已通过并写入微信草稿箱：${result.submission?.mediaId ?? ''}`);
       setSelectedId(''); setNote(''); setEditing(false);
       await refresh(filter);
@@ -880,16 +773,16 @@ function ReviewPage({ notify, onOpenSettings, active = true }) {
   const counts = data.counts ?? {};
   const filters = [['pending', '待审核', counts.pending ?? 0], ['uploaded', '已入微信草稿箱', counts.uploaded ?? 0], ['rejected', '已拒绝', counts.rejected ?? 0]];
   const statusLabel = { pending: '待审核', uploaded: '已入微信草稿箱', rejected: '已拒绝' }[selected?.status] ?? '';
-  const canSave = Boolean(form.title.trim() && form.content.trim() && String(form.cover || '').trim()) && !busy;
-  const canApprove = Boolean(data.configured && hasAssignedCover && !busy);
+  const canSave = Boolean(form.title.trim() && form.content.trim() && String(form.cover || '').trim()) && !locked;
+  const canApprove = Boolean(data.configured && hasAssignedCover && !locked && !loading);
 
   const needsCoverPicker = selected?.status === 'pending' && !hasAssignedCover;
   const showCompactCover = Boolean(assignedCover) && !needsCoverPicker;
 
   return <div className="wechat-page review-page">
     <div className="review-count-row">
-      <div className="review-count-tabs" role="tablist" aria-label="投稿状态">{filters.map(([value, label, count]) => <button key={value} type="button" role="tab" aria-selected={filter === value} className={`review-count ${filter === value ? 'is-active' : ''}`} onClick={() => { setEditing(false); setFilter(value); }}><span>{label}</span><strong>{count}</strong></button>)}</div>
-      <div className="wechat-toolbar-actions"><button className="button secondary-button" onClick={() => refresh(filter)}><RefreshCw size={14} />刷新</button></div>
+      <div className="review-count-tabs" role="tablist" aria-label="投稿状态">{filters.map(([value, label, count]) => <button key={value} type="button" role="tab" aria-selected={filter === value} className={`review-count ${filter === value ? 'is-active' : ''}`} disabled={locked} onClick={() => changeFilter(value)}><span>{label}</span><strong>{count}</strong></button>)}</div>
+      <div className="wechat-toolbar-actions"><button className="button secondary-button" disabled={locked || editing || loading} onClick={() => refresh(filter)}><RefreshCw size={14} />刷新</button></div>
     </div>
     {/* 首屏 configured 默认为 false；等首次加载完成再提示，避免进页顶部闪一下偏红「未配置」条 */}
     {!loading && !data.configured && <div className="wechat-notice review-setup-notice"><CircleHelp size={15} /><span>公众号接口未配置时仍可预览和拒绝，但无法写入微信草稿箱。</span>{onOpenSettings && <button type="button" className="text-action" onClick={onOpenSettings}>去配置<ChevronRight size={14} /></button>}</div>}
@@ -898,12 +791,12 @@ function ReviewPage({ notify, onOpenSettings, active = true }) {
     <div className="review-layout">
       <section className="settings-section review-list-panel">
         <div className="settings-heading review-list-heading"><div><h2>投稿</h2></div><span className="count-label">{data.items.length} 篇</span></div>
-        {loading ? <div className="empty-small"><LoaderCircle size={17} className="spin" />正在读取投稿…</div> : data.items.length ? <div className="review-items">{data.items.map(item => <button type="button" key={item.id} className={`review-item ${selectedId === item.id ? 'is-selected' : ''}`} onClick={() => choose(item)}><div className="review-item-main"><strong title={item.article?.title || '无标题'}>{item.article?.title || '无标题'}</strong><span>{item.article?.author || '未署名'} · {(item.article?.content?.length ?? 0).toLocaleString('zh-CN')} 字 · {formatDate(item.createdAt)}</span>{item.lastError && <small className="review-item-error">{item.lastError}</small>}</div></button>)}</div> : <div className="empty-state review-empty"><div className="empty-icon"><Inbox size={19} /></div><strong>{filter === 'pending' ? '没有待审核文章' : '这个状态下没有记录'}</strong><span>{filter === 'pending' ? 'Agent 通过 MCP 提交后会先出现在这里。' : '切换上方状态查看其他投稿。'}</span></div>}
+        {loading ? <div className="empty-small"><LoaderCircle size={17} className="spin" />正在读取投稿…</div> : data.items.length ? <div className="review-items">{data.items.map(item => <button type="button" key={item.id} className={`review-item ${selectedId === item.id ? 'is-selected' : ''}`} disabled={locked} onClick={() => choose(item)}><div className="review-item-main"><strong title={item.article?.title || '无标题'}>{item.article?.title || '无标题'}</strong><span>{item.article?.author || '未署名'} · {(item.article?.content?.length ?? 0).toLocaleString('zh-CN')} 字 · {formatDate(item.createdAt)}</span>{item.lastError && <small className="review-item-error">{item.lastError}</small>}</div></button>)}</div> : <div className="empty-state review-empty"><div className="empty-icon"><Inbox size={19} /></div><strong>{filter === 'pending' ? '没有待审核文章' : '这个状态下没有记录'}</strong><span>{filter === 'pending' ? 'Agent 通过 MCP 提交后会先出现在这里。' : '切换上方状态查看其他投稿。'}</span></div>}
       </section>
       <section className="settings-section review-preview-panel">
         {data.items.length > 0 && <label className="review-article-picker">
           <span>文章</span>
-          <select aria-label="选择文章" value={selectedId} onChange={event => { const item = data.items.find(entry => entry.id === event.target.value); if (item) choose(item); }}>
+          <select aria-label="选择文章" disabled={locked || loading} value={selectedId} onChange={event => { const item = data.items.find(entry => entry.id === event.target.value); if (item) choose(item); }}>
             {data.items.map((item, index) => <option key={item.id} value={item.id}>{`${index + 1}. ${item.article?.title || '无标题'}`}</option>)}
           </select>
         </label>}
@@ -925,7 +818,7 @@ function ReviewPage({ notify, onOpenSettings, active = true }) {
                     <span>{assignedCover.name || '封面'}</span>
                   </div>
                 ) : null}
-                {selected.status === 'pending' && !editing && <button className="button secondary-button" onClick={beginEdit}><Pencil size={14} />编辑</button>}
+                {selected.status === 'pending' && !editing && <button className="button secondary-button" onClick={beginEdit} disabled={locked || loading}><Pencil size={14} />编辑</button>}
               </div>
             </div>
             <h2>{editing ? form.title || '无标题' : article.title}</h2>
@@ -950,11 +843,11 @@ function ReviewPage({ notify, onOpenSettings, active = true }) {
               {selectedCover && <div className="draft-cover-selected"><img src={selectedCover.localUrl || selectedCover.url} alt={selectedCover.name || selectedCover.mediaId || selectedCover.localId} /><span>{selectedCover.synced || selectedCover.mediaId ? '已同步微信' : '仅本机，写入草稿时同步'}</span></div>}
               {covers.length ? <div className="draft-cover-grid">{covers.map(item => {
                 const value = coverRefOf(item);
-                return <button type="button" key={item.id || value} className={form.cover === value ? 'selected' : ''} onClick={() => updateField('cover', value)} title={item.name || value}>{(item.localUrl || item.url) ? <img src={item.localUrl || item.url} alt={item.name || value} /> : <ImageIcon size={15} />}</button>;
+                return <button type="button" key={item.id || value} className={form.cover === value ? 'selected' : ''} disabled={locked} onClick={() => updateField('cover', value)} title={item.name || value}>{(item.localUrl || item.url) ? <img src={item.localUrl || item.url} alt={item.name || value} /> : <ImageIcon size={15} />}</button>;
               })}</div> : <p className="settings-data-note">还没有已有封面，请先上传一张。</p>}
-              <label className={`draft-cover-upload ${coverBusy ? 'is-busy' : ''}`}>{coverBusy ? <LoaderCircle size={15} className="spin" /> : <Upload size={15} />}{coverBusy ? '上传中…' : '上传封面到素材库'}<input type="file" accept="image/png,image/jpeg" hidden disabled={coverBusy} onChange={uploadCover} /></label>
+              <label className={`draft-cover-upload ${coverBusy ? 'is-busy' : ''}`}>{coverBusy ? <LoaderCircle size={15} className="spin" /> : <Upload size={15} />}{coverBusy ? '上传中…' : '上传封面到素材库'}<input type="file" accept="image/png,image/jpeg" hidden disabled={locked} onChange={uploadCover} /></label>
             </div>
-            <div className="review-actions"><div><button className="button secondary-button" onClick={() => { setEditing(false); setError(''); }} disabled={Boolean(busy)}>取消</button><button className="button primary-button" onClick={saveEdit} disabled={!canSave}>{busy === 'save' ? <LoaderCircle size={14} className="spin" /> : <Save size={14} />}保存修改</button></div></div>
+            <div className="review-actions"><div><button className="button secondary-button" onClick={() => leaveEditor(() => { setEditing(false); setError(''); })} disabled={locked}>取消</button><button className="button primary-button" onClick={saveEdit} disabled={!canSave}>{busy === 'save' ? <LoaderCircle size={14} className="spin" /> : <Save size={14} />}保存修改</button></div></div>
           </div> : <>
             <div className="review-preview-scroll">
               {selected.rationale ? <details className="review-rationale" aria-label="写稿理由">
@@ -992,11 +885,12 @@ function ReviewPage({ notify, onOpenSettings, active = true }) {
               ) : null}
               <article className="review-body" dangerouslySetInnerHTML={{ __html: previewHtml }} />
             </div>
-            {selected.status === 'pending' ? <div className="review-actions"><label className="review-note-field"><span>退回原因（可选）</span><input value={note} maxLength={500} onChange={event => setNote(event.target.value)} placeholder="例如：标题需要调整、配图不符合要求" disabled={Boolean(busy)} /></label><div><button className="button secondary-button danger-quiet" onClick={() => setConfirmReject(true)} disabled={Boolean(busy)}><X size={14} />拒绝</button><button className="button secondary-button danger-quiet" onClick={() => setConfirmDelete(true)} disabled={Boolean(busy)}><Trash2 size={14} />删除</button><button className="button primary-button" onClick={approve} disabled={!canApprove} title={!hasAssignedCover ? '请先选定封面' : undefined}>{busy === 'approve' ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}通过并写入微信草稿箱</button></div></div> : <div className="review-result-block"><div className="review-result-toolbar"><p className="review-result-line"><ShieldCheck size={15} /><span>{selected.status === 'uploaded' ? '已入微信草稿箱，可退回或删除。' : `已拒绝${selected.reviewNote ? `：${selected.reviewNote}` : '。'}可退回或删除。`}</span></p><div className="review-actions review-actions-secondary"><div><button className="button secondary-button" onClick={() => setConfirmReopen(true)} disabled={Boolean(busy)}>{busy === 'reopen' ? <LoaderCircle size={14} className="spin" /> : <RotateCcw size={14} />}退回待审核</button><button className="button secondary-button danger-quiet" onClick={() => setConfirmDelete(true)} disabled={Boolean(busy)}>{busy === 'delete' ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}删除</button></div></div></div></div>}
+            {selected.status === 'pending' ? <div className="review-actions"><label className="review-note-field"><span>退回原因（可选）</span><input value={note} maxLength={500} onChange={event => setNote(event.target.value)} placeholder="例如：标题需要调整、配图不符合要求" disabled={Boolean(busy)} /></label><div><button className="button secondary-button danger-quiet" onClick={() => { requests.cancel(); setConfirmReject(true); }} disabled={locked || loading}><X size={14} />拒绝</button><button className="button secondary-button danger-quiet" onClick={() => { requests.cancel(); setConfirmDelete(true); }} disabled={locked || loading}><Trash2 size={14} />删除</button><button className="button primary-button" onClick={approve} disabled={!canApprove} title={!hasAssignedCover ? '请先选定封面' : undefined}>{busy === 'approve' ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}通过并写入微信草稿箱</button></div></div> : <div className="review-result-block"><div className="review-result-toolbar"><p className="review-result-line"><ShieldCheck size={15} /><span>{selected.status === 'uploaded' ? '已入微信草稿箱，可退回或删除。' : `已拒绝${selected.reviewNote ? `：${selected.reviewNote}` : '。'}可退回或删除。`}</span></p><div className="review-actions review-actions-secondary"><div><button className="button secondary-button" onClick={() => { requests.cancel(); setConfirmReopen(true); }} disabled={locked || loading}>{busy === 'reopen' ? <LoaderCircle size={14} className="spin" /> : <RotateCcw size={14} />}退回待审核</button><button className="button secondary-button danger-quiet" onClick={() => { requests.cancel(); setConfirmDelete(true); }} disabled={locked || loading}>{busy === 'delete' ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}删除</button></div></div></div></div>}
           </>}
         </> : loading ? <div className="empty-small"><LoaderCircle size={17} className="spin" />正在读取投稿…</div> : <div className="empty-state review-empty"><div className="empty-icon"><Eye size={19} /></div><strong>{data.items.length ? '选择一篇投稿' : (filter === 'pending' ? '没有待审核文章' : '这个状态下没有记录')}</strong><span className="review-empty-hint-side">左侧列表点选后，这里显示完整正文。</span><span className="review-empty-hint-picker">{data.items.length ? '从上方选择一篇，这里显示完整正文。' : (filter === 'pending' ? 'Agent 通过 MCP 提交后会先出现在这里。' : '切换上方状态查看其他投稿。')}</span></div>}
       </section>
     </div>
+    {discardAction && <ConfirmDialog title="放弃未保存的修改？" description="当前文章的修改尚未保存，取消后可以继续编辑。" confirmLabel="放弃修改" onCancel={() => setDiscardAction(null)} onConfirm={() => { discardAction(); setDiscardAction(null); }} />}
     {confirmReject && <ConfirmDialog title="拒绝这篇投稿？" description={`「${article.title || '无标题'}」会标记为已拒绝，不会写入微信草稿箱。`} confirmLabel="拒绝投稿" busy={busy === 'reject'} onCancel={() => setConfirmReject(false)} onConfirm={reject} />}
     {confirmReopen && <ConfirmDialog title="退回待审核？" description={selected?.status === 'uploaded' ? `「${article.title || '无标题'}」会从「已入微信草稿箱」退回待审核，并尽量删除微信侧对应草稿。` : `「${article.title || '无标题'}」会从「已拒绝」退回待审核，可再次编辑或通过。`} confirmLabel="退回待审核" busy={busy === 'reopen'} onCancel={() => setConfirmReopen(false)} onConfirm={reopen} />}
     {confirmDelete && <ConfirmDialog title="删除这篇投稿？" description={selected?.status === 'uploaded' ? `「${article.title || '无标题'}」会从本系统删除，并尽量同步删除微信草稿箱中的对应草稿。此操作不可撤销。` : `「${article.title || '无标题'}」会从本系统删除，此操作不可撤销。`} confirmLabel="删除投稿" busy={busy === 'delete'} onCancel={() => setConfirmDelete(false)} onConfirm={removeSubmission} />}
@@ -1056,6 +950,7 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
   const [scheduleValue, setScheduleValue] = useState('60');
   const [scheduleUnit, setScheduleUnit] = useState('minutes');
   const [scheduleDays, setScheduleDays] = useState(3);
+  const [allDays, setAllDays] = useState(false);
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [scheduleError, setScheduleError] = useState('');
   const [expandedRunId, setExpandedRunId] = useState(null);
@@ -1067,20 +962,22 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
     else { setScheduleValue(String(minutes)); setScheduleUnit('minutes'); }
   }, [automation?.intervalMinutes]);
   useEffect(() => {
+    if (automation?.days === undefined) return;
+    setAllDays(automation.days == null || automation.days === 'all');
     const days = Number(automation?.days);
     if (Number.isInteger(days) && days > 0) setScheduleDays(days);
   }, [automation?.days]);
   const unitFactor = { minutes: 1, hours: 60, days: 1440 }[scheduleUnit] ?? 1;
   const totalMinutes = Math.round(Number(scheduleValue) * unitFactor);
   const validInterval = Number.isFinite(totalMinutes) && totalMinutes >= 5 && totalMinutes <= 10080;
-  const validScheduleDays = Number.isInteger(Number(scheduleDays)) && Number(scheduleDays) >= 1 && Number(scheduleDays) <= 3650;
+  const validScheduleDays = allDays || (Number.isInteger(Number(scheduleDays)) && Number(scheduleDays) >= 1 && Number(scheduleDays) <= 3650);
   const loggedIn = Boolean(status?.loggedIn);
   const isFirstCollection = !hasArticles;
-  const selectedDays = isFirstCollection ? null : Number(scheduleDays);
+  const selectedDays = isFirstCollection || allDays ? null : Number(scheduleDays);
   const rangeOptions = { days: selectedDays, limit: null };
   const scopeLabel = isFirstCollection
     ? '首次全量'
-    : (validScheduleDays ? `最近 ${selectedDays} 天` : '范围无效');
+    : allDays ? '全部历史' : validScheduleDays ? `最近 ${selectedDays} 天` : '范围无效';
   const invalidManualRange = !isFirstCollection && !validScheduleDays;
   const progressLabel = {
     connecting: '正在连接已登录的公众号会话', navigating: '正在后台定位文章列表', loading_list: '正在等待文章列表加载',
@@ -1091,8 +988,8 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
     if (!validScheduleDays) { setScheduleError('采集天数需在 1 到 3650 之间'); return; }
     setSavingSchedule(true); setScheduleError('');
     try {
-      const saved = await onSaveSchedule({ intervalMinutes: totalMinutes, days: Number(scheduleDays) });
-      notify?.(`采集范围已改为最近 ${saved.days ?? scheduleDays} 天 · 每 ${formatInterval(saved.intervalMinutes)}`);
+      const saved = await onSaveSchedule({ intervalMinutes: totalMinutes, days: allDays ? null : Number(scheduleDays) });
+      notify?.(`采集范围已改为${saved.days == null ? '全部历史' : `最近 ${saved.days} 天`} · 每 ${formatInterval(saved.intervalMinutes)}`);
     } catch (saveError) { setScheduleError(saveError.message); }
     finally { setSavingSchedule(false); }
   };
@@ -1115,25 +1012,28 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
           </select>
         </label>
         <div className="schedule-editor-controls sync-schedule-controls">
-          <span>最近</span>
-          <input aria-label="采集天数" type="number" min="1" max="3650" step="1" value={scheduleDays} disabled={savingSchedule || busy || isFirstCollection} onChange={event => setScheduleDays(Math.max(1, Math.min(3650, Number(event.target.value) || 1)))} />
-          <span>天 · 每</span>
+          <select aria-label="采集范围" value={allDays ? 'all' : 'recent'} disabled={savingSchedule || busy} onChange={event => setAllDays(event.target.value === 'all')}>
+            <option value="recent">最近</option><option value="all">全部历史</option>
+          </select>
+          {!allDays && <><input aria-label="采集天数" type="number" min="1" max="3650" step="1" value={scheduleDays} disabled={savingSchedule || busy} onChange={event => setScheduleDays(event.target.value)} /><span>天</span></>}
+          <span>每</span>
           <input aria-label="采集间隔" type="number" min="1" step="1" value={scheduleValue} disabled={savingSchedule} onChange={event => setScheduleValue(event.target.value)} />
           <select aria-label="间隔单位" value={scheduleUnit} disabled={savingSchedule} onChange={event => setScheduleUnit(event.target.value)}><option value="minutes">分钟</option><option value="hours">小时</option><option value="days">天</option></select>
           <button className="button secondary-button" onClick={saveSchedule} disabled={savingSchedule || !validInterval || !validScheduleDays}>{savingSchedule ? <LoaderCircle size={14} className="spin" /> : <Check size={14} />}保存</button>
         </div>
         <div className="wechat-toolbar-actions sync-actions">
           <button className="button secondary-button" onClick={onRefresh} disabled={busy}><RefreshCw size={14} />刷新</button>
-          <button className="button secondary-button" onClick={() => importInputRef.current?.click()} disabled={busy}><Upload size={14} />导入</button>
+          <button className="button secondary-button" onClick={() => importInputRef.current?.click()} disabled={busy || collectionRunning || invalidManualRange}><Upload size={14} />导入</button>
           <input ref={importInputRef} type="file" accept=".csv,.xlsx,.xls" hidden onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) onImportCsv(file, pageTypeOption, rangeOptions); }} />
-          <button className="button primary-button" onClick={() => onSync(pageTypeOption, rangeOptions)} disabled={!status.supported || busy || !loggedIn || invalidManualRange}>{busy ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}{hasArticles ? '更新数据' : '开始采集'}</button>
+          <button className="button primary-button" onClick={() => onSync(pageTypeOption, rangeOptions)} disabled={!status.supported || busy || collectionRunning || savingSchedule || !loggedIn || invalidManualRange}>{busy ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}{hasArticles ? '更新数据' : '开始采集'}</button>
         </div>
       </div>
+      {isFirstCollection && <p className="settings-data-note">首次采集会读取全部历史，保存的范围从下次开始生效。</p>}
       {!loggedIn && <div className="sync-login-hint"><CircleHelp size={14} /><span>需先扫码登录后再采集</span><button type="button" className="text-action" onClick={onOpenAdmin}>去扫码登录<ChevronRight size={14} /></button></div>}
     </section>
     {(collectionRunning || (busy && progress)) ? <CollectionLive collection={status?.collection?.status === 'running' ? status.collection : { status: 'running', ...(progress || {}) }} automation={automation} scopeLabel={scopeLabel} /> : busy ? <section className="wechat-progress"><div className="wechat-progress-copy"><LoaderCircle size={15} className="spin" /><strong>{progressLabel}</strong><span className="wechat-progress-scope">范围：{scopeLabel}</span></div><div className="wechat-progress-track"><i /></div></section> : null}
     {error && !browserMissing && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{formatCollectError(error)}</span></div>}
-    {scheduleError && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{scheduleError}</span></div>}
+    {(invalidManualRange || scheduleError) && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{invalidManualRange ? '采集天数需为 1 到 3650 之间的整数' : scheduleError}</span></div>}
     {last?.error && !error && !browserMissing && <p className="settings-data-note">最近失败：{formatCollectError(last.error)}</p>}
     <div className="sync-page-body">
       {browserMissing ? <div className="empty-state"><div className="empty-icon"><CircleHelp size={19} /></div><strong>采集浏览器未安装</strong><span>请在本机运行 npx playwright install chromium 后重试，安装后即可查看采集记录。</span></div> : recentRuns.length ? <div className="sync-run-table">
@@ -1211,7 +1111,7 @@ function formatBytes(size) {
 
 function MediaPage({ notify }) {
   const [tab, setTab] = useState('covers');
-  const [tabTouched, setTabTouched] = useState(false);
+  const tabTouched = useRef(false);
   const [covers, setCovers] = useState([]);
   const [defaultMediaId, setDefaultMediaId] = useState('');
   const [bodyItems, setBodyItems] = useState([]);
@@ -1249,7 +1149,7 @@ function MediaPage({ notify }) {
     setLoading(true);
     refreshAll()
       .then(({ covers: coverItems, body }) => {
-        if (stopped || tabTouched) return;
+        if (stopped || tabTouched.current) return;
         if (!(coverItems.length) && body.length) setTab('body');
       })
       .catch(err => { if (!stopped) setError(err.message); })
@@ -1437,8 +1337,8 @@ function MediaPage({ notify }) {
       <div className="collection-bar-field">
         <span>类型</span>
         <div className="wechat-range-control" role="tablist" aria-label="素材类型">
-          <button type="button" role="tab" className={showingCovers ? 'selected' : ''} aria-selected={showingCovers} onClick={() => { setTabTouched(true); setTab('covers'); }}>封面<span className="media-tab-count">{covers.length}</span></button>
-          <button type="button" role="tab" className={!showingCovers ? 'selected' : ''} aria-selected={!showingCovers} onClick={() => { setTabTouched(true); setTab('body'); }}>正文<span className="media-tab-count">{bodyItems.length}</span></button>
+          <button type="button" role="tab" className={showingCovers ? 'selected' : ''} aria-selected={showingCovers} onClick={() => { tabTouched.current = true; setTab('covers'); }}>封面<span className="media-tab-count">{covers.length}</span></button>
+          <button type="button" role="tab" className={!showingCovers ? 'selected' : ''} aria-selected={!showingCovers} onClick={() => { tabTouched.current = true; setTab('body'); }}>正文<span className="media-tab-count">{bodyItems.length}</span></button>
         </div>
       </div>
       <span className="media-toolbar-hint">{showingCovers ? '点击图片可放大预览；可设默认封面' : '点击图片放大；复制 Markdown 插入正文'}</span>
@@ -1563,7 +1463,7 @@ function MigrationSection({ notify }) {
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
   const runImport = async () => {
-    if (!file) return;
+    if (!file || importing) return;
     setConfirming(false);
     setImporting(true);
     setError('');
@@ -1578,6 +1478,7 @@ function MigrationSection({ notify }) {
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || '迁移包导入失败');
       setResult(data);
+      setFile(null);
       notify?.('迁移包已导入，刷新页面后使用新数据');
     } catch (err) {
       setError(err.message);
@@ -2040,7 +1941,8 @@ function EvolutionMemoryPage({ notify, active = true }) {
             <div className="agent-panel-meta">
               <span>最近 {published?.windowDays || baseline.windowDays || 7} 天</span>
               <span>{formatMetric(baseline.publishedCount ?? items.length)} 篇</span>
-              <span>阅读中位 {formatMetric(baseline.medianReads)}</span>
+              <span>阅读次数中位数 {formatMetric(baseline.medianReads)}</span>
+              {baseline.medianReaders != null && <span>阅读人数中位数 {formatMetric(baseline.medianReaders)}</span>}
               <span>点赞中位 {formatMetric(baseline.medianLikes)}</span>
               <span>同步 {formatEvolutionTime(published?.syncedAt, '尚未写入')}</span>
             </div>
@@ -2161,7 +2063,7 @@ function EvolutionMemoryPage({ notify, active = true }) {
                             </div>
                           </td>
                           <td>{formatEvolutionTime(item.publishedAt, '—', { compact: true })}</td>
-                          <td>{formatMetric(item.reads ?? item.readers)}</td>
+                          <td>{formatMetric(item.reads)}</td>
                           <td>{formatMetric(item.likes)}</td>
                           <td>{formatMetric(item.shares)}</td>
                           <td>{formatMetric(item.favorites)}</td>
@@ -2429,6 +2331,7 @@ function SkillsPage({ notify }) {
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [error, setError] = useState('');
   const readerBodyRef = useRef(null);
+  const [listVersion, setListVersion] = useState(0);
 
   const loadList = async ({ keepSelection = true } = {}) => {
     setLoadingList(true); setError('');
@@ -2436,6 +2339,7 @@ function SkillsPage({ notify }) {
       const data = await api('/skills');
       const items = data.items ?? [];
       setSkills(items);
+      setListVersion(version => version + 1);
       setSelectedId(current => {
         if (keepSelection && current && items.some(item => item.id === current)) return current;
         const preferred = items.find(item => item.id === 'wechat-article') ?? items[0];
@@ -2450,17 +2354,18 @@ function SkillsPage({ notify }) {
   };
 
   useEffect(() => {
-    loadList({ keepSelection: false });
+    loadList({ keepSelection: false }).catch(() => {});
   }, []);
 
   useEffect(() => {
     if (!selectedId) {
       setDetail(null);
       setActivePath('SKILL.md');
+      setLoadingDetail(false);
       return undefined;
     }
     let stopped = false;
-    setLoadingDetail(true); setError('');
+    setDetail(null); setLoadingDetail(true); setError('');
     api(`/skills/${encodeURIComponent(selectedId)}`)
       .then(data => {
         if (stopped) return;
@@ -2471,7 +2376,7 @@ function SkillsPage({ notify }) {
       .catch(err => { if (!stopped) setError(err.message); })
       .finally(() => { if (!stopped) setLoadingDetail(false); });
     return () => { stopped = true; };
-  }, [selectedId]);
+  }, [selectedId, listVersion]);
 
   const files = detail?.files ?? [];
   const activeFile = files.find(file => file.path === activePath) || files[0] || null;
@@ -2496,9 +2401,9 @@ function SkillsPage({ notify }) {
 
   const skillDescription = detail?.description || selectedSummary?.description || '';
   return <div className="wechat-page skills-page">
-    {error ? <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div> : null}
+    {error ? <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span><button type="button" className="text-action" disabled={loadingList} onClick={() => loadList().catch(() => {})}>重试</button></div> : null}
     {loadingList && !skills.length ? <div className="empty-small"><LoaderCircle size={17} className="spin" />正在读取 Skills…</div> : null}
-    {!loadingList && !skills.length ? (
+    {!error && !loadingList && !skills.length ? (
       <div className="empty-state">
         <div className="empty-icon"><ScrollText size={22} /></div>
         <strong>还没有 Skill</strong>
@@ -2809,78 +2714,6 @@ function SkillGuideSection({ notify, onOpenSkills, onOpenEvolution }) {
   </section>;
 }
 
-function ArticleDetailDrawer({ articleId, refreshKey, onClose, onOpenArticle }) {
-  const [detail, setDetail] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [metric, setMetric] = useState('reads');
-  const requestRef = useRef(0);
-  const loadDetail = async ({ silent = false } = {}) => {
-    const requestId = ++requestRef.current;
-    if (!silent) { setLoading(true); setError(''); setDetail(null); }
-    try {
-      const data = await api(`/wechat/articles/${encodeURIComponent(articleId)}?historyLimit=120`);
-      if (requestId !== requestRef.current) return;
-      setDetail(data);
-      setError('');
-    } catch (err) {
-      if (requestId !== requestRef.current) return;
-      if (!silent) setError(err.message);
-    } finally {
-      // 静默刷新也会抬高 requestId；若只在非 silent 时关 loading，首屏会永远转圈。
-      if (requestId === requestRef.current) setLoading(false);
-    }
-  };
-  useEffect(() => { loadDetail({ silent: false }); }, [articleId]);
-  useEffect(() => {
-    if (!refreshKey || !detail) return undefined;
-    loadDetail({ silent: true });
-  }, [refreshKey]);
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') return;
-      loadDetail({ silent: true });
-    }, 8000);
-    return () => window.clearInterval(timer);
-  }, [articleId]);
-  useEffect(() => {
-    const onKeyDown = event => { if (event.key === 'Escape') onClose(); };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
-  const article = detail?.article;
-  const metrics = [...new Map((detail?.metrics ?? []).map(item => [`${item.name}|${item.period ?? ''}`, item])).values()];
-  const history = detail?.history ?? [];
-  const articleUrl = article?.url && (() => { try { const url = new URL(article.url); return url.pathname === '/' ? '' : article.url; } catch { return ''; } })();
-  return <div className="drawer-scrim" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}><aside className="workflow-drawer article-detail-drawer">
-    <div className="drawer-heading"><div><h2>{article?.title || '文章详情'}</h2></div><button className="icon-button" aria-label="关闭" onClick={onClose}><X size={17} /></button></div>
-    {loading ? <div className="empty-state"><div className="empty-icon"><LoaderCircle size={19} className="spin" /></div><strong>正在读取文章…</strong></div> : error ? <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div> : detail && <>
-      <div className="article-detail-meta"><span>{article.author || '公众号'}</span><i />{article.publishedAt ? <span>发布于 {formatDate(article.publishedAt)}</span> : <span>发布时间未知</span>}<i /><span>采集于 {formatDate(article.lastSeenAt)}</span></div>
-      {article.summary && <p className="article-detail-summary">{article.summary}</p>}
-      <div className="article-detail-actions">{articleUrl && <button className="button secondary-button" onClick={() => onOpenArticle ? onOpenArticle(articleUrl) : window.open(articleUrl, '_blank', 'noopener')}><ArrowUpRightFromSquare size={14} />查看原文</button>}</div>
-      <div className="article-detail-stats">{[['reads', '阅读量'], ['likes', '点赞'], ['shares', '分享'], ['favorites', '收藏']].map(([field, label]) => <div key={field}><span>{label}</span><strong>{(field === 'reads' ? (article.reads ?? article.readers) : article[field])?.toLocaleString('zh-CN') ?? '—'}</strong></div>)}</div>
-      {history.length > 1 && <section className="article-history-chart"><div className="article-history-head"><strong>指标历史</strong><div className="segmented small">{[['reads', '阅读量'], ['likes', '点赞'], ['shares', '分享']].map(([value, label]) => <button key={value} className={metric === value ? 'selected' : ''} onClick={() => setMetric(value)}>{label}</button>)}</div></div><MiniTrend points={history} metric={metric} /></section>}
-      <section className="article-detail-section"><div className="section-heading"><div><h2>全部采集指标</h2></div><span className="count-label">{metrics.length} 项</span></div>{metrics.length ? <div className="wechat-metrics-grid">{metrics.map((item, index) => <div className="wechat-metric-cell" key={`${item.name}-${item.period ?? 'total'}-${index}`}><span>{item.name}{item.period ? ` · ${item.period}` : ''}</span><strong>{Number(item.value).toLocaleString('zh-CN')}{item.unit && item.unit !== 'count' ? ` ${item.unit}` : ''}</strong></div>)}</div> : <p className="content-sort-note">这次采集没有读取到统计指标。</p>}</section>
-      <section className="article-detail-section"><div className="section-heading"><div><h2>采集快照</h2></div><span className="count-label">{detail.snapshots?.length ?? 0} 次</span></div>{detail.snapshots?.length ? <div className="snapshot-table">{detail.snapshots.map(snapshot => { const values = detail.history.find(item => item.capturedAt === snapshot.capturedAt) ?? {}; return <div className="snapshot-table-row" key={`${snapshot.capturedAt}-${snapshot.createdAt}`}><time>{formatDate(snapshot.capturedAt)}</time><span>阅读量 {values.reads?.toLocaleString('zh-CN') ?? values.readers?.toLocaleString('zh-CN') ?? '—'}</span><span>点赞 {values.likes?.toLocaleString('zh-CN') ?? '—'}</span><span>分享 {values.shares?.toLocaleString('zh-CN') ?? '—'}</span></div>; })}</div> : <p className="content-sort-note">暂无快照。</p>}</section>
-    </>}
-  </aside></div>;
-}
-
-function MiniTrend({ points, metric }) {
-  const values = points.map(point => ({
-    time: Date.parse(point.capturedAt),
-    value: metric === 'reads' ? (point.reads ?? point.readers) : point[metric],
-  })).filter(point => Number.isFinite(point.time) && point.value !== null && point.value !== undefined);
-  if (values.length < 2) return <p className="content-sort-note">至少需要两次采集才能画出趋势。</p>;
-  const width = 560; const height = 160; const left = 46; const right = 12; const top = 16; const bottom = 26;
-  const max = Math.max(1, ...values.map(point => point.value)) * 1.1;
-  const minTime = values[0].time; const maxTime = values.at(-1).time || minTime + 1;
-  const x = point => left + (point.time - minTime) / Math.max(1, maxTime - minTime) * (width - left - right);
-  const y = point => height - bottom - point.value / max * (height - top - bottom);
-  const path = values.map((point, index) => `${index ? 'L' : 'M'}${x(point).toFixed(1)},${y(point).toFixed(1)}`).join(' ');
-  return <div className="mini-trend"><svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="指标趋势"><defs><linearGradient id="mini-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#1f2de6" stopOpacity=".18" /><stop offset="100%" stopColor="#1f2de6" stopOpacity="0" /></linearGradient></defs>{[0, 1, 2].map(index => { const value = max * index / 2; const yy = height - bottom - value / max * (height - top - bottom); return <g key={index}><line x1={left} x2={width - right} y1={yy} y2={yy} className="chart-gridline" /><text x={left - 8} y={yy + 4} textAnchor="end">{Math.round(value).toLocaleString('zh-CN')}</text></g>; })}<path d={`${path} L${x(values.at(-1))},${height - bottom} L${x(values[0])},${height - bottom} Z`} fill="url(#mini-fill)" /><path d={path} className="chart-line" />{values.map(point => <circle key={point.time} cx={x(point)} cy={y(point)} r="3" className="chart-point"><title>{formatDate(point.time)}：{point.value.toLocaleString('zh-CN')}</title></circle>)}</svg></div>;
-}
-
 function WechatAdminPage({ status, error, busy, onOpen, onReload, onClose, onSignOut }) {
   const loggedIn = Boolean(status.loggedIn);
   const open = Boolean(status.open);
@@ -2921,24 +2754,30 @@ function LogsPage({ active = true }) {
   const [error, setError] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
-  const load = async () => {
-    setLoading(true);
+  const request = useReadRequest();
+  const load = async ({ silent = false } = {}) => {
+    const task = request.start(silent);
+    if (!task) return;
+    if (!silent) setLoading(true);
     try {
       const params = new URLSearchParams({ limit: '200' });
       if (level !== '全部') params.set('level', level);
       if (applied) params.set('q', applied);
-      const result = await api(`/logs?${params.toString()}`);
+      const result = await api(`/logs?${params.toString()}`, { signal: task.signal });
+      if (task.signal.aborted) return;
       setItems(Array.isArray(result?.items) ? result.items : []);
       setError('');
-    } catch (loadError) { setError(loadError.message); }
-    finally { setLoading(false); }
+    } catch (loadError) { if (!task.signal.aborted && !silent) setError(loadError.message); }
+    finally { if (task.finish() && !silent) setLoading(false); }
   };
-  useEffect(() => { load(); }, [level, applied]);
   useEffect(() => {
-    if (!active) return undefined;
-    const timer = window.setInterval(load, 5000);
-    return () => window.clearInterval(timer);
-  }, [level, applied, active]);
+    if (!active) return;
+    load();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') load({ silent: true });
+    }, 5000);
+    return () => { window.clearInterval(timer); request.cancel(); };
+  }, [level, applied, active, request]);
   useEffect(() => { const timer = window.setTimeout(() => setApplied(keyword.trim()), 300); return () => window.clearTimeout(timer); }, [keyword]);
   const visible = hideNoise
     ? items.filter(item => !(item.source === 'http' && item.level === 'info' && /→\s*(2\d\d|304)\b/.test(String(item.message ?? ''))))
@@ -2947,7 +2786,7 @@ function LogsPage({ active = true }) {
     const groups = [];
     for (const item of visible) {
       const prev = groups.at(-1);
-      if (prev && prev.message === item.message && prev.level === item.level && prev.source === item.source) {
+      if (prev && prev.message === item.message && prev.level === item.level && prev.source === item.source && prev.detail === item.detail) {
         prev.count += 1;
         continue;
       }
@@ -3028,13 +2867,6 @@ function formatInterval(minutes) {
   if (value % 1440 === 0) return `${value / 1440} 天`;
   if (value % 60 === 0) return `${value / 60} 小时`;
   return `${value} 分钟`;
-}
-
-function formatDate(date) {
-  if (!date) return '';
-  const value = new Date(date);
-  if (!Number.isFinite(value.getTime())) return '';
-  return new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(value);
 }
 
 function pageTypeLabel(type) {

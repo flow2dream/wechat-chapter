@@ -1,4 +1,4 @@
-import { readingRange, readingRangeSummary } from './wechat-range.js';
+import { readingPoints, readingRange, readingRangeSummary } from './wechat-range.js';
 import { niceScale, splitTrendSegments } from './wechat-chart.js';
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { BookOpenText, Clock3, Eye, Heart, Share2, TrendingUp, LoaderCircle } from 'lucide-react';
@@ -8,8 +8,9 @@ import { resolveApiUrl } from './lib/api-base.js';
 const number = value => value === null || value === undefined ? '—' : value.toLocaleString('zh-CN');
 const date = time => new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric' }).format(new Date(time));
 
-export default function WechatAnalytics({ items, refreshKey, hideSummary = false, variant = 'default', onInspect }) {
+export default function WechatAnalytics({ items = [], refreshKey, hideSummary = false, variant = 'default' }) {
   const [mode, setMode] = useState('');
+  const [field, setField] = useState('');
   const [days, setDays] = useState(30);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -22,7 +23,7 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
   const overview = variant === 'overview';
   useEffect(() => {
     const controller = new AbortController();
-    setDaily([]); setError(''); setLoading(true);
+    setError(''); setLoading(true);
     fetch(resolveApiUrl('/api/wechat/daily'), { signal: controller.signal })
       .then(async response => { if (!response.ok) throw new Error('趋势数据加载失败'); return response.json(); })
       .then(data => { if (!controller.signal.aborted) setDaily(data); })
@@ -30,27 +31,20 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
   }, [refreshKey, retry]);
-  const activeMode = mode || (daily.some(day => Object.keys(day.daily).length) ? 'daily' : 'cumulative');
   const range = useMemo(() => readingRange(daily, days, startDate, endDate), [daily, days, startDate, endDate]);
-  // 只展示阅读量；旧快照若误标为阅读人数，仍并入阅读量序列，避免趋势空白。
-  const points = useMemo(() => range.days
-    .map(day => {
-      const metric = day[activeMode].reads || day[activeMode].readers;
-      if (!metric) return null;
-      return { ...day, time: Date.parse(day.day + 'T00:00:00+08:00'), ...metric };
-    })
-    .filter(Boolean), [range, activeMode]);
+  const hasMetric = id => range.days.some(day => day.daily[id] || day.cumulative[id]);
+  const activeField = field || (!hasMetric('reads') && hasMetric('readers') ? 'readers' : 'reads');
+  const activeMode = mode || (range.days.some(day => day.daily[activeField]) ? 'daily' : 'cumulative');
+  const points = useMemo(() => readingPoints(range.days, activeMode, activeField)
+    .map(point => ({ ...point, time: Date.parse(`${point.day}T00:00:00+08:00`) })), [range, activeMode, activeField]);
   const rangeValue = readingRangeSummary(points, activeMode);
   const selected = points.find(point => point.day === selectedDay) || points.at(-1);
-  const label = `${activeMode === 'daily' ? '当天' : '累计'}阅读量`;
+  const fieldLabel = activeField === 'reads' ? '阅读次数' : '阅读人数';
+  const label = `${activeMode === 'daily' ? '当天' : '累计'}${fieldLabel}`;
+  const estimatedDays = points.filter(point => point.estimatedCoverage > 0).length;
   const segments = useMemo(() => splitTrendSegments(points, activeMode), [points, activeMode]);
-  const hasCoverageBreak = segments.length > 1;
-  // 累计曲线常接近水平；概览默认优先展示「当天」以便看出日变化。
-  useEffect(() => {
-    if (!overview || mode) return;
-    if (daily.some(day => Object.keys(day.daily || {}).length)) setMode('daily');
-  }, [overview, mode, daily]);
-  const cards = ['reads', 'likes', 'shares'].map((id, index) => {
+  const hasCoverageBreak = activeMode === 'cumulative' && segments.length > 1;
+  const cards = hideSummary ? [] : ['reads', 'likes', 'shares'].map((id, index) => {
     const fallback = [null, 'likers', 'sharers'][index];
     return metricDefinitions.find(item => item.id === (metricSummary(published, id).coverage ? id : fallback && metricSummary(published, fallback).coverage ? fallback : id));
   });
@@ -62,24 +56,23 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
         <h2>每日阅读趋势</h2>
         <p>{activeMode === 'daily' ? '按统计日期看每天阅读表现' : '按采集日看累计阅读变化'}</p>
       </div>
-      {selected ? (
+      {selected && !error && (
         <div className="trend-focus" aria-live="polite">
-          <span className="trend-focus-day">{selected.day}</span>
-          <strong>{number(selected.value)}</strong>
-          <small>{label}</small>
-          <span className="trend-focus-meta">覆盖 {selected.coverage} 篇{activeMode === 'cumulative' ? ' · 累计值' : ''}</span>
-        </div>
-      ) : rangeValue != null ? (
-        <div className="trend-focus" aria-live="polite">
-          <span className="trend-focus-day">{activeMode === 'cumulative' ? '区间末次' : '区间合计'}</span>
+          <span className="trend-focus-day">{activeMode === 'cumulative' ? `区间末次 · ${points.at(-1).day}` : '区间合计'} · {fieldLabel}</span>
           <strong>{number(rangeValue)}</strong>
-          <small>{label}</small>
+          <span className="trend-focus-meta">{selected.day} · {number(selected.value)} · 覆盖 {selected.coverage} 篇{selected.estimatedCoverage ? `（${selected.estimatedCoverage} 篇估算）` : ''}</span>
         </div>
-      ) : null}
+      )}
     </header>
 
     <div className="trend-toolbar trend-toolbar-structured" role="group" aria-label="趋势筛选">
       <div className="trend-toolbar-row">
+        <div className="period-tabs" role="group" aria-label="阅读指标">
+          {[['reads', '阅读次数'], ['readers', '阅读人数']].map(([value, text]) => (
+            <button key={value} type="button" aria-pressed={activeField === value} className={activeField === value ? 'active' : ''}
+              onClick={() => { setField(value); setMode(''); }}>{text}</button>
+          ))}
+        </div>
         <span className="trend-control-label">口径</span>
         <div className="period-tabs" aria-label="统计方式">
           {[['daily', '当天'], ['cumulative', '累计']].map(([value, text]) => (
@@ -115,12 +108,13 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
 
     {range.error ? <p className="wechat-error" role="alert">{range.error}</p> : null}
 
-    {loading
+    {loading && !daily.length
       ? <div className="chart-empty" role="status"><LoaderCircle className="spin" size={24} /><strong>正在读取每日数据</strong></div>
       : error
         ? <div className="chart-empty" role="alert"><strong>{error}</strong><button type="button" className="button secondary-button" onClick={() => setRetry(value => value + 1)}>重新加载</button></div>
         : <TrendChart
           points={points}
+          segments={segments}
           label={label}
           mode={activeMode}
           selectedDay={selected?.day}
@@ -134,7 +128,12 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
       <p className="trend-coverage-note" role="status">相邻采集日覆盖文章数变化较大，曲线已断开，避免把覆盖变化读成阅读暴跌。</p>
     )}
 
-    <div className="chart-footnote"><Clock3 size={13} /><span>{!range.error && (range.start && range.end ? `${range.start} — ${range.end}` : '全部历史')} · {points.length} 天有数据。{points.length > 0 && points.length < 3 ? ' 数据点较少，趋势仅供参考。' : ''} {activeMode === 'daily' ? '优先使用带统计日期的日数据；若无日数据，则按相邻采集日累计差值估算当天增量，缺失日期不补零。' : '快照是各篇当日阅读量累计之和，覆盖变化会改变总数，不能还原当天新增。'}</span></div>
+    {!range.error && !error && <div className="chart-footnote"><Clock3 size={13} /><span>
+      {range.start && range.end ? `${range.start} — ${range.end}` : '全部历史'} · {points.length} 天有数据。
+      {activeMode === 'daily' ? '合计只统计有数据的日期。' : '取区间最后一个有数据的采集日，各篇累计值相加，覆盖篇数变化会影响总数。'}
+      {estimatedDays > 0 && `其中 ${estimatedDays} 天含连续两天快照的差值估算。`}
+      {activeField === 'readers' && '阅读人数按篇相加，跨文章和日期未去重。'}
+    </span></div>}
   </section>;
 
   return <>
@@ -169,7 +168,7 @@ export default function WechatAnalytics({ items, refreshKey, hideSummary = false
   </>;
 }
 
-function TrendChart({ points, label, mode = 'cumulative', selectedDay, onSelect, emphasizeDelta = false, hideDateSlider = false, showPointLabels = false }) {
+function TrendChart({ points, segments, label, mode = 'cumulative', selectedDay, onSelect, emphasizeDelta = false, hideDateSlider = false, showPointLabels = false }) {
   const gradientId = useId().replace(/:/g, '');
   const selected = points.findIndex(point => point.day === selectedDay);
   const hostRef = useRef(null);
@@ -189,9 +188,9 @@ function TrendChart({ points, label, mode = 'cumulative', selectedDay, onSelect,
     });
     observer.observe(node);
     return () => observer.disconnect();
-  }, []);
+  }, [Boolean(points.length)]);
   if (!points.length) {
-    return <div className="chart-empty"><TrendingUp size={30} /><strong>还没有可绘制的{label}数据</strong><span>请导入带统计日期的日数据，或切换累计阅读与时间范围。</span></div>;
+    return <div className="chart-empty"><TrendingUp size={30} /><strong>还没有可绘制的{label}数据</strong><span>可切换阅读指标、统计方式或日期范围。</span></div>;
   }
   const width = chartWidth;
   const height = emphasizeDelta ? 280 : 248;
@@ -218,7 +217,6 @@ function TrendChart({ points, label, mode = 'cumulative', selectedDay, onSelect,
   const end = points.at(-1).time;
   const x = point => points.length === 1 ? (width + left - right) / 2 : left + (point.time - start) / (end - start) * (width - left - right);
   const y = point => height - bottom - ((Number(point.value) || 0) - yMin) / (yMax - yMin) * (height - top - bottom);
-  const segments = splitTrendSegments(points, mode);
   const current = points[selected < 0 ? points.length - 1 : selected] || points.at(-1);
   const pathFor = segment => segment.map((point, index) => `${index ? 'L' : 'M'}${x(point)},${y(point)}`).join(' ');
   const axisDates = points.length <= 6
@@ -252,7 +250,7 @@ function TrendChart({ points, label, mode = 'cumulative', selectedDay, onSelect,
           <path d={path} className="chart-line" />
         </g>;
       })}
-      {segments.length > 1 && segments.slice(0, -1).map((segment, index) => {
+      {mode === 'cumulative' && segments.length > 1 && segments.slice(0, -1).map((segment, index) => {
         const from = segment.at(-1);
         const to = segments[index + 1][0];
         const midX = (x(from) + x(to)) / 2;
