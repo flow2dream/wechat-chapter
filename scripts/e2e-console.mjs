@@ -1,6 +1,10 @@
 // npm run test:ui。默认使用 Playwright Chromium，也可设置 PLAYWRIGHT_BROWSER_CHANNEL=chrome。
 // 通过浏览器路由直接返回构建产物和内存数据，不启动采集器，不连接微信或线上数据台。
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createArticleEvolutionStore } from '../server/article-evolution.js';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { toArticleCard, listWechatArticles, wechatOverview, wechatArticleDetail } from '../server/wechat-data.js';
@@ -36,6 +40,18 @@ async function openConsole(browser, mobile) {
   });
   const dir = new URL(mobile ? '../dist-app/' : '../dist/', import.meta.url);
   const errors = [];
+  const dirName = mkdtempSync(join(tmpdir(), 'console-evolution-'));
+  page.on('close', () => rmSync(dirName, { recursive: true, force: true }));
+  let clock = Date.parse('2026-12-02T04:00:00Z');
+  const evolution = createArticleEvolutionStore(dirName, {
+    now: () => clock,
+    listSnapshots: id => id === 'a0' ? [{ capturedAt: '2026-12-04T02:30:00Z', reads: 122 }] : [],
+  });
+  evolution.savePredictions([{ claim: '工具更新发布满 24h 阅读高于基准', baselineReads: 100, expectedLift: 0.2 }]);
+  evolution.saveHypotheses([{ claim: '办公集成高于模型发布', dimension: 'topic' }]);
+  evolution.saveLatestAnalysis('# 样本复盘');
+  clock = Date.parse('2026-12-04T08:00:00Z');
+  evolution.savePublishedRecent({ items: samples.slice(0, 2).map(item => ({ ...toArticleCard(item), note: '选题:工具更新；角度:教程方法' })) });
   page.on('pageerror', error => errors.push(error.message));
   page.setDefaultTimeout(10_000);
   let listLoads = 0;
@@ -47,11 +63,19 @@ async function openConsole(browser, mobile) {
     const path = url.pathname;
     const json = data => route.fulfill({ json: data, headers: {
       'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Credentials': 'true',
-      'Access-Control-Allow-Headers': 'Content-Type,Authorization', 'Access-Control-Allow-Methods': 'GET,OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type,Authorization', 'Access-Control-Allow-Methods': 'GET,OPTIONS,PUT',
     } });
     if (route.request().method() === 'OPTIONS') return json({});
     if (url.origin === origin && (path === '/' || /^\/assets\/[\w.-]+$/.test(path))) {
       return route.fulfill({ path: fileURLToPath(new URL(path === '/' ? 'index.html' : path.slice(1), dir)) });
+    }
+    if (route.request().method() === 'PUT' && path === '/api/wechat/evolution/predictions') {
+      evolution.savePredictions(route.request().postDataJSON().predictions);
+      return json({ memory: evolution.getMemory() });
+    }
+    if (route.request().method() === 'PUT' && path === '/api/wechat/evolution/features') {
+      evolution.saveArticleFeatures(route.request().postDataJSON().features);
+      return json({ memory: evolution.getMemory() });
     }
     if (!path.startsWith('/api/') || route.request().method() !== 'GET') return route.abort();
     const args = Object.fromEntries(url.searchParams);
@@ -70,9 +94,7 @@ async function openConsole(browser, mobile) {
       });
       case 'wechat/sync-runs': return json([]);
       case 'wechat/evolution/events': return route.fulfill({ contentType: 'text/event-stream', body: ': ok\n\n' });
-      case 'wechat/evolution': return json({ publishedRecent: {
-        items: samples.slice(0, 2).map(toArticleCard), baseline: { medianReads: 130, medianReaders: 80 },
-      } });
+      case 'wechat/evolution': return json(evolution.getMemory());
       case 'wechat/submissions': return json({ items: args.status === 'pending' ? submissions : [], counts: { pending: 2 }, configured: true });
       case 'wechat/publisher': return json({ configured: true, covers: [] });
       case 'skills': return json({ items: [{ id: 'sample', name: '写稿指南' }] });
@@ -89,6 +111,38 @@ async function openConsole(browser, mobile) {
 
 const click = (within, name) => within.getByRole('button', { name, exact: true }).click();
 const check = (page, selector, hasText) => page.locator(selector).filter({ hasText }).first().waitFor({ state: 'visible' });
+
+async function evolutionChecks(page, mobile) {
+  const tab = name => page.getByRole('tab', { name }).click();
+  await page.getByRole('button', { name: '编辑标签' }).first().click();
+  assert.equal(await page.locator('.memory-fields select').count(), 8);
+  await page.getByLabel('角度', { exact: true }).selectOption('权限边界');
+  await click(page, '保存标签');
+  await check(page, mobile ? '.app-evo-tags' : '.evolution-feature-tags', '权限边界');
+  await page.getByRole('button', { name: '编辑标签' }).first().click();
+  await page.getByLabel('角度', { exact: true }).selectOption('');
+  await click(page, '保存标签');
+  await page.locator('.memory-fields').waitFor({ state: 'hidden' });
+  assert.match(await page.locator(mobile ? '.app-evo-tags' : '.evolution-feature-tags').first().innerText(), /教程方法/);
+  await tab(mobile ? /归因/ : /选题\/框架/);
+  if (mobile) await page.locator('.app-evo-dim summary').first().click();
+  await page.locator('.memory-samples summary').first().click();
+  await check(page, '.memory-samples li', '示例文章第1篇');
+  await tab(/假设/);
+  await check(page, '.memory-evidence', '模型发布');
+  await tab(/预测/);
+  await check(page, '.memory-evidence', '目标 ≥ 120 次');
+  await page.getByLabel('选择预测对应的文章').selectOption('a0');
+  await click(page, '关联文章');
+  await check(page, '.memory-evidence', '采到 122 次');
+  await check(page, '.memory-evidence', '达到目标');
+  await page.getByLabel('选择预测对应的文章').selectOption('');
+  await click(page, '解除关联');
+  await check(page, '.memory-evidence', '待关联');
+  await tab(/复盘/);
+  await check(page, '.memory-evidence', '复盘后样本或基准已变化');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+}
 
 async function webChecks(browser) {
   const { page, errors, listLoads } = await openConsole(browser, false);
@@ -141,7 +195,9 @@ async function webChecks(browser) {
   await visit('数据采集');
   await page.getByLabel('采集范围', { exact: true }).selectOption('all');
   assert.equal(await page.getByLabel('采集天数').count(), 0);
-  for (const name of ['进化记忆', '图片素材', '设置与 MCP', '运行日志', '扫码登录', '数据概览']) await visit(name);
+  await visit('进化记忆');
+  await evolutionChecks(page, false);
+  for (const name of ['图片素材', '设置与 MCP', '运行日志', '扫码登录', '数据概览']) await visit(name);
   await page.setViewportSize({ width: 375, height: 812 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.deepEqual(errors, []);
@@ -175,6 +231,7 @@ async function mobileChecks(browser) {
   await check(page, '.app-metric', '14 天');
   await tab('进化');
   await check(page, '.app-evo-card-meta', '人数 80');
+  await evolutionChecks(page, true);
   await page.locator('.app-tabs button').nth(2).click();
   await check(page, rows, '第一篇投稿');
   assert.deepEqual(errors, []);
