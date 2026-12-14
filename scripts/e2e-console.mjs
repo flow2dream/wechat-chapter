@@ -1,7 +1,7 @@
 // npm run test:ui。默认使用 Playwright Chromium，也可设置 PLAYWRIGHT_BROWSER_CHANNEL=chrome。
 // 通过浏览器路由直接返回构建产物和内存数据，不启动采集器，不连接微信或线上数据台。
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createArticleEvolutionStore } from '../server/article-evolution.js';
@@ -59,18 +59,30 @@ async function openConsole(browser, mobile) {
   const dirName = mkdtempSync(join(tmpdir(), 'console-evolution-'));
   page.on('close', () => rmSync(dirName, { recursive: true, force: true }));
   let clock = Date.parse('2026-12-02T04:00:00Z');
+  const observations = [{ capturedAt: '2026-12-04T02:30:00Z', reads: 122 }];
+  const tasks = [];
   const evolution = createArticleEvolutionStore(dirName, {
     now: () => clock,
-    listSnapshots: id => id === 'a0' ? [{ capturedAt: '2026-12-04T02:30:00Z', reads: 122 }] : [],
+    listSubmissions: () => tasks,
+    listSnapshots: id => id === 'a0' ? observations : [],
   });
-  evolution.savePredictions([{ claim: '工具更新发布满 24h 阅读高于基准', baselineReads: 100, expectedLift: 0.2 }]);
-  evolution.saveHypotheses([{ claim: '办公集成高于模型发布', dimension: 'topic' }]);
+  const [prediction] = evolution.savePredictions([{ claim: '工具更新发布满 24h 阅读高于基准', baselineReads: 100, expectedLift: 0.2 }]);
+  const conflict = enabled => {
+    tasks.length = 0;
+    if (enabled) for (const id of ['draft-a','draft-b']) tasks.push({ id, status: 'uploaded', uploadedAt: '2026-12-02T05:00:00Z',
+      evolution: { predictionIds: [prediction.id] } });
+  };
+  evolution.saveHypotheses([{ claim: '办公集成高于模型发布 2.5%', dimension: 'topic' }]);
+  evolution.addStandingRule({ text: '开篇写明项目名称' });
+  evolution.addStandingRule({ text: '价格数字写明币种', source:'repeated' });
+  evolution.addStandingRule({ text: '结尾给出操作步骤', source:'rejection' });
   evolution.saveLatestAnalysis('# 样本复盘');
   clock = Date.parse('2026-12-04T08:00:00Z');
   evolution.savePublishedRecent({ items: samples.slice(0, 2).map(item => ({ ...toArticleCard(item), note: '选题:工具更新；角度:教程方法' })) });
   page.on('pageerror', error => errors.push(error.message));
   page.setDefaultTimeout(10_000);
   let listLoads = 0;
+  let unlinkAttempts = 0, historyAttempts = 0, reviewAttempts = 0;
   let skillVersion = 0;
   let releaseNext;
   const delayedPage = new Promise(resolve => { releaseNext = resolve; });
@@ -105,7 +117,7 @@ async function openConsole(browser, mobile) {
       const draft = draftPath && fixture.drafts.find(s => s.id === draftPath[1]);
       if (draft && method === 'GET') return json(draft);
       if (method !== 'GET') {
-        const body = path === '/api/wechat/cover' ? route.request().headers()['content-type'] : route.request().postDataJSON();
+        const body = path === '/api/wechat/cover' ? route.request().headers()['content-type'] : route.request().postData() ? route.request().postDataJSON() : null;
         fixture.writes.push({ method, path, body });
         if (path === '/api/wechat/cover') return json({ mediaId: 'image-c', name: '上传的图片', localUrl: '/api/media/c/file' }, 201);
         if (path === '/api/app-release/check') {
@@ -140,8 +152,27 @@ async function openConsole(browser, mobile) {
       }
     }
     if (route.request().method() === 'PUT' && path === '/api/wechat/evolution/predictions') {
-      evolution.savePredictions(route.request().postDataJSON().predictions);
+      const { predictions } = route.request().postDataJSON();
+      if (!predictions[0].targetArticleId && ++unlinkAttempts === 1) return json({ error: '暂时无法解除关联' }, 503);
+      evolution.savePredictions(predictions);
       return json({ memory: evolution.getMemory() });
+    }
+    if (method === 'POST' && path.startsWith('/api/wechat/evolution/predictions/') && path.endsWith('/resolve')) {
+      const {status, reason} = route.request().postDataJSON();
+      if (++reviewAttempts === 1) return json({ error: '暂时无法保存判定' }, 503);
+      evolution.resolvePrediction(path.split('/').at(-2), status, reason);
+      return json({ memory: evolution.getMemory() });
+    }
+    if (method === 'DELETE' && path.startsWith('/api/wechat/evolution/predictions/')) {
+      evolution.deletePrediction(path.split('/').at(-1), route.request().postDataJSON().reason);
+      return json({ memory: evolution.getMemory() });
+    }
+    if (method === 'PATCH' && path.startsWith('/api/wechat/evolution/standing-rules/')) {
+      evolution.updateStandingRule(path.split('/').at(-1), route.request().postDataJSON());
+      return json({ memory: evolution.getMemory() });
+    }
+    if (method === 'POST' && path.startsWith('/api/wechat/evolution/decisions/') && path.endsWith('/override')) {
+      return json(evolution.overrideDecision(path.split('/').at(-2), route.request().postDataJSON().actor));
     }
     if (route.request().method() === 'PUT' && path === '/api/wechat/evolution/features') {
       evolution.saveArticleFeatures(route.request().postDataJSON().features);
@@ -178,19 +209,25 @@ async function openConsole(browser, mobile) {
       default:
         if (path.startsWith('/api/wechat/evolution/reviews/')) return json(evolution.review(path.split('/').at(-1)));
         if (path.startsWith('/api/wechat/evolution/articles/')) return json(evolution.articleProfile(path.split('/').at(-1)));
-        if (path.endsWith('/changes')) return json({ changes: evolution.predictionChanges(path.split('/').at(-2)) });
+        if (path.endsWith('/changes')) return ++historyAttempts === 1 ? json({ error: '暂时不可用' }, 503) : json({ changes: evolution.predictionChanges(path.split('/').at(-2)) });
         if (path.startsWith('/api/wechat/articles/')) return json(wechatArticleDetail(store, path.split('/').at(-1)));
         return json({});
     }
   });
   await page.goto(origin);
-  return { page, errors, listLoads: () => listLoads, releaseNext, fixture };
+  const legacyCondition = () => {
+    const file = join(dirName, 'article-evolution', 'predictions.json');
+    const ledger = JSON.parse(readFileSync(file,'utf8'));
+    ledger.predictions[0].claim = ledger.predictions[0].claim.replace('阅读高于','阅读时长高于');
+    writeFileSync(file, JSON.stringify(ledger));
+  };
+  return { page, errors, listLoads: () => listLoads, releaseNext, fixture, observations, legacyCondition, conflict };
 }
 
 const click = (within, name) => within.getByRole('button', { name, exact: true }).click();
 const check = (page, selector, hasText) => page.locator(selector).filter({ hasText }).first().waitFor({ state: 'visible' });
 
-async function evolutionChecks(page, mobile) {
+async function evolutionChecks(page, mobile, observations, legacyCondition, conflict) {
   const tab = name => page.getByRole('tab', { name }).click();
   const fits = async () => {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -220,7 +257,7 @@ async function evolutionChecks(page, mobile) {
   await check(page, '.learn-panel', '24h 精确观测');
   await page.getByLabel('阅读时点').selectOption('24h');
   await page.getByLabel('验证天数').selectOption('30');
-  await check(page, '.learn-panel', '近似');
+  await check(page, '.learn-panel', '当前快照仅覆盖 7 天，无法验证所选的 30 天');
   await fits();
   if (mobile) await page.locator('.app-evo-dim summary').first().click();
   await page.locator('.memory-samples summary').first().click();
@@ -228,9 +265,25 @@ async function evolutionChecks(page, mobile) {
   await tab(/假设/);
   await check(page, '.memory-evidence', '模型发布');
   await page.getByText('核对比较条件',{exact:true}).click();
+  const minLift = page.locator('input[name=minLift]');
+  assert.equal(await minLift.getAttribute('placeholder'), '原文 2.5%');
+  await page.getByLabel('比较符').selectOption('lt');
+  assert.equal(await minLift.getAttribute('max'), '500');
+  await minLift.fill('15');
   await page.getByLabel('比较符').selectOption('gte');
+  assert.equal(await minLift.getAttribute('max'), '100');
+  assert.equal(await minLift.inputValue(), '');
+  assert.ok(await minLift.evaluate(input => input.validity.valueMissing));
+  await minLift.fill('0');
+  const saved = page.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/wechat/evolution/hypotheses'));
   await click(page, '保存条件并重新验证');
+  const comparison = (await (await saved).json()).memory.hypotheses[0];
+  assert.deepEqual([comparison.operator,comparison.minLift], ['gte',0]);
+  await check(page, '.memory-evidence', '本轮取样不完整');
+  await page.getByLabel('验证天数').selectOption('7');
   await check(page, '.memory-evidence', '主组还需');
+  await page.getByLabel('验证天数').selectOption('30');
+  await check(page, '.memory-evidence', '本轮取样不完整');
   await fits();
   await tab(/预测/);
   await check(page, '.learn-panel', '暂无可验证结果');
@@ -243,11 +296,121 @@ async function evolutionChecks(page, mobile) {
   await check(page, '.memory-evidence', '采到 122 次');
   await check(page, '.memory-evidence', '达到目标');
   await check(page,'.learn-panel','100%');
+  const refresh = () => click(page.locator(mobile ? '.app-evo-head' : '.evolution-page'), '刷新');
+  const accept = page.getByRole('button', { name:'采纳建议', exact:true });
+  const article = page.getByLabel('选择预测对应的文章');
+  const manual = page.getByText('人工复核与更正', {exact:true});
+  await accept.waitFor();
+  conflict(true);
+  await refresh();
+  await check(page,'.memory-evidence','同一预测出现在多篇投稿中');
+  await check(page,'.learn-panel','更正后月报 · 0/0');
+  await manual.click();
+  assert.deepEqual(await article.locator('option').evaluateAll(rows => rows.map(r => r.value)), ['', 'a0']);
+  assert.equal(await page.getByText('查找更早发表的文章').count(), 0);
+  assert.equal(await page.getByRole('button', { name:/标记命中|标记未中|采纳建议/ }).count(), 0);
+  await page.getByRole('button', {name:'归档预测',exact:true}).waitFor();
+  await manual.click();
+  conflict(false);
+  await refresh();
+  await check(page,'.learn-panel','更正后月报 · 1/1 · 100%');
+  await accept.waitFor();
+  observations.push({ ...observations[0], reads: 80 });
+  await refresh();
+  await check(page,'.learn-panel','1 条观测冲突');
+  await check(page,'.learn-panel','原始月报 · 1/1 · 100%');
+  await check(page,'.learn-panel','更正后月报 · 0/0');
+  await check(page,'.memory-evidence','观测待核对');
+  await check(page,mobile ? '.app-evo-pill' : '.evolution-pill','暂停计分');
+  assert.equal(await accept.count(),0);
+  await fits();
+  observations.pop();
+  await refresh();
+  await check(page,'.learn-panel','更正后月报 · 1/1 · 100%');
+  await accept.waitFor();
   await fits();
   await page.getByLabel('选择预测对应的文章').selectOption('');
+  assert.ok(await page.getByRole('button', { name: '解除关联', exact: true }).isDisabled());
+  await page.getByLabel('关联更正原因').fill('核对投稿后发现选错文章');
+  await click(page, '解除关联');
+  await page.getByText('暂时无法解除关联', { exact:true }).first().waitFor();
+  assert.equal(await page.getByLabel('关联更正原因').inputValue(), '核对投稿后发现选错文章');
+  assert.equal(await page.getByLabel('选择预测对应的文章').inputValue(), '');
   await click(page, '解除关联');
   await check(page, '.memory-evidence', '待关联');
+  await check(page, '.memory-evidence', '首次冻结');
+  await check(page, '.learn-panel', '原始月报 · 1/1 · 100%');
+  await check(page, '.learn-panel', '更正后月报 · 0/0');
+  await page.getByText('登记基准与变更记录', { exact: true }).click();
+  await click(page, '重试加载记录');
+  await check(page, '.learn-more', '核对投稿后发现选错文章');
+  await article.selectOption('a0');
+  await page.getByLabel('关联更正原因').fill('根据发表时间重新确认');
+  await click(page, '关联文章');
+  await check(page, '.learn-panel', '更正后月报 · 1/1 · 100%');
+  legacyCondition();
+  await refresh();
+  await check(page, '.learn-panel', '1 条预测条件无法核验');
+  await check(page, '.memory-evidence', '条件待核对');
+  await check(page, '.memory-evidence', '只能核验阅读次数');
+  await check(page, '.learn-panel', '原始月报 · 1/1 · 100%');
+  await check(page, mobile ? '.app-evo-pill' : '.evolution-pill', '暂停计分');
+  assert.deepEqual(await article.locator('option').evaluateAll(rows => rows.map(r => r.value)), ['', 'a0']);
+  await article.selectOption('');
+  await page.getByLabel('关联更正原因').fill('旧预测时点不再适用');
+  await click(page, '解除关联');
+  await article.waitFor({ state: 'detached' });
+  await fits();
+  await page.getByText('人工复核与更正', {exact:true}).click();
+  const reason = page.getByLabel('复核依据');
+  await reason.fill('核对原文后人工登记');
+  await click(page, '标记未中');
+  await page.getByText('暂时无法保存判定', {exact:true}).first().waitFor();
+  assert.equal(await reason.inputValue(), '核对原文后人工登记');
+  await click(page, '标记未中');
+  await check(page, '.memory-evidence', '人工判定为未达目标');
+  assert.equal(await reason.inputValue(), '');
+  assert.ok(await page.getByRole('button', {name:'退回待验证',exact:true}).isDisabled());
+  await reason.fill('取消此次人工判定');
+  await click(page, '退回待验证');
+  await page.getByRole('button', {name:'标记未中',exact:true}).waitFor();
+  assert.equal(await reason.inputValue(), '');
+  assert.ok(await page.getByRole('button', {name:'归档预测',exact:true}).isDisabled());
+  await reason.fill('本次任务已结束');
+  page.once('dialog', dialog => dialog.accept());
+  await click(page, '归档预测');
+  await page.getByText(/归档记录 · 1 条/).click();
+  await check(page, '.learn-more', '本次任务已结束');
+  await check(page, '.learn-panel', '原始月报 · 1/1 · 100%');
+  await tab(mobile ? /规则/ : /全局记忆/);
+  await click(page, '停用');
+  await click(page, '重新启用');
+  await page.getByRole('button', { name: '停用', exact: true }).waitFor();
+  const rule = page.locator(mobile ? '.app-evo-card' : '.evolution-rule').filter({hasText:'价格数字写明币种'});
+  page.once('dialog', dialog => dialog.accept());
+  await click(rule, '设为作者偏好');
+  await rule.getByRole('button', {name:'停用',exact:true}).waitFor();
+  await tab(/决策/);
+  await page.getByText('历史提议',{exact:true}).waitFor();
+  const undo = page.getByRole('button', {name:'撤回',exact:true});
+  assert.equal(await undo.count(),1);
+  let prompt;
+  page.once('dialog', async dialog => { prompt = dialog.message(); await dialog.dismiss(); });
+  await undo.click();
+  assert.match(prompt,/删除这条待确认的提议[\s\S]*结尾给出操作步骤/);
+  page.once('dialog', dialog => dialog.accept());
+  await undo.click();
+  await page.getByText('已撤回',{exact:true}).waitFor();
+  assert.equal(await undo.count(),0);
+  if (!mobile) await check(page,'.agent-panel-meta','已撤回 1 条');
+  await fits();
+  await tab(mobile ? /规则/ : /全局记忆/);
+  await rule.getByRole('button', {name:'停用',exact:true}).waitFor();
+  assert.equal(await page.getByText('结尾给出操作步骤',{exact:true}).count(),0);
+  await fits();
   await tab(/复盘/);
+  await check(page, '.memory-evidence', '查看范围与复盘时不同');
+  await page.getByLabel('验证天数').selectOption('7');
   await check(page, '.memory-evidence', '复盘后样本或基准已变化');
   await page.getByText(/历史版本 · /).click();
   await page.getByLabel('选择复盘版本').selectOption({index:1});
@@ -256,7 +419,7 @@ async function evolutionChecks(page, mobile) {
 }
 
 async function webChecks(browser) {
-  const { page, errors, listLoads } = await openConsole(browser, false);
+  const { page, errors, listLoads, observations, legacyCondition, conflict } = await openConsole(browser, false);
   const visit = async name => {
     await click(page.locator('.sidebar-nav'), name);
     await check(page, '.breadcrumb-current', name);
@@ -307,7 +470,7 @@ async function webChecks(browser) {
   await page.getByLabel('采集范围', { exact: true }).selectOption('all');
   assert.equal(await page.getByLabel('采集天数').count(), 0);
   await visit('进化记忆');
-  await evolutionChecks(page, false);
+  await evolutionChecks(page, false, observations, legacyCondition, conflict);
   for (const name of ['图片素材', '设置与 MCP', '运行日志', '扫码登录', '数据概览']) await visit(name);
   await page.setViewportSize({ width: 375, height: 812 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -413,7 +576,7 @@ async function mobileReview(page, fixture) {
 }
 
 async function mobileChecks(browser) {
-  const { page, errors, releaseNext, fixture } = await openConsole(browser, true);
+  const { page, errors, releaseNext, fixture, observations, legacyCondition, conflict } = await openConsole(browser, true);
   const tab = name => click(page.locator('.app-tabs'), name);
   const rows = '.app-page:not(.is-off) .app-row';
   await check(page, '.app-hero-value', '130');
@@ -465,7 +628,7 @@ async function mobileChecks(browser) {
   fixture.failMemory = false;
   await click(page, '重试');
   await page.locator('.app-evo-head .app-error').waitFor({ state: 'hidden' });
-  await evolutionChecks(page, true);
+  await evolutionChecks(page, true, observations, legacyCondition, conflict);
   await tab('审核');
   await mobileReview(page, fixture);
   await tab('概览');

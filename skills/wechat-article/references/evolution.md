@@ -9,14 +9,19 @@
 
 调用 `wechat_get_evolution_memory`。
 
-- `standingRules` 中仅 `status=active` 的规则生效。新提议需作者确认。
+- 确定题材后带 `topic` 再读一次 `standingRules`，只执行 `applicable=true` 的规则。作者偏好按确认结果执行。数据策略核对 `currentEvidence` 和 `reviewReason`，探索经验仅作参考。`decisionStatus` 记录作者原决定，新提议需确认。
 - `evolutionLog`：最近 12 轮措辞观察。样本摘要里的篇数和中位数是写入当时的服务端数字，只用来看当时的判断，不要抄进下一轮。
 - `latestAnalysis`：上一轮完整复盘。**先读它的选题归因、框架归因和假设台账**，再决定本轮选题与框架；措辞观察放最后。
-- `publishedRecent`：近作指标按本机最新采集刷新。`baseline.publishedCount` / `medianReads` / `medianLikes` 由服务端按最近 7 天重算。条目上的 `note` 是选题/框架归因的稳定标签，务必用固定格式。
-- `hypotheses` / `aiSuggestions`：跨轮假设台账；每条带 `cohortEvidence`（AI 按 cohort 给出的建议状态，只读参考），`aiSuggestions` 汇总有明确建议的 pending 数。
+- `publishedRecent` 最多展示 50 篇。`baseline` 是该列表的摘要。复盘使用 `cohorts` 指定天数和时点，最多取 200 篇。`truncated` 为真时说明覆盖不全。遇到 `skippedRecords` 先核对受影响的记录。
+- `hypotheses` 保存跨轮假设。`cohortEvidence` 是服务端根据分组样本计算的建议，需人工复核。`aiSuggestions` 汇总有明确建议的待验证假设。
 - `predictions` 和 `predictionSummary` 记录写前预测及待关联数量。先看 `evaluation.scope`，单篇只对照已确认目标文章的读数。`reviewComparison.changed` 为真时，说明当前分组口径、篇数或阅读中位数与复盘时不同，原文只代表保存时的判断。
 - 分组证据使用 `cohorts.samples` 和 `articleIds` 回查。先核对 `cohortEvidence.value` 与 `reference` 的方向，再看双方各自的中位数和篇数。每组至少三篇，全部近作打标率和同口径有效分类率都达到一半才可给出建议。对照不足时沿用 `reason`，勿将“其他”解释成一个题材。
-- `decisions` 记录提议、确认和撤回。`track` 按互不重叠的样本计算独立轮次，90 天前的依据需要更新。
+- 分组按阅读次数中位数比较，只使用相对幅度。指定次数的旧分组判断保留原文，不能给策略增加支持轮次。可用 `hypothesisIds` 独立记录采用的写法，只有能核验的条件才可用 `predictionLinks` 配对。
+- `reference` 填 `baseline` 时对照包含主组，填 `others` 时只取同题材的其他文章。比较框架时看 `matchedTopics`，按题材分开核对。`track.topics` 按不重叠的文章计算独立轮次。90 天内至少两轮支持、当前比较仍支持，且没有有效反例、单篇敏感性和窗口截断时才考虑推荐。
+- 核对 `cohortEvidence.operator`、`threshold` 和 `thresholdSource`。高于或低于先取手填的 `minLift`，再取原文单一百分比，默认相差至少 10%。不低于或不高于时 `minLift` 表示允许偏差，默认 0。切换比较方式时重新填写。涉及多个目标或时点时拆开记录，有歧义先核对条件。
+- 允许相等时写“不超过”或“不低于”。“没有超过”“不一定更高”等含糊否定保留待核对，不推断反向结论，也不增加支持或反对轮次。
+- `decisions` 记录提议、确认和撤回。只有 `canOverride` 为真的记录仍可撤回。已由作者确认的规则在全局记忆里管理。`advice.outcomes` 区分投稿声明、发表保留、撤回和未知，分别核对 24h 和 72h。采用与阅读表现的关联不能证明因果。
+- 近作备注和结构化标签都按文章 `id` 更新。同一批每篇只出现一次，遇到同名文章先核对编号和发表时间。未更新的 `note` 保持原样，只有明确要清除备注时才传空字符串。
 
 ## 1. `wechat_save_published_memory`（覆盖写入 published-recent.json）
 
@@ -42,13 +47,14 @@
 
 - `latestAnalysis`：覆盖 `latest-analysis.md`。**选题归因、框架归因、跨轮假设台账**、偏低篇目、高阅读对照都写在这里。
 - `points` 写 0 到 3 条措辞观察，每条带《近作标题》和「一句原文」。无新发现传空数组，无法核实的原句不写。
-- `apply` 记录实际改法。没有新观察可传空字符串。
+- `apply` 记录实际改法。没有新观察可省略。
+- `days` 取 7、30 或 90，`basis` 取 `24h` 或 `72h`，与本次读取的口径相同。复盘前读取完整台账，在 `hypotheses` 中逐条回传所有待验证假设的 `id` 和 `status`，每条一次。证据不足时继续 `pending`。新增假设填写 `dimension` 和 `claim`，默认待验证。同维度的判断需写清差异。旧台账已有同名记录时按 `id` 区分，重复提交同一条会取消整批写入。
 
 **选题和框架的结论不要塞进 `points`**，服务端只收措辞观察。和已生效全局记忆重复、或复述六段式 / 结尾三步 / 字数 / 「标题带上今天」的 points 会被拒绝。结构已经写在 `SKILL.md`，本轮 points 只记语言文字上的新问题。
 
 相同选题下比较框架，缺乏共同选题时不能归因。遇到 `cohorts.overlaps` 先核对样本是否相同。`cohorts.windows` 分开统计 24h 和 72h 精确、近似、缺测篇数。
 
-用 `wechat_propose_standing_rule` 提议规则，按来源传入 `rejectionId` 或 `hypothesisId`。作者确认后才生效。
+用 `wechat_propose_standing_rule` 提议规则。拒稿经验传 `source: "rejection"` 和 `rejectionId`。数据策略传 `source: "repeated"`、`hypothesisId`、`topic`、`days`、`basis`。作者确认后再按当前证据判断适用性。
 
 同一分钟内重复保存会替换最后一节，不会再追加一条。超过 12 轮时丢掉最旧的。
 
@@ -66,7 +72,7 @@
 ## 基准
 - 阅读中位 / 点赞中位：抄 `publishedRecent.baseline`（累计口径）
 - cohort 基准：用 `cohorts.dimensions.*.baseline`（`cohorts.basis` 统一口径），不要和累计 baseline 混比
-- 指标口径：优先 24h / 72h。`cohorts.coverage` 里看有多少篇有归一化数据；不足时用累计，并在分析里注明
+- 在 `cohorts.coverage` 中核对 24h 和 72h 精确读数的篇数。累计阅读只用于初步比较，在分析中注明，不计入长期策略的独立证据。
 - 明显偏低：《…》《…》
 
 ## 选题归因（第一优先级）
@@ -146,7 +152,7 @@
 
 ### 4.1 预测台账 `wechat_save_predictions`
 
-动笔前登记时点、阅读方向和幅度。省略 `baselineReads` 时，服务端先识别原文基准，再取至少三篇同口径精确读数的中位数。投稿传 `predictionIds` 和实际采用的 `hypothesisIds`。
+动笔前登记 24h 或 72h 的阅读次数、方向和幅度。每条只写一个时点和一个目标。指定次数用“本篇 24h 阅读不低于基准 100 次”，相对变化用“本篇 24h 阅读高于基准 20%”。暂不支持“基准的 80%”或“比基准高 10 次”。省略 `baselineReads` 时，服务端先识别原文基准，再取至少三篇同口径精确读数的中位数。核对返回的 `operator`、`expectedLift`、`baselineReads` 和 `targetReads`，登记后不能事后调整目标。投稿传 `predictionLinks: [{predictionId, hypothesisId}]`，每条预测只能核验一条维度、写法和时点相符的假设，同稿同假设每时点最多一条。未配对的预测或采用声明分别用 `predictionIds` 或 `hypothesisIds` 补充。
 
 ```json
 {
@@ -156,11 +162,15 @@
 }
 ```
 
-发布后核对标题、发布时间及本轮选题说明，用 `wechat_save_predictions` 提交 `id` 和 `targetArticleId`。同类旧文章只能作为 `evidenceArticleIds`，不要据此猜测目标。另一篇沿用同一判断时加 `newRound: true`。
+发布后核对标题、发布时间及本轮选题说明，用 `wechat_save_predictions` 提交 `id` 和 `targetArticleId`。同类旧文章只能作为 `evidenceArticleIds`，不要据此猜测目标。每批每条预测只提交一次。同一判断有多轮时按 `id` 更新，另一篇沿用时加 `newRound: true`。若 `evaluation.submissionConflict` 为真，需先核对投稿归属，暂不能重新关联或标记命中、未中。
 
-再读取 `predictions[].evaluation`。先看 `threshold` 和 `dueAt`，到期后核对实际取样时刻 `ageHours` 与 `actualReads`。达到目标时建议 `confirmed`，未达到时建议 `missed`。未关联、未到期、缺基准或缺快照时保留 `pending`，并给出 `reason`。未注明观测时点且未关联文章的旧预测按分组比较。
+再读取 `predictions[].evaluation`。登记时缺少基准的预测无法自动计分，不能事后补写。若还未动笔，可先核实基准后另行登记。先看 `threshold` 和 `dueAt`，到期后核对实际取样时刻 `ageHours` 与 `actualReads`。容差窗口结束、结果冻结后，达到目标时建议 `confirmed`，未达到时建议 `missed`。未关联、未到期、缺基准或缺快照时保留 `pending`，并给出 `reason`。未注明观测时点且未关联文章的旧预测按分组比较。
 
-在 `predictionSummary.metrics` 查看基于快照的结果，人工确认单独记录。按月趋势分别统计 24h、72h。没有有效分母时命中率为 `null`。
+只接受距目标一小时以内的读数，窗口关闭前的 `provisional` 不计分。`predictionSummary.metrics` 统计首次冻结成绩，`corrected` 单列更正后当前可核对的成绩。人工判定、退回待验证、改绑、解除关联和归档要在 `reason` 写明本次依据。首次登记时直接填写 `confirmed` 或 `missed` 也需要依据。待审核或已拒稿的投稿不能标记命中或未中。人工判定单列，错绑、冲突或时间顺序错误不能作为当前成绩。按月趋势分别统计 24h、72h。没有有效分母时命中率为 `null`。
+
+简报的 `bindingIssues` 列出投稿或发表关联异常，`observationIssues` 列出观测冲突。冻结后如有同刻读数矛盾，或同一快照编号对应的实测时间改变，`evaluation.observationConflict` 为 `true`。只暂停对应时点的当前计分，复核无冲突后恢复，原始月报不变。临时读取失败或缺测不能推翻已冻结的读数。
+
+`conditionIssues` 列出条件无法核验的旧预测。它们不再列入待关联任务，也不计入当前成绩。只能人工核对、单独解除旧关联或归档，不会跟随同稿其他时点自动关联。更正同稿的发表记录前，先解除异常时点的旧关联。原始月报保留，下一篇另行登记。
 
 ### 4.2 措辞自检 `wechat_analyze_wording`
 

@@ -7,13 +7,16 @@ const okText = value => ({ content: [{ type: 'text', text: JSON.stringify(value)
 const taskFields = {
   predictionIds: { type: 'array', items: { type: 'string' }, description: '本稿的写前预测 ID，可同时登记 24h 和 72h' },
   hypothesisIds: { type: 'array', items: { type: 'string' }, description: '本次投稿实际采用的假设 ID' },
+  predictionLinks: { type: 'array', maxItems: 20, description: '每条预测只关联一个维度、写法和时点相符的假设。同稿同假设每个时点最多一条。无需重复填写两组 ID。',
+    items: { type: 'object', properties: { predictionId: { type: 'string' }, hypothesisId: { type: 'string' } },
+      required: ['predictionId','hypothesisId'], additionalProperties: false } },
 };
 const comparisonFields = {
   subject: { type: 'string', description: '主组，使用分组词表' },
-  reference: { type: 'string', description: '对照组名称，或 baseline 表示全体' },
+  reference: { type: 'string', description: '对照组名称，baseline 为含主组的全体，非选题维度还可用 others 表示排除主组的同题材其他文章' },
   operator: { type: 'string', enum: ['gt', 'lt', 'gte', 'lte'], description: '高于、低于、不低于、不高于' },
   metric: { type: 'string', enum: ['reads', 'openRate', 'readers', 'shares', 'favorites', 'likes'], description: '仅阅读次数可自动判定' },
-  minLift: { type: 'number', minimum: 0, description: '相对差异，严格比较默认 0.1，非严格比较表示允许偏差，默认 0' },
+  minLift: { type: 'number', minimum: 0, maximum: 5, description: '高于或低于的最小相对差异，优先采用手填值，再取原文单一百分比，默认 0.1。不低于或不高于时是允许偏差，范围 0 到 1，默认 0。切换比较方式时重新指定。' },
   basis: { type: 'string', enum: ['24h', '72h'] },
 };
 
@@ -47,6 +50,7 @@ async function submitDraftForReview(args, { request }) {
     rationale: String(args.rationale ?? ''),
     predictionIds: args.predictionIds,
     hypothesisIds: args.hypothesisIds,
+    predictionLinks: args.predictionLinks,
     cover,
   });
   return okText({
@@ -547,16 +551,17 @@ export const mcpTools = [
   },
   {
     name: 'wechat_get_evolution_memory',
-    description: '写稿前读取线上记忆。publishedRecent 为近作，features 提供 8 维标签及人工修正记录。cohorts.samples 可与分组 articleIds 对照，usableCoverage 排除未细分样本。hypotheses[].cohortEvidence 列出主组与对照，predictions[].evaluation 按目标文章和登记基准核对，reason 说明为何待验证。reviewComparison 对照复盘时和当前基准。另含 aiSuggestions、predictionSummary、standingRules（只采用 active）、decisions、latestAnalysis 和最近 12 轮 evolutionLog。',
+    description: '写稿前带 topic 读取建议。仅遵守 applicable=true 的作者偏好，同题材数据策略仅供参考。advice.outcomes 是投稿与实测同时出现的结果。features 提供 8 维标签，cohorts.samples 与 articleIds 对照。hypotheses[].track.topics 分题材列独立轮次和反例。预测比较首次冻结 originalResult 与当前 evaluation。简报中 bindingIssues 为关联异常，observationIssues 为观测冲突，conditionIssues 为条件无法核验。异常和暂定观测不计入当前成绩。可传 predictionId 单查更正记录。',
     inputSchema: { type: 'object', properties: {
       view: { type: 'string', enum: ['brief', 'full'], description: 'brief 为写稿建议、反例、待办和有效规则' },
       topic: { type: 'string', description: '按当前选题筛选策略' }, days: { type: 'integer', enum: [7,30,90] },
-      basis: { type: 'string', enum: ['24h','72h'] }, reviewId: { type: 'string' }, articleId: { type: 'string' },
+      basis: { type: 'string', enum: ['24h','72h'] }, reviewId: { type: 'string' }, articleId: { type: 'string' }, predictionId: { type: 'string' },
     }, additionalProperties: false },
     handler: async (args, { request }) => {
       const base = '/api/wechat/evolution';
       if (args.reviewId) return okText(await request('GET', `${base}/reviews/${encodeURIComponent(args.reviewId)}`));
       if (args.articleId) return okText(await request('GET', `${base}/articles/${encodeURIComponent(args.articleId)}`));
+      if (args.predictionId) return okText(await request('GET', `${base}/predictions/${encodeURIComponent(args.predictionId)}/changes`));
       const query = new URLSearchParams();
       for (const key of ['view','topic','days','basis']) if (args[key]) query.set(key, String(args[key]));
       return okText(await request('GET', query.size ? `${base}?${query}` : base));
@@ -575,7 +580,7 @@ export const mcpTools = [
         fromLive: { type: 'boolean', description: 'true 时忽略陈旧指标，直接按本机最近 days 天已发表文章生成快照；items 仅用于附 note' },
         items: {
           type: 'array',
-          description: '近作列表（指标会被服务端按本机最新采集刷新；note 会保留）',
+          description: '每批每篇只提交一次，优先用已发表文章 id 更新 note。标题必须在近作中有唯一匹配，同名稿按编号区分。未提交的备注保留，传空字符串可清空。',
           items: {
             type: 'object',
             properties: {
@@ -612,7 +617,7 @@ export const mcpTools = [
       type: 'object',
       properties: {
         latestAnalysis: { type: 'string', description: '完整的本轮复盘 Markdown（覆盖写入，原因和对照写在这里）' },
-        days: { type: 'integer', enum: [7,30,90] }, basis: { type: 'string', enum: ['24h','72h'] },
+        days: { type: 'integer', enum: [7,30,90] }, basis: { type: 'string', enum: ['24h','72h'] }, topic: { type: 'string' },
         points: {
           type: 'array',
           minItems: 0,
@@ -620,12 +625,13 @@ export const mcpTools = [
           items: { type: 'string' },
           description: '每条带《近作标题》和「原文一句」，写清问题与改法。没有新发现传 []',
         },
-        apply: { type: 'string', description: '本轮如何把这 3 条写进正文，一句即可' },
+        apply: { type: 'string', description: '说明本轮如何应用措辞观察。points 为空时可省略。' },
         hypotheses: {
           type: 'array',
-          description: '本轮复核后的假设台账。已有 pending 假设时必填；可只传 id + 要改的字段。新假设需要 dimension + claim',
+          description: '每条已有的待验证假设都需返回一次 id 和 status，可继续 pending。新假设传 dimension 和 claim，默认 pending。',
           items: {
             type: 'object',
+            anyOf: [{ required: ['id', 'status'] }, { required: ['dimension', 'claim'] }],
             properties: {
               id: { type: 'string', description: '已有假设的 id；新假设留空' },
               ...comparisonFields,
@@ -641,16 +647,16 @@ export const mcpTools = [
         },
         logEntry: { type: 'string', description: '仅兼容旧调用。传入 points 时忽略，不要再用它写长文或账号总阅读量' },
       },
-      required: ['latestAnalysis', 'points', 'apply'],
+      required: ['latestAnalysis', 'points'],
       additionalProperties: false,
     },
     handler: async (args, { request }) => okText(await request('PUT', '/api/wechat/evolution/analysis', {
-      latestAnalysis: String(args.latestAnalysis ?? ''),
-      days: args.days, basis: args.basis,
+      latestAnalysis: args.latestAnalysis,
+      days: args.days, basis: args.basis, topic: args.topic,
       points: args.points,
-      apply: args.apply == null ? '' : String(args.apply),
+      apply: args.apply,
       hypotheses: args.hypotheses,
-      logEntry: args.logEntry == null ? '' : String(args.logEntry),
+      logEntry: args.logEntry,
     })),
   },
   {
@@ -663,17 +669,20 @@ export const mcpTools = [
         source: { type: 'string', enum: ['rejection', 'repeated'], description: 'rejection=来自拒稿理由；repeated=同一措辞连续出现' },
         sourceNote: { type: 'string', description: '来源说明，例如拒稿标题或近作标题、出现轮次' },
         confidence: { type: 'number', minimum: 0, maximum: 1, description: '提议者的主观评分' },
-        rejectionId: { type: 'string' }, hypothesisId: { type: 'string' },
+        rejectionId: { type: 'string' }, hypothesisId: { type: 'string' }, topic: { type: 'string', description: '仅限独立验证的题材' },
+        days: { type: 'integer', enum: [7,30,90], description: '关联假设的验证天数' },
+        basis: { type: 'string', enum: ['24h','72h'], description: '须与假设的观测时点一致' },
       },
       required: ['text'],
       additionalProperties: false,
     },
     handler: async (args, { request }) => okText(await request('POST', '/api/wechat/evolution/standing-rules', {
-      text: String(args.text ?? ''),
-      source: args.source === 'rejection' ? 'rejection' : 'repeated',
-      sourceNote: args.sourceNote == null ? '' : String(args.sourceNote),
+      text: args.text,
+      source: args.source ?? 'repeated',
+      sourceNote: args.sourceNote,
       confidence: args.confidence,
-      rejectionId: args.rejectionId, hypothesisId: args.hypothesisId,
+      rejectionId: args.rejectionId, hypothesisId: args.hypothesisId, topic: args.topic,
+      days: args.days, basis: args.basis,
       propose: true,
     })),
   },
@@ -685,7 +694,7 @@ export const mcpTools = [
       properties: {
         items: {
           type: 'array',
-          description: '文章特征列表，按 id 或 title 匹配近作',
+          description: '优先按已发表文章 id 更新，每批每篇只提交一次。旧标签只在标题唯一时合并，同名稿须按 id 区分，保留作者已修正的字段。',
           items: {
             type: 'object',
             properties: {
@@ -712,7 +721,7 @@ export const mcpTools = [
   },
   {
     name: 'wechat_save_hypotheses',
-    description: '写入跨轮假设台账。每条包含 dimension（topic / framework / angle / opening / ending / wording）、claim（4-240 字可验证判断）、status（pending / supported / rejected）、evidenceArticleIds、confidence、nextCheckAt。按 id 或同维度同 claim 合并；同一假设只更新状态与证据，不要重复新增。',
+    description: '写入跨轮假设台账。dimension 可用 topic、framework、angle、opening、ending、titleStyle、visual、emphasis 或 wording。claim 用 4 到 240 字写出判断。自动分组按阅读次数中位数比较，只用相对幅度。允许相等时写“不超过”或“不低于”。“不一定更高”等含糊否定不参与验证。指定次数请登记单篇定时预测。每批每条假设只提交一次。按 id 或同维度唯一的同名判断更新，遇到同名记录请指定 id。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -742,7 +751,7 @@ export const mcpTools = [
   },
   {
     name: 'wechat_save_predictions',
-    description: '写稿前登记 24h 或 72h 的单篇阅读预测并固定基准。发布后用 id 和 targetArticleId 关联文章，再看 evaluation。未到期或缺乏快照时保留 pending。evidenceArticleIds 仅记录参考文章。已有预测按 id 更新，相同判断用于另一篇时指定 newRound。',
+    description: '写稿前登记 24h 或 72h 的单篇阅读次数预测并固定基准。核对返回的 baselineReads 和 targetReads，缺少基准无法自动计分且不能事后补写。发布后用 id 和 targetArticleId 关联文章，再看 evaluation。未到期或缺乏快照时保留 pending。evidenceArticleIds 仅记录参考文章。每批每条预测只提交一次。同一判断有多轮时按 id 更新，另一篇沿用同一判断时指定 newRound:true。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -753,14 +762,15 @@ export const mcpTools = [
             properties: {
               id: { type: 'string', description: '已有预测的 id；新预测留空' },
               dimension: { type: 'string', enum: ['topic', 'framework', 'angle', 'opening', 'ending', 'titleStyle', 'visual', 'emphasis'] },
-              claim: { type: 'string', description: '4-240 字可验证判断，需包含维度取值，如「工具更新阅读更高」' },
-              expectedLift: { type: 'number', minimum: 0, maximum: 5, description: '幅度的绝对值，0.2 表示 20%，升降方向写在 claim 中' },
+              claim: { type: 'string', description: '4-240 字，每条只写一个时点和目标，例如「工具更新 24h 阅读高于基准 20%」。允许相等时用「不超过」或「不低于基准 100 次」。不支持含糊否定、「基准的 80%」或绝对次数差。' },
+              operator: { type: 'string', enum: ['gt','gte','lt','lte'], description: '高于、不低于、低于、不高于。登记后不可变。' },
+              expectedLift: { type: 'number', minimum: 0, maximum: 5, description: '相对基准的目标幅度，0.2 表示 20%。定时预测默认读取原文百分比，无百分比取 0。' },
               basis: { type: 'string', enum: ['24h', '72h'], description: '发布后观测时点。也可在 claim 里写明。' },
               baselineReads: { type: 'number', exclusiveMinimum: 0, description: '登记时同一时间口径的阅读中位数。省略时从同口径至少 3 篇的读数计算。' },
-              targetArticleId: { type: 'string', description: '预测对应的本次已发表文章 ID。核实后按 id 补录，空字符串解除关联。' },
+              targetArticleId: { type: 'string', description: '预测对应的本次已发表文章 ID。核实后按 id 补录，空字符串解除关联。conditionIssues 中的旧预测仅允许单独解除关联、人工核对或归档。' },
               newRound: { type: 'boolean', description: '相同判断用于另一篇文章时另建一条预测' },
               status: { type: 'string', enum: ['pending', 'confirmed', 'missed'] },
-              reason: { type: 'string', description: '修改判定时说明依据' },
+              reason: { type: 'string', description: '初次人工判定、改判、退回待验证、更正或解除关联时必须填写本次依据。投稿归属冲突、待审核或已拒稿不能标记命中或未中。' },
               evidenceArticleIds: { type: 'array', items: { type: 'string' } },
               note: { type: 'string', description: '一句话说明这次预测的依据' },
             },

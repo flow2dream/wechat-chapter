@@ -1,7 +1,18 @@
 // 公众号文章数据查询：网页、MCP 和导出共用同一套读取与统计口径。
-import { metricValue as latestMetricValue } from '../src/wechat-metrics.js';
+import { metricSample, metricValue as latestMetricValue } from '../src/wechat-metrics.js';
 import { publicationCutoff, readingPoints, readingRange, readingRangeSummary } from '../src/wechat-range.js';
 export { metricFields, metricValue as latestMetricValue } from '../src/wechat-metrics.js';
+
+// 分批采集或按日整合后，整行的时间和编号不一定属于最终选中的阅读指标。
+export function toEvolutionSnapshot(snapshot) {
+  const metric = metricSample(snapshot.metrics, 'reads');
+  return {
+    snapshotId: snapshot.readSnapshotId ?? snapshot.snapshotId,
+    capturedAt: metric?.measuredAt || snapshot.capturedAt,
+    reads: metric?.value ?? null,
+    readers: latestMetricValue(snapshot.metrics, 'readers'),
+  };
+}
 
 const CHANGE_METRIC_FIELDS = [
   ['reads', '阅读量'],

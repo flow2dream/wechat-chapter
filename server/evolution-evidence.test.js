@@ -109,7 +109,8 @@ test('单篇预测锁定登记基准，未满 24h 暂缓，期满只读取目标
   assert.equal(checked.evaluation.suggestedStatus, 'missed');
   assert.equal(checked.status, 'pending');
   assert.equal(checked.baselineReads, 20);
-  store.resolvePrediction(prediction.id, 'missed');
+  assert.throws(() => store.resolvePrediction(prediction.id, 'missed'), /依据/);
+  store.resolvePrediction(prediction.id, 'missed', '核对 24 小时读数，未到目标');
   assert.equal(read().status, 'missed');
   assert.throws(() => store.savePredictions([{ id: prediction.id, targetArticleId: 'b1' }]), /待验证/);
   assert.equal(store.savePredictions([{ ...spec, newRound: true }]).length, 2);

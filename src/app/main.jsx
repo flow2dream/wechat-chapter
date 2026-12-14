@@ -5,7 +5,7 @@ import frontendMeta from './version.json';
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { installApk } from '@bangnote/apk-install';
-import { FeatureEditor, GroupEvidence, PredictionActions, RuleEvidence, PredictionEvidence, PredictionTarget, ReviewContext, SampleList } from '../EvolutionEvidence.jsx';
+import { confirmOverride, decisionAction, FeatureEditor, GroupEvidence, PredictionActions, RecordWarning, RuleEvidence, RuleOptions, PredictionEvidence, predictionStatus, PredictionTarget, ReviewContext, SampleList } from '../EvolutionEvidence.jsx';
 import { ArticleRecord, Brief, ComparisonEditor, Coverage, ForecastScore, VersionList, useComparison } from '../EvolutionLearning.jsx';
 import { useReadRequest } from '../lib/read-request.js';
 import { clearSessionToken, getSessionToken, resolveApiUrl, setSessionToken } from '../lib/api-base.js';
@@ -144,13 +144,12 @@ const EVOLUTION_SECTIONS = [
   { id: 'log', label: '措辞' },
 ];
 const RULE_SOURCE = { human: '人工', rejection: '拒稿', repeated: '连续出现' };
-const RULE_STATUS = { active: '生效', disabled: '停用', proposed: '待确认' };
+const RULE_STATUS = { review: '待复核', active: '生效', disabled: '停用', proposed: '待确认' };
 const HYPOTHESIS_DIMENSION = { topic: '选题', framework: '框架', angle: '角度', opening: '开篇', ending: '结尾', titleStyle: '标题句式', visual: '配图', emphasis: '强调', wording: '措辞' };
 const HYPOTHESIS_STATUS = { pending: '待验证', supported: '已验证', rejected: '已否定' };
 const PREDICTION_STATUS = { pending: '待验证', confirmed: '命中', missed: '未中' };
 const FEATURE_LABELS = [['topic', '选题'], ['framework', '框架'], ['angle', '角度'], ['opening', '开篇'], ['ending', '结尾'], ['titleStyle', '标题句式'], ['visual', '配图'], ['emphasis', '强调']];
 const DECISION_TYPE_LABEL = { rule: '全局记忆', hypothesis: '假设', feature: '特征' };
-const DECISION_ACTION_LABEL = { auto_active: '自动生效', proposed: '提议待确认', confirmed: '人工确认', override: '人工撤回' };
 const BASIS_LABEL = { '24h': '24 小时', '72h': '72 小时', total: '累计' };
 
 function evolutionRounds(markdown) {
@@ -263,8 +262,10 @@ function EvolutionPage({ active, onOpenArticle, onImage }) {
     try {
       await action();
       if (message) setNotice(message);
+      return true;
     } catch (err) {
       setError(err.message || '操作失败');
+      return false;
     } finally {
       setBusy(false);
     }
@@ -272,11 +273,11 @@ function EvolutionPage({ active, onOpenArticle, onImage }) {
 
   const published = memory?.publishedRecent ?? null;
   const items = published?.items ?? [];
-  const rules = memory?.standingRules ?? [];
-  const comparing = ['cohorts','hypotheses','brief'].includes(section);
-  const comparison = useComparison(api, memory, active && comparing);
+  const comparing = ['cohorts','hypotheses','brief','analysis','rules'].includes(section);
+  const comparison = useComparison(api, memory, active && comparing, section === 'brief');
   const selected = comparing ? comparison.data : memory;
   const cohorts = selected?.cohorts ?? null;
+  const rules = selected?.standingRules ?? [];
   const hypotheses = selected?.hypotheses ?? [];
   const predictions = memory?.predictions ?? [];
   const decisions = memory?.decisions ?? [];
@@ -285,14 +286,14 @@ function EvolutionPage({ active, onOpenArticle, onImage }) {
   const logRounds = useMemo(() => evolutionRounds(memory?.evolutionLog || ''), [memory?.evolutionLog]);
   const baseline = published?.baseline ?? {};
   const windowDays = published?.windowDays || baseline.windowDays || 7;
-  const activeAiDecisions = decisions.filter(decision => decision.actor === 'ai' && !decision.overridden).length;
-  const emptyAll = memory && !published && !rules.length && !analysis && !logRounds.length && !hypotheses.length && !predictions.length && !decisions.length;
+  const activeAiDecisions = decisions.filter(decision => decision.canOverride).length;
+  const emptyAll = memory && !published && !rules.length && !analysis && !logRounds.length && !hypotheses.length && !predictions.length && !memory?.archivedPredictions?.length && !decisions.length;
   const featureOf = item => features.find(feature =>
     item.id ? feature.id === item.id : feature.title === item.title) || {};
   const sectionCount = {
     predictions: memory?.predictionSummary?.pendingCount ?? 0,
     hypotheses: hypotheses.filter(hypothesis => hypothesis.status === 'pending').length,
-    rules: rules.filter(rule => rule.status === 'active').length,
+    rules: rules.filter(rule => rule.applicable).length,
     decisions: activeAiDecisions,
   };
 
@@ -312,19 +313,19 @@ function EvolutionPage({ active, onOpenArticle, onImage }) {
     if (data?.memory) setMemory(data.memory); else await load({ silent: true });
   }, `预测已标记为${PREDICTION_STATUS[status] || status}`);
 
-  const removePrediction = id => run(async () => {
-    const data = await api(`/wechat/evolution/predictions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  const removePrediction = (id, reason) => run(async () => {
+    const data = await api(`/wechat/evolution/predictions/${encodeURIComponent(id)}`, { method: 'DELETE', body: { reason } });
     if (data?.memory) setMemory(data.memory); else await load({ silent: true });
-  }, '已删除这条预测');
+  }, '已归档这条预测');
 
   const patchRule = (id, patch, message) => run(async () => {
     const data = await api(`/wechat/evolution/standing-rules/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch });
-    setMemory(current => ({ ...(current || {}), standingRules: data.standingRules || [] }));
+    setMemory(current => data.memory || ({ ...(current || {}), standingRules: data.standingRules || [] }));
   }, message);
 
   const removeRule = id => window.confirm('确定删除这条全局记忆？删除后无法撤销。') && run(async () => {
     const data = await api(`/wechat/evolution/standing-rules/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    setMemory(current => ({ ...(current || {}), standingRules: data.standingRules || [] }));
+    setMemory(current => data.memory || ({ ...(current || {}), standingRules: data.standingRules || [] }));
   }, '已删除这条记忆');
 
   const addRule = text => run(async () => {
@@ -334,11 +335,11 @@ function EvolutionPage({ active, onOpenArticle, onImage }) {
       method: 'POST',
       body: { text: body, source: 'human' },
     });
-    setMemory(current => ({ ...(current || {}), standingRules: data.standingRules || [] }));
+    setMemory(current => data.memory || ({ ...(current || {}), standingRules: data.standingRules || [] }));
     setRuleText('');
   }, '全局记忆已保存');
 
-  const overrideDecision = id => window.confirm('撤回这条 AI 决策？相应的记忆或标签也会被调整。') && run(async () => {
+  const overrideDecision = id => confirmOverride(decisions, id) && run(async () => {
     const data = await api(`/wechat/evolution/decisions/${encodeURIComponent(id)}/override`, {
       method: 'POST',
       body: { actor: 'human' },
@@ -346,9 +347,9 @@ function EvolutionPage({ active, onOpenArticle, onImage }) {
     if (data?.memory) setMemory(data.memory); else await load({ silent: true });
   }, '已撤回这条 AI 决策');
 
-  const linkPrediction = async (prediction, targetArticleId) => {
+  const linkPrediction = async (prediction, targetArticleId, reason) => {
     const result = await api('/wechat/evolution/predictions', {
-      method: 'PUT', body: { predictions: [{ id: prediction.id, targetArticleId }] },
+      method: 'PUT', body: { predictions: [{ id: prediction.id, targetArticleId, reason }] },
     });
     if (result.memory) setMemory(result.memory);
     else await load({ silent: true });
@@ -393,11 +394,12 @@ function EvolutionPage({ active, onOpenArticle, onImage }) {
     <Retry error={readError} onRetry={() => load()} disabled={busy || loading || Boolean(editingId)} />
   </div>}>
     {loading && !memory && <p className="app-empty"><LoaderCircle size={18} className="spin" /> 正在读取进化记忆…</p>}
-    {emptyAll && <p className="app-empty">还没有进化记忆。完成一次写稿复盘后，可在这里查看近作和验证结果。</p>}
+    <RecordWarning skipped={selected?.skippedRecords ?? memory?.skippedRecords} />
+    {emptyAll && section !== 'rules' && <p className="app-empty">还没有进化记忆。完成一次写稿复盘后，可在这里查看近作和验证结果。</p>}
     {comparing && comparison.controls}
     {selected && !emptyAll && section === 'brief' && <Brief memory={selected} navigate={setSection} />}
     {section === 'cohorts' && <Coverage cohorts={cohorts} />}
-    {section === 'predictions' && <ForecastScore summary={memory?.predictionSummary} />}
+    {section === 'predictions' && <ForecastScore archives={memory?.archivedPredictions} summary={memory?.predictionSummary} />}
     {selected && !emptyAll && section === 'published' ? <>
       <div className="app-evo-baseline">
         <div className="app-evo-baseline-title">近 {windowDays} 天对照基准</div>
@@ -477,7 +479,7 @@ function EvolutionPage({ active, onOpenArticle, onImage }) {
     </> : <p className="app-note">还没有分组统计。为近作添加标签后就能看到分组。</p>) : null}
 
     {selected && !emptyAll && section === 'predictions' ? (predictions.length ? predictions.map(prediction => {
-      const status = prediction.status === 'pending' && prediction.evaluation?.frozenAt && prediction.evaluation.reliable ? prediction.evaluation.suggestedStatus : prediction.status || 'pending';
+      const status = predictionStatus(prediction);
       const pill = status === 'confirmed' ? 'confirmed' : status === 'missed' ? 'missed' : 'pending';
       return <article className="app-evo-card" key={prediction.id}>
         <div className="app-evo-card-head">
@@ -489,7 +491,7 @@ function EvolutionPage({ active, onOpenArticle, onImage }) {
         </div>
         <strong className="app-evo-claim">{prediction.claim}</strong>
         <PredictionEvidence prediction={prediction} items={items} cohorts={cohorts} busy={busy} api={api}
-          onLink={id => run(() => linkPrediction(prediction, id), id ? '已关联预测文章' : '已解除关联')}
+          onLink={(id, reason) => run(() => linkPrediction(prediction, id, reason), id ? '已关联预测文章' : '已解除关联')}
           onAccept={value => resolvePrediction(prediction, value, '按到期快照采纳建议')} />
         <PredictionActions prediction={prediction} busy={busy} resolve={resolvePrediction} remove={removePrediction} />
       </article>;
@@ -515,7 +517,7 @@ function EvolutionPage({ active, onOpenArticle, onImage }) {
       </article>;
     }) : <p className="app-note">还没有假设。下一次复盘时，可按选题和框架提出可验证的假设。</p>) : null}
 
-    {selected && !emptyAll && section === 'rules' ? <>
+    {selected && section === 'rules' ? <>
       <form className="app-evo-inline-form" onSubmit={event => { event.preventDefault(); addRule(ruleText); }}>
         <input value={ruleText} onChange={event => setRuleText(event.target.value)} placeholder="写一条可对照正文的全局记忆…" maxLength={200} />
         <button className="app-chip-btn is-primary" type="submit" disabled={busy || !ruleText.trim()}>添加</button>
@@ -523,18 +525,16 @@ function EvolutionPage({ active, onOpenArticle, onImage }) {
       {rules.length ? rules.map(rule => (
         <article className={`app-evo-card ${rule.status === 'disabled' ? 'is-muted' : ''}`} key={rule.id}>
           <div className="app-evo-card-head">
-            {evolutionPill(rule.status, RULE_STATUS[rule.status] || rule.status)}
-            {rule.autoActive ? <span className="app-evo-pill ai">AI 自动生效</span> : null}
+            {evolutionPill(rule.status, rule.status === 'active' && !rule.applicable ? '仅供参考' : RULE_STATUS[rule.status] || rule.status)}
+            {rule.autoActive && rule.applicable ? <span className="app-evo-pill ai">AI 自动生效</span> : null}
             <RuleEvidence rule={rule} />{rule.promotedBy === 'agent' && rule.status === 'proposed' ? <span className="app-evo-pill ai">AI 提议 {Math.round((rule.confidence ?? 0) * 100)}%</span> : null}
             <span className="app-evo-card-meta">{RULE_SOURCE[rule.source] || '人工'}</span>
           </div>
           <strong className="app-evo-claim">{rule.text}</strong>
           {rule.sourceNote ? <p className="app-evo-sub">{rule.sourceNote}</p> : null}
           <div className="app-evo-actions">
-            {rule.status === 'proposed' ? <button className="app-chip-btn is-primary" type="button" disabled={busy} onClick={() => patchRule(rule.id, { status: 'active' }, '这条记忆已生效')}>确认生效</button> : null}
-            {rule.status === 'active' ? <button className="app-chip-btn" type="button" disabled={busy} onClick={() => patchRule(rule.id, { status: 'disabled' }, '已停用')}>停用</button> : null}
-            {rule.status === 'disabled' ? <button className="app-chip-btn" type="button" disabled={busy} onClick={() => patchRule(rule.id, { status: 'active' }, '已重新生效')}>启用</button> : null}
-            {rule.autoActive && rule.status === 'active' && rule.decisionId ? <button className="app-chip-btn is-ghost" type="button" disabled={busy} onClick={() => overrideDecision(rule.decisionId)}>撤回 AI 决策</button> : null}
+            <RuleOptions rule={rule} hypotheses={hypotheses} cohorts={cohorts} patch={patchRule} busy={busy} className="app-chip-btn" />
+            {rule.autoActive && decisions.some(d => d.canOverride && d.id === rule.decisionId && d.target.id === rule.id) ? <button className="app-chip-btn is-ghost" type="button" disabled={busy} onClick={() => overrideDecision(rule.decisionId)}>撤回 AI 决策</button> : null}
             <button className="app-chip-btn is-ghost" type="button" disabled={busy} onClick={() => removeRule(rule.id)}>删除</button>
           </div>
         </article>
@@ -546,20 +546,20 @@ function EvolutionPage({ active, onOpenArticle, onImage }) {
         <div className="app-evo-card-head">
           {evolutionPill(decision.actor === 'ai' ? 'ai' : 'human', decision.actor === 'ai' ? 'AI' : '人工')}
           <span className="app-evo-pill">{DECISION_TYPE_LABEL[decision.type] || decision.type || '决策'}</span>
-          <span className="app-evo-card-meta">{DECISION_ACTION_LABEL[decision.action] || decision.action}</span>
+          <span className="app-evo-card-meta">{decisionAction(decision)}</span>
         </div>
         <p className="app-evo-sub">{decision.summary}</p>
         {decision.evidence && Object.keys(decision.evidence).length ? <p className="app-evo-sub">
           {Object.entries(decision.evidence).map(([key, value]) => `${key}: ${Array.isArray(value) ? `${value.length} 轮` : String(value)}`).join(' · ')}
         </p> : null}
         <div className="app-evo-actions">
-          {decision.actor === 'ai' && !decision.overridden ? <button className="app-chip-btn is-danger" type="button" disabled={busy} onClick={() => overrideDecision(decision.id)}>撤回</button> : null}
+          {decision.canOverride ? <button className="app-chip-btn is-danger" type="button" disabled={busy} onClick={() => overrideDecision(decision.id)}>撤回</button> : null}
           <span className="app-evo-card-meta">{decision.createdAt ? formatWhen(decision.createdAt) : ''}</span>
         </div>
       </article>
     )) : <p className="app-note">这里记录 AI 提议、人工确认和撤回。新提议需要你确认后才会生效。</p>) : null}
 
-    {section === 'analysis' && <ReviewContext comparison={memory?.reviewComparison} />}
+    {section === 'analysis' && <ReviewContext comparison={selected?.reviewComparison} />}
     {section === 'analysis' && <VersionList reviews={memory?.reviews} api={api} />}
     {selected && !emptyAll && section === 'analysis' ? (analysis
       ? <div className="app-evo-round"><Markdown text={analysis} onImage={onImage} /></div>
