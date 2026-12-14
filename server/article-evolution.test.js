@@ -946,7 +946,10 @@ test('假设研判识别否定语义，不会把「没有提升」判成 support
     const negated = memory.hypotheses.find(item => item.claim.includes('工具更新'));
     const downward = memory.hypotheses.find(item => item.claim.includes('案例复盘'));
     assert.equal(negated.cohortEvidence.lift > 0, true);
-    assert.equal(negated.cohortEvidence.suggestedStatus, 'rejected');
+    assert.equal(negated.cohortEvidence.suggestedStatus, 'pending');
+    assert.equal(negated.cohortEvidence.blocker, 'condition');
+    assert.equal(negated.cohortEvidence.reliable, false);
+    assert.equal(negated.track.support + negated.track.against, 0);
     assert.equal(downward.cohortEvidence.lift < 0, true);
     assert.equal(downward.cohortEvidence.suggestedStatus, 'supported');
   } finally {

@@ -10,7 +10,7 @@ import { store } from './store.js';
 import { createLogger } from './app-logger.js';
 import { MAX_ITEMS, validateWechatSyncPayload } from './wechat-sync.js';
 import { backupDatabase, exportFilename } from './backup.js';
-import { listWechatArticles, wechatOverview, dailyTrend, wechatArticleDetail, wechatDump, latestMetricValue, toArticleCard } from './wechat-data.js';
+import { listWechatArticles, wechatOverview, dailyTrend, wechatArticleDetail, wechatDump, toEvolutionSnapshot, toArticleCard } from './wechat-data.js';
 import { createMcpHttpHandler } from './mcp-http.js';
 import { mcpTools } from './mcp-tools.js';
 import { WechatPublisher } from './wechat-publisher.js';
@@ -37,7 +37,7 @@ import {
   requestWantsSecureCookie,
 } from './app-auth.js';
 import { dataKeyStatus } from './data-key.js';
-import { createArticleEvolutionStore, analyzeWording } from './article-evolution.js';
+import { createArticleEvolutionStore, analyzeWording, isPendingPrediction } from './article-evolution.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -85,15 +85,10 @@ const apiBase = `http://127.0.0.1:${port}`;
 const publicBase = String(process.env.PUBLIC_BASE_URL || apiBase).replace(/\/$/, '');
 const dataDir = resolve(process.env.DATA_DIR ?? 'data');
 const appFrontend = createAppFrontendService({ dataDir, logger });
-const toEvolutionSnapshot = snapshot => ({
-  snapshotId: snapshot.snapshotId,
-  capturedAt: snapshot.capturedAt,
-  reads: latestMetricValue(snapshot.metrics, 'reads'),
-  readers: latestMetricValue(snapshot.metrics, 'readers'),
-});
 const articleEvolution = createArticleEvolutionStore(dataDir, {
   listSubmissions: () => store.evolutionSubmissions(),
   getSubmission: id => store.getWechatSubmission(id),
+  listPublishedTitles: () => store.wechatContentRecords({ pageType: 'published' }),
   getPublished: id => {
     const row = store.wechatContentById(id);
     return row?.pageType === 'published' ? toArticleCard(row) : null;
@@ -105,7 +100,7 @@ const articleEvolution = createArticleEvolutionStore(dataDir, {
     limit,
   }),
   // 发布后 24h / 72h 归一化阅读：用采集快照里最接近目标时刻的一条。
-  listSnapshots: (id, { limit = 200 } = {}) => store.wechatContentSnapshots(id, { limit }).map(toEvolutionSnapshot),
+  listSnapshots: (id, { windows }) => store.wechatEvolutionSnapshots([id], windows).get(id).map(toEvolutionSnapshot),
   // 批量取快照，避免 GET 进化记忆时逐篇查询。
   listSnapshotsBatch: (ids, { windows }) => {
     const batches = store.wechatEvolutionSnapshots(ids, windows);
@@ -180,7 +175,7 @@ const collectScheduler = createCollectionScheduler({
 });
 // 每天凌晨把采集快照按天折叠成一条，防止按小时采集让快照表无限膨胀。
 const compactScheduler = createDailyCompactionScheduler({
-  compact: options => store.compactWechatSnapshots(options),
+  compact: options => store.compactWechatSnapshots({ ...options, frozen: articleEvolution.frozenObservations() }),
   hour: process.env.WECHAT_COMPACT_HOUR ?? 0,
   minute: process.env.WECHAT_COMPACT_MINUTE ?? 10,
   logger,
@@ -701,12 +696,28 @@ app.get('/api/wechat/evolution/events', (request, response) => {
 
 app.get('/api/wechat/evolution', (request, response) => {
   const { days, basis, topic } = request.query;
-  const memory = articleEvolution.getMemory({ days, basis, topic: String(topic || '').slice(0, 60) });
+  let memory;
+  try { memory = articleEvolution.getMemory({ days, basis, topic: String(topic || '').slice(0, 60) }); }
+  catch (error) {
+    if (error.code !== 'INVALID_EVOLUTION') throw error;
+    return response.status(400).json({ error: error.message, code: error.code });
+  }
   const scope = collectScheduler.status().days;
-  memory.cohorts.collectionWarning = scope && scope < 4 ? `采集范围为最近 ${scope} 个自然日，可能覆盖不到 72 小时。` : '';
+  if (scope && scope < 4) memory.cohorts.collectionWarning += `采集范围为最近 ${scope} 个自然日，可能覆盖不到 72 小时。`;
   if (request.query.view === 'brief') return response.json({ advice: memory.advice, predictionSummary: memory.predictionSummary,
-    standingRules: memory.standingRules.filter(rule => rule.status === 'active'), windows: memory.cohorts.windows,
-    tasks: memory.predictions.filter(p => p.status === 'pending' && !p.evaluation.frozenAt && p.submission?.status !== 'rejected')
+    standingRules: memory.standingRules.filter(rule => rule.applicable),
+    reviewRules: memory.standingRules.filter(rule => rule.status === 'review' && !rule.outOfScope).map(({ id, text, topic, reviewReason }) => ({ id, text, topic, reviewReason })),
+    windows: memory.cohorts.windows, days: memory.cohorts.days, requestedDays: memory.cohorts.requestedDays, basis: memory.cohorts.basis,
+    basisCount: memory.cohorts.basisCount, baseline: memory.cohorts.dimensions.topic.baseline, incompleteList: memory.cohorts.incompleteList,
+    truncated: memory.cohorts.truncated, limitReached: memory.cohorts.limitReached, incompleteBases: memory.cohorts.incompleteBases,
+    collectionWarning: memory.cohorts.collectionWarning,
+    skippedRecords: memory.skippedRecords,
+    bindingIssues: memory.predictions.filter(p => p.evaluation.invalidBinding).map(p => ({ id: p.id, reason: p.evaluation.reason })),
+    conditionIssues: memory.predictions.filter(p => p.basis && p.evaluation.blocker === 'condition')
+      .map(p => ({ id: p.id, basis: p.basis, reason: p.evaluation.reason })),
+    observationIssues: memory.predictions.filter(p => p.evaluation.observationConflict)
+      .map(p => ({ id: p.id, articleId: p.targetArticleId, basis: p.basis, reason: p.evaluation.reason })),
+    tasks: memory.predictions.filter(isPendingPrediction)
       .map(p => ({ id: p.id, taskId: p.submission?.taskId ?? p.taskId, claim: p.claim, submission: p.submission, evaluation: p.evaluation })) });
   return response.json(memory);
 });
@@ -734,7 +745,7 @@ app.put('/api/wechat/evolution/published-recent', (request, response) => {
 app.put('/api/wechat/evolution/latest-analysis', (request, response) => {
   try {
     const markdown = request.body?.markdown ?? request.body?.latestAnalysis ?? '';
-    const result = articleEvolution.saveLatestAnalysis(markdown);
+    const result = articleEvolution.saveLatestAnalysis(markdown, { requireReview: true, days: request.body?.days, basis: request.body?.basis });
     return response.json({ ok: true, ...result });
   } catch (error) {
     return response.status(400).json({ error: error.message, code: error.code ?? '' });
@@ -754,7 +765,7 @@ app.post('/api/wechat/evolution/log', (request, response) => {
 app.put('/api/wechat/evolution/analysis', (request, response) => {
   try {
     const result = articleEvolution.saveAnalysisBundle({
-      days: request.body?.days, basis: request.body?.basis,
+      days: request.body?.days, basis: request.body?.basis, topic: request.body?.topic,
       latestAnalysis: request.body?.latestAnalysis ?? request.body?.markdown ?? '',
       logEntry: request.body?.logEntry ?? '',
       points: request.body?.points,
@@ -769,8 +780,8 @@ app.put('/api/wechat/evolution/analysis', (request, response) => {
 
 app.post('/api/wechat/evolution/standing-rules', (request, response) => {
   try {
-    const rule = articleEvolution.addStandingRule(request.body ?? {});
-    return response.status(201).json({ ok: true, rule, standingRules: articleEvolution.getMemory().standingRules });
+    const { result: rule, memory } = articleEvolution.withMemory.addStandingRule(request.body ?? {});
+    return response.status(201).json({ ok: true, rule, standingRules: memory.standingRules, memory });
   } catch (error) {
     return response.status(400).json({ error: error.message, code: error.code ?? '' });
   }
@@ -778,8 +789,8 @@ app.post('/api/wechat/evolution/standing-rules', (request, response) => {
 
 app.patch('/api/wechat/evolution/standing-rules/:id', (request, response) => {
   try {
-    const rule = articleEvolution.updateStandingRule(request.params.id, request.body ?? {}, request.body?.actor);
-    return response.json({ ok: true, rule, standingRules: articleEvolution.getMemory().standingRules });
+    const { result: rule, memory } = articleEvolution.withMemory.updateStandingRule(request.params.id, request.body ?? {}, request.body?.actor);
+    return response.json({ ok: true, rule, standingRules: memory.standingRules, memory });
   } catch (error) {
     const status = error.code === 'STANDING_RULE_NOT_FOUND' ? 404 : 400;
     return response.status(status).json({ error: error.message, code: error.code ?? '' });
@@ -788,8 +799,8 @@ app.patch('/api/wechat/evolution/standing-rules/:id', (request, response) => {
 
 app.delete('/api/wechat/evolution/standing-rules/:id', (request, response) => {
   try {
-    const result = articleEvolution.deleteStandingRule(request.params.id, request.body?.actor);
-    return response.json({ ok: true, ...result, standingRules: articleEvolution.getMemory().standingRules });
+    const { result, memory } = articleEvolution.withMemory.deleteStandingRule(request.params.id, request.body?.actor);
+    return response.json({ ok: true, ...result, standingRules: memory.standingRules, memory });
   } catch (error) {
     const status = error.code === 'STANDING_RULE_NOT_FOUND' ? 404 : 400;
     return response.status(status).json({ error: error.message, code: error.code ?? '' });
@@ -810,8 +821,9 @@ app.post('/api/wechat/evolution/decisions/:id/override', (request, response) => 
 // 结构化特征：手写纠正 note 解析，或由 Agent 批量写入。
 app.put('/api/wechat/evolution/features', (request, response) => {
   try {
-    const features = articleEvolution.saveArticleFeatures(request.body?.items ?? request.body?.features, request.body?.actor === 'agent' ? 'agent' : 'manual');
-    return response.json({ ok: true, features, memory: articleEvolution.getMemory() });
+    const { result: features, memory } = articleEvolution.withMemory.saveArticleFeatures(
+      request.body?.items ?? request.body?.features, request.body?.actor === 'agent' ? 'agent' : 'manual');
+    return response.json({ ok: true, features, memory });
   } catch (error) {
     return response.status(400).json({ error: error.message, code: error.code ?? '' });
   }
@@ -820,9 +832,8 @@ app.put('/api/wechat/evolution/features', (request, response) => {
 // 假设台账：按 id 或同维度同 claim 合并。
 app.put('/api/wechat/evolution/hypotheses', (request, response) => {
   try {
-    articleEvolution.saveHypotheses(request.body?.hypotheses ?? request.body?.items);
     // 回带 cohortEvidence：前端整表替换后仍能展示 AI 研判。
-    const memory = articleEvolution.getMemory();
+    const { memory } = articleEvolution.withMemory.saveHypotheses(request.body?.hypotheses ?? request.body?.items);
     return response.json({ ok: true, hypotheses: memory.hypotheses, aiSuggestions: memory.aiSuggestions, memory });
   } catch (error) {
     const status = error.code === 'HYPOTHESIS_NOT_FOUND' ? 404 : 400;
@@ -832,19 +843,20 @@ app.put('/api/wechat/evolution/hypotheses', (request, response) => {
 
 app.delete('/api/wechat/evolution/hypotheses/:id', (request, response) => {
   try {
-    const result = articleEvolution.deleteHypothesis(request.params.id);
-    return response.json({ ok: true, ...result });
+    const { result, memory } = articleEvolution.withMemory.deleteHypothesis(request.params.id);
+    return response.json({ ok: true, ...result, memory });
   } catch (error) {
     const status = error.code === 'HYPOTHESIS_NOT_FOUND' ? 404 : 400;
     return response.status(status).json({ error: error.message, code: error.code ?? '' });
   }
 });
 
-// 写前预测：写稿前登记，发布后按 cohort 判定命中/未中。
+// 写前预测：写稿前登记，发布后按指定文章和观测时点复核。
 app.put('/api/wechat/evolution/predictions', (request, response) => {
   try {
-    const predictions = articleEvolution.savePredictions(request.body?.predictions ?? request.body?.items, request.body?.actor === 'agent' ? 'agent' : 'human');
-    return response.json({ ok: true, predictions, memory: articleEvolution.getMemory() });
+    const { result: predictions, memory } = articleEvolution.withMemory.savePredictions(
+      request.body?.predictions ?? request.body?.items, request.body?.actor === 'agent' ? 'agent' : 'human');
+    return response.json({ ok: true, predictions, memory });
   } catch (error) {
     return response.status(400).json({ error: error.message, code: error.code ?? '' });
   }
@@ -852,8 +864,8 @@ app.put('/api/wechat/evolution/predictions', (request, response) => {
 
 app.post('/api/wechat/evolution/predictions/:id/resolve', (request, response) => {
   try {
-    const prediction = articleEvolution.resolvePrediction(request.params.id, request.body?.status, request.body?.reason);
-    return response.json({ ok: true, prediction, memory: articleEvolution.getMemory() });
+    const { result: prediction, memory } = articleEvolution.withMemory.resolvePrediction(request.params.id, request.body?.status, request.body?.reason);
+    return response.json({ ok: true, prediction, memory });
   } catch (error) {
     const status = error.code === 'PREDICTION_NOT_FOUND' ? 404 : 400;
     return response.status(status).json({ error: error.message, code: error.code ?? '' });
@@ -862,8 +874,8 @@ app.post('/api/wechat/evolution/predictions/:id/resolve', (request, response) =>
 
 app.delete('/api/wechat/evolution/predictions/:id', (request, response) => {
   try {
-    const result = articleEvolution.deletePrediction(request.params.id);
-    return response.json({ ok: true, ...result, memory: articleEvolution.getMemory() });
+    const { result, memory } = articleEvolution.withMemory.deletePrediction(request.params.id, request.body?.reason);
+    return response.json({ ok: true, ...result, memory });
   } catch (error) {
     const status = error.code === 'PREDICTION_NOT_FOUND' ? 404 : 400;
     return response.status(status).json({ error: error.message, code: error.code ?? '' });
@@ -1366,7 +1378,7 @@ app.get('/api/mcp', (_request, response) => {
     authRequired,
     name: 'wechat-data',
     version: serviceVersion,
-    instructions: '读取已采集的微信公众号文章数据，并可把文章提交到网页待审核队列；用户通过后才写入公众号草稿箱，不发布、不群发。写稿前必须先 wechat_get_skill 拉取最新约定（失败则停写），再 wechat_list_rejected_feedback / wechat_get_evolution_memory。全局记忆只遵守 standingRules 里 status=active 的条目，提议用 wechat_propose_standing_rule，不能直接生效。可用 wechat_update_submission / wechat_delete_submission 修改或删除 pending 投稿。',
+    instructions: '读取已采集的微信公众号文章数据，并可把文章提交到网页待审核队列。用户通过后才写入公众号草稿箱，不发布、不群发。写稿前必须先 wechat_get_skill 拉取最新约定（失败则停写），再 wechat_list_rejected_feedback / wechat_get_evolution_memory。按当前选题查询，只遵守 applicable=true 的作者偏好，数据策略仅供同题材参考。提议用 wechat_propose_standing_rule，不能直接生效。可用 wechat_update_submission / wechat_delete_submission 修改或删除 pending 投稿。',
     recommended: 'http',
     transports: {
       http: { url: httpUrl, type: 'streamable-http' },

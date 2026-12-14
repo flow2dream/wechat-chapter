@@ -1,7 +1,8 @@
 import { aggregateWechatDays } from './wechat-daily.js';
 import { shanghaiDay } from '../src/wechat-range.js';
 import { isWechatArticleTitle } from './wechat-content-filter.js';
-import { collectMetricChanges, latestMetricValue } from './wechat-data.js';
+import { collectMetricChanges, toEvolutionSnapshot } from './wechat-data.js';
+import { matchSnapshot, snapshotOrderKey } from './evolution-evidence.js';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -154,6 +155,75 @@ function mergeWechatContent(previous, incoming) {
   next.capturedAt = isNewer ? incoming.capturedAt : previous.capturedAt;
   if (previous.pageType === 'published' && incoming.pageType === 'analytics') next.pageType = 'published';
   return next;
+}
+
+function snapshotReading(row, data = JSON.parse(row.data)) {
+  const { metrics, readSnapshotId } = data;
+  return { ...toEvolutionSnapshot({ metrics, readSnapshotId, capturedAt: row.captured_at, snapshotId: row.id }), metrics };
+}
+
+function checkpointReading(row) {
+  return snapshotReading(row, { metrics: JSON.parse(row.metrics) });
+}
+
+// 只合并有一致读数的自然日。先跨日、跨整理批次核对同刻读数，再从将被替换的样本中选取原始观测。
+function planSnapshotCompaction(contentId, byDay, cutoffDay, publishedAt, pinned, checkpoints, frozen) {
+  const eligible = (day, rows) => day < cutoffDay && rows.length > 1;
+  if (![...byDay].some(([day, rows]) => eligible(day, rows))) return [];
+  const buckets = [], publicationTimes = new Set();
+  const values = new Map(), conflicts = new Set();
+  // 最佳采样点可能已换成更接近目标的补采值。冻结成绩仅用于检测迟到的更正，不参与重新选样。
+  const originalTimes = new Map();
+  for (const row of frozen) {
+    const time = Date.parse(row.capturedAt);
+    if (row.snapshotId != null && row.snapshotId !== '') originalTimes.set(row.snapshotId, time);
+    check({ capturedAt: row.capturedAt, reads: row.actualReads });
+  }
+  function check({ capturedAt, reads, snapshotId }) {
+    if (reads == null) return;
+    const time = Date.parse(capturedAt);
+    if ((values.has(time) && values.get(time) !== reads)
+      || (originalTimes.has(snapshotId) && originalTimes.get(snapshotId) !== time)) conflicts.add(time);
+    values.set(time, reads);
+  }
+  for (const sample of pinned) check(sample);
+  // 只有历史多条记录可以折叠，但单条和近期批次也可能带来旧时刻的补采。
+  for (const [day, rows] of byDay) {
+    const bucket = eligible(day, rows) ? [] : null;
+    for (const row of rows) {
+      const data = JSON.parse(row.data);
+      const sample = snapshotReading(row, data);
+      check(sample);
+      const time = typeof data.publishedAt === 'string' ? Date.parse(data.publishedAt) : NaN;
+      if (Number.isFinite(time)) publicationTimes.add(time);
+      if (bucket) bucket.push({ row, entry: { ...data, capturedAt: row.captured_at }, sample });
+    }
+    if (bucket) buckets.push(bucket);
+  }
+  if (typeof publishedAt !== 'string' || !Number.isFinite(Date.parse(publishedAt))) {
+    publishedAt = publicationTimes.size === 1 ? new Date([...publicationTimes][0]).toISOString() : null;
+  }
+  // 每个时点只有一个固定位置。原观测有争议时，保留该位置及相同窗口内的新原始读数。
+  const disputed = new Set(pinned.filter(s => conflicts.has(Date.parse(s.capturedAt))).map(s => s.hours));
+  const safe = buckets.filter(bucket => !bucket.some(({ sample }) => {
+    if (sample.reads == null) return false;
+    if (!publishedAt || conflicts.has(Date.parse(sample.capturedAt))) return true;
+    for (const hours of disputed) {
+      if (matchSnapshot([sample], publishedAt, `${hours}h`, Infinity)?.precise) return true;
+    }
+    return false;
+  }));
+  if (!safe.length) return [];
+  const candidates = [...pinned, ...safe.flatMap(bucket => bucket.map(item => item.sample))];
+  // 旧版本按批次时间保存的偏差可能有误。和实时查询一样，按阅读实测时间、偏差和原始编号重新排序。
+  for (const hours of [24, 72]) {
+    if (disputed.has(hours)) continue;
+    const best = matchSnapshot(candidates, publishedAt, `${hours}h`, Infinity);
+    if (!best?.precise) continue;
+    const source = candidates.find(s => s.snapshotId === best.snapshotId && s.capturedAt === best.capturedAt && s.reads === best.value);
+    checkpoints.push([contentId, hours, best.capturedAt, best.diff, best.snapshotId, JSON.stringify(source.metrics)]);
+  }
+  return safe;
 }
 
 export const store = {
@@ -501,7 +571,7 @@ export const store = {
    * 把当天其余快照的指标合并进来后淘汰。天级趋势本来就只取每天最后一条，整合后口径不变；
    * 已是每天一条的历史不会被再次改动（幂等）。cutoff 默认是今天，即只整合今天之前的历史。
    */
-  compactWechatSnapshots({ before = null, timeZone = snapshotTimeZone } = {}) {
+  compactWechatSnapshots({ before = null, timeZone = snapshotTimeZone, frozen = [] } = {}) {
     const cutoffDay = snapshotLocalDay(before ?? new Date(), timeZone);
     if (!cutoffDay) return { scanned: 0, kept: 0, deleted: 0, days: 0, cutoffDay: null };
     const rows = db.prepare(`SELECT id, content_id, data, captured_at
@@ -509,7 +579,7 @@ export const store = {
     const byContent = new Map();
     for (const row of rows) {
       const day = snapshotLocalDay(row.captured_at, timeZone);
-      if (!day || day >= cutoffDay) continue;
+      if (!day) continue;
       const byDay = byContent.get(row.content_id) ?? new Map();
       const bucket = byDay.get(day) ?? [];
       bucket.push(row);
@@ -521,26 +591,33 @@ export const store = {
     const checkpoints = [];
     let kept = 0;
     let days = 0;
-    for (const byDay of byContent.values()) {
-      for (const bucket of byDay.values()) {
-        if (bucket.length < 2) continue;
-        let merged = null;
-        for (const row of bucket) {
-          const entry = { ...JSON.parse(row.data), capturedAt: row.captured_at };
-          // 折叠前提取原始样本。只存真实阅读次数，绝不把日末合并值回填到目标时间。
-          const age = Date.parse(row.captured_at) - Date.parse(entry.publishedAt);
-          if (Number.isFinite(age) && latestMetricValue(entry.metrics, 'reads') != null) {
-            for (const hours of [24, 72]) {
-              const diff = Math.abs(age - hours * 3600000);
-              if (diff <= 3600000) checkpoints.push([row.content_id, hours, row.captured_at, diff, row.id, JSON.stringify(entry.metrics)]);
-            }
-          }
-          merged = merged ? mergeWechatContent(merged, entry) : entry;
-        }
-        const keeper = bucket[bucket.length - 1];
+    const published = new Map(db.prepare(`SELECT id, json_extract(data,'$.publishedAt') AS publishedAt FROM wechat_contents`)
+      .all().map(row => [row.id, row.publishedAt]));
+    const pins = new Map();
+    const results = new Map();
+    for (const row of frozen) {
+      if (!row?.reliable || !row.targetArticleId || !Number.isFinite(row.actualReads) || row.actualReads < 0 || !Number.isFinite(Date.parse(row.capturedAt))) continue;
+      if (!results.has(row.targetArticleId)) results.set(row.targetArticleId, []);
+      results.get(row.targetArticleId).push(row);
+    }
+    for (const row of db.prepare('SELECT content_id, hours, captured_at, snapshot_id AS id, metrics FROM wechat_evolution_checkpoints').iterate()) {
+      if (!pins.has(row.content_id)) pins.set(row.content_id, []);
+      pins.get(row.content_id).push({ ...checkpointReading(row), hours: row.hours });
+    }
+    for (const [id, byDay] of byContent) {
+      const buckets = planSnapshotCompaction(id, byDay, cutoffDay, published.get(id), pins.get(id) || [], checkpoints, results.get(id) || []);
+      for (const bucket of buckets) {
+        const merged = bucket.map(item => item.entry).reduce(mergeWechatContent);
+        const keeper = bucket.at(-1).row;
         const { capturedAt, ...payload } = merged;
+        // 日末可能只采到点赞。合并值仍归到实际提供阅读次数的原始快照。
+        const reading = toEvolutionSnapshot(merged);
+        const sources = bucket.map(item => item.sample)
+          .filter(s => s.reads != null && s.capturedAt === reading.capturedAt && s.reads === reading.reads)
+          .sort((a,b) => snapshotOrderKey(a) < snapshotOrderKey(b) ? -1 : snapshotOrderKey(a) > snapshotOrderKey(b) ? 1 : 0);
+        payload.readSnapshotId = sources[0]?.snapshotId;
         updates.push({ id: keeper.id, data: JSON.stringify(payload), capturedAt: capturedAt ?? keeper.captured_at });
-        for (const row of bucket.slice(0, -1)) drop.push(row.id);
+        for (const { row } of bucket.slice(0, -1)) drop.push(row.id);
         kept += 1;
         days += 1;
       }
@@ -550,8 +627,7 @@ export const store = {
     const remove = db.prepare('DELETE FROM wechat_content_snapshots WHERE id = ?');
     const pin = db.prepare(`INSERT INTO wechat_evolution_checkpoints(content_id,hours,captured_at,deviation_ms,snapshot_id,metrics)
       VALUES (?,?,?,?,?,?) ON CONFLICT(content_id,hours) DO UPDATE SET captured_at=excluded.captured_at,
-      deviation_ms=excluded.deviation_ms, snapshot_id=excluded.snapshot_id, metrics=excluded.metrics
-      WHERE excluded.deviation_ms < deviation_ms OR (excluded.deviation_ms = deviation_ms AND excluded.captured_at > captured_at)`);
+      deviation_ms=excluded.deviation_ms, snapshot_id=excluded.snapshot_id, metrics=excluded.metrics`);
     db.exec('BEGIN IMMEDIATE');
     try {
       for (const sample of checkpoints) pin.run(...sample);
@@ -580,28 +656,38 @@ export const store = {
       .all(contentId, safeLimit)
       .map(row => ({ ...JSON.parse(row.data), capturedAt: row.captured_at, createdAt: row.created_at }));
   },
-  // 按发布后的观测窗口走 (content_id, captured_at) 索引，避免高频采集挤掉早期快照。
+  // 每篇只走一次 content_id 索引。批次时间可能在窗口外，必须按对应阅读指标的实测时间筛选。
   wechatEvolutionSnapshots(ids, windows) {
     const batches = new Map(ids.map(id => [id, []]));
-    if (!windows.length) return batches;
-    const ranges = windows.map(() => '(?, ?, ?)').join(',');
-    const query = db.prepare(`WITH ranges(content_id, first_at, last_at) AS (VALUES ${ranges})
-      SELECT s.content_id, s.captured_at, s.data, s.id FROM ranges r
-      JOIN wechat_content_snapshots s ON s.content_id = r.content_id
-        AND s.captured_at BETWEEN r.first_at AND r.last_at
-      ORDER BY s.content_id, s.captured_at, s.created_at DESC, s.id DESC`);
-    const args = windows.flatMap(({ id, start, end }) => [id, start, end]);
-    const pins = db.prepare(`WITH ranges(content_id, first_at, last_at) AS (VALUES ${ranges})
-      SELECT c.* FROM ranges r JOIN wechat_evolution_checkpoints c ON c.content_id=r.content_id
-        AND c.captured_at BETWEEN r.first_at AND r.last_at`);
-    const seen = new Set();
-    for (const row of pins.iterate(...args)) {
-      seen.add(row.snapshot_id);
-      batches.get(row.content_id).push({ capturedAt: row.captured_at, metrics: JSON.parse(row.metrics), snapshotId: row.snapshot_id });
+    const ranges = new Map();
+    for (const { id, start, end } of windows) {
+      if (!batches.has(id)) continue;
+      if (!ranges.has(id)) ranges.set(id, []);
+      ranges.get(id).push([Date.parse(start), Date.parse(end)]);
     }
-    for (const row of query.iterate(...args)) {
-      if (!seen.has(row.id)) batches.get(row.content_id).push({ capturedAt: row.captured_at, metrics: JSON.parse(row.data).metrics, snapshotId: row.id });
+    if (!ranges.size) return batches;
+    const args = JSON.stringify([...ranges.keys()]);
+    const pins = db.prepare(`SELECT content_id, captured_at, snapshot_id AS id, metrics FROM wechat_evolution_checkpoints
+      WHERE content_id IN (SELECT value FROM json_each(?)) ORDER BY content_id, hours`);
+    const query = db.prepare(`SELECT content_id, captured_at, data, id FROM wechat_content_snapshots
+      WHERE content_id IN (SELECT value FROM json_each(?)) ORDER BY content_id, captured_at DESC`);
+    const seen = new Set(), saved = new Set();
+    function add(id, { capturedAt, snapshotId, metrics, reads }, pinned, compacted) {
+      const time = Date.parse(capturedAt);
+      if (reads == null || !ranges.get(id).some(([start, end]) => time >= start && time <= end)) return;
+      const observation = JSON.stringify([id, time, reads]);
+      const key = JSON.stringify([snapshotId, observation]);
+      if (seen.has(key) || (compacted && saved.has(observation))) return;
+      if (pinned) saved.add(observation);
+      seen.add(key);
+      batches.get(id).push({ capturedAt, metrics, snapshotId });
     }
+    for (const row of pins.iterate(args)) add(row.content_id, checkpointReading(row), true, false);
+    for (const row of query.iterate(args)) {
+      const data = JSON.parse(row.data);
+      add(row.content_id, snapshotReading(row, data), false, Boolean(data.readSnapshotId));
+    }
+    for (const list of batches.values()) list.sort((a,b) => Date.parse(a.capturedAt) - Date.parse(b.capturedAt));
     return batches;
   },
   // 批量版：一次查回多个文章的快照，避免进化记忆按篇调用造成的 N+1。

@@ -108,12 +108,14 @@
 .learn-article { margin: 0; max-width: 100%; font-size: 12px; }
 .learn-article[open] { flex-basis: 100%; }
 .learn-trend progress { flex: 1 0 65px; }
-.learn-more select, .learn-more input, .learn-filters select, .learn-brief select {
+.learn-more select, .learn-more input, .learn-filters select, .learn-brief select, .memory-link input, .evolution-rule-actions select, .app-evo-actions select {
   max-width: 100%; min-width: 0; width: auto; font: inherit; color: inherit;
   border: 1px solid var(--line,#d9e1e7); background: var(--card, #fff); border-radius: 7px;
   padding: 6px 10px; min-height: 34px;
 }
-.learn-more input[type=search] { flex: 1 1 150px; }
+.memory-link input, .learn-more input[type=search] { flex: 1 1 150px; }
+.memory-evidence details, .learn-more details { min-width: 0; overflow-wrap: anywhere; }
+.memory-evidence summary, .learn-more details > summary { cursor: pointer; }
 .learn-filters select, .learn-brief select { cursor: pointer; }
 @media (max-width: 540px) {
   .learn-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }

@@ -328,3 +328,29 @@ test('prediction and wording tools are wired', async () => {
   assert.ok(wordingPayload.issues.some(issue => issue.code === 'TRANSITIONS'));
   assert.deepEqual(calls.map(call => `${call.method} ${call.path}`), ['PUT /api/wechat/evolution/predictions']);
 });
+
+test('复盘允许零条观察，规则提议保留假设范围并始终待确认', async () => {
+  const server = createMcpServer({ tools: mcpTools });
+  const calls = [];
+  const request = async (method, path, body) => {
+    calls.push({ method, path, body: JSON.parse(JSON.stringify(body)) });
+    return { ok: true };
+  };
+  const call = async (name, args) => {
+    const result = await server.handle({ jsonrpc:'2.0', id:50, method:'tools/call', params:{ name, arguments:args } }, { request });
+    assert.equal(result.result.isError, false);
+  };
+  const scope = { days:30, basis:'72h', topic:'企业应用' };
+  const review = { latestAnalysis:'没有足够样本', points:[], ...scope,
+    hypotheses:[{ id:'existing',status:'pending' },{ dimension:'topic',claim:'企业应用高于工具更新' }] };
+  await call('wechat_save_evolution_analysis', review);
+  const proposal = { text:'企业应用优先说明适用条件', hypothesisId:'existing', ...scope };
+  await call('wechat_propose_standing_rule', proposal);
+  assert.deepEqual(calls, [
+    { method:'PUT', path:'/api/wechat/evolution/analysis', body:review },
+    { method:'POST', path:'/api/wechat/evolution/standing-rules', body:{ ...proposal, source:'repeated', propose:true } },
+  ]);
+  const schema = mcpTools.find(tool => tool.name === 'wechat_save_evolution_analysis').inputSchema;
+  assert.deepEqual(schema.required, ['latestAnalysis','points']);
+  assert.deepEqual(schema.properties.hypotheses.items.anyOf.map(option => option.required), [['id','status'],['dimension','claim']]);
+});

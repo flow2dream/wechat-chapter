@@ -26,7 +26,7 @@ export function preferMetric(metric, previous, names) {
 }
 
 // Never combine people, rates, daily values, or duplicate aliases with cumulative counts.
-export function metricValue(metrics, id) {
+export function metricSample(metrics, id) {
   const names = metricFields[id];
   if (!Array.isArray(names) || !Array.isArray(metrics)) return null;
   let latest;
@@ -34,7 +34,11 @@ export function metricValue(metrics, id) {
     if (names.includes(metric?.name) && isCumulative(metric.period) && isCount(metric)
       && preferMetric(metric, latest, names)) latest = metric;
   }
-  return latest?.value ?? null;
+  return latest ?? null;
+}
+
+export function metricValue(metrics, id) {
+  return metricSample(metrics, id)?.value ?? null;
 }
 
 export function metricSummary(items, id) {

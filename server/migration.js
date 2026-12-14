@@ -5,12 +5,15 @@ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, re
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { createArticleEvolutionStore } from './article-evolution.js';
 
 export const MIGRATION_FORMAT = 'gaoxu-migration';
 export const MIGRATION_VERSION = 2;
 export const SUPPORTED_MIGRATION_VERSIONS = new Set([1, 2]);
 
 const PACKAGE_DIRS = ['article-media', 'article-evolution'];
+// Windows 自带的 bsdtar 支持 ZIP，也能保留无素材或无记忆的空目录。
+const useBsdtar = process.platform === 'win32';
 
 const dateStamp = (now = new Date()) => {
   const date = now instanceof Date ? now : new Date(now);
@@ -50,17 +53,19 @@ function stageDirectory(sourceDir, stagingDir) {
 }
 
 function assertSafeArchive(archiveFile) {
-  const output = execFileSync('unzip', ['-Z1', archiveFile], { encoding: 'utf8' });
+  const output = useBsdtar ? execFileSync('tar.exe', ['-tf', archiveFile], { encoding: 'utf8' })
+    : execFileSync('unzip', ['-Z1', archiveFile], { encoding: 'utf8' });
   const entries = output.split(/\r?\n/).filter(Boolean);
   if (!entries.length) throw new Error('迁移包为空');
   for (const entry of entries) {
-    if (entry.startsWith('/') || entry.split(/[\\/]/).includes('..')) throw new Error(`迁移包包含非法路径：${entry}`);
+    if (/^(?:[\\/]|[a-z]:)/i.test(entry) || entry.split(/[\\/]/).includes('..')) throw new Error(`迁移包包含非法路径：${entry}`);
   }
 }
 
 function extractArchive(archiveFile, targetDir) {
   mkdirSync(targetDir, { recursive: true });
-  execFileSync('unzip', ['-q', '-o', archiveFile, '-d', targetDir]);
+  if (useBsdtar) execFileSync('tar.exe', ['-xf', archiveFile, '-C', targetDir]);
+  else execFileSync('unzip', ['-q', '-o', archiveFile, '-d', targetDir]);
 }
 
 function validateSourceDatabase(databaseFile) {
@@ -82,28 +87,6 @@ function assertNoSymlinks(directory) {
     const stat = lstatSync(full);
     if (stat.isSymbolicLink()) throw new Error(`迁移包包含符号链接：${name}`);
     if (stat.isDirectory()) assertNoSymlinks(full);
-  }
-}
-
-function replaceDataDirectory({ dataDir, name, sourceDir, stamp, backupDir }) {
-  const currentDir = join(dataDir, name);
-  const backupTarget = join(backupDir, name);
-  if (existsSync(currentDir)) cpSync(currentDir, backupTarget, { recursive: true });
-
-  const nextDir = join(dataDir, `.${name}.next-${stamp}`);
-  if (existsSync(nextDir)) rmSync(nextDir, { recursive: true, force: true });
-  cpSync(sourceDir, nextDir, { recursive: true });
-
-  try {
-    if (existsSync(currentDir)) rmSync(currentDir, { recursive: true, force: true });
-    renameSync(nextDir, currentDir);
-  } catch (error) {
-    try {
-      if (existsSync(currentDir)) rmSync(currentDir, { recursive: true, force: true });
-      if (existsSync(backupTarget)) cpSync(backupTarget, currentDir, { recursive: true });
-      if (existsSync(nextDir)) rmSync(nextDir, { recursive: true, force: true });
-    } catch { /* 备份已落盘，恢复失败时仍可从 backupDir 手动恢复 */ }
-    throw error;
   }
 }
 
@@ -151,7 +134,8 @@ export function exportMigrationPackage({ store, dataDir, appVersion = 'unknown',
     ].join('\n'));
     const zipName = `gaoxu-migration-${dateStamp(now)}.zip`;
     const zipFile = join(workDir, zipName);
-    execFileSync('zip', ['-r', '-q', zipFile, '.'], { cwd: staging });
+    if (useBsdtar) execFileSync('tar.exe', ['-a', '-cf', zipFile, ...readdirSync(staging)], { cwd: staging });
+    else execFileSync('zip', ['-r', '-q', zipFile, '.'], { cwd: staging });
     const buffer = readFileSync(zipFile);
     if (!buffer.length) throw new Error('迁移包为空');
     return { filename: zipName, buffer, manifest, bytes: buffer.length };
@@ -186,33 +170,47 @@ export function importMigrationPackage({ store, dataDir, buffer, now = new Date(
     const sourceEvolution = join(extractDir, 'article-evolution');
     const hasEvolution = existsSync(sourceEvolution) && lstatSync(sourceEvolution).isDirectory();
     if (packageVersion >= 2 && !hasEvolution) throw new Error('迁移包缺少 article-evolution');
+    if (hasEvolution) {
+      try {
+        const expected = manifest.counts?.evolutionFiles;
+        if (Number.isInteger(expected) && evolutionFiles(sourceEvolution) < expected) throw new Error('记忆文件数量少于迁移包清单');
+        createArticleEvolutionStore(extractDir).validateForImport();
+      } catch (cause) {
+        throw new Error(`迁移包的进化记忆校验失败，已保留现有数据。${cause instanceof SyntaxError ? '台账 JSON 不完整' : cause.message}`, { cause });
+      }
+    }
 
-    const stamp = dateStamp(now);
-    const backupDir = join(dataDir, '.migration-backups', stamp);
-    mkdirSync(backupDir, { recursive: true });
+    const backups = join(dataDir, '.migration-backups');
+    mkdirSync(backups, { recursive: true });
+    const backupDir = mkdtempSync(join(backups, `${dateStamp(now)}-`));
     store.vacuumInto(join(backupDir, 'publisher.sqlite'));
-
-    let replaced = false;
+    // 先把新文件备齐到同一文件系统。仅撤销完成的移动，不能动尚未备份的目录或旧包未提供的记忆。
+    const names = hasEvolution ? PACKAGE_DIRS : ['article-media'];
+    const incoming = join(backupDir, '.incoming');
+    mkdirSync(incoming);
+    const moves = [];
+    function move(from, to) {
+      renameSync(from, to);
+      moves.push({ from, to });
+    }
     try {
+      for (const name of names) cpSync(join(extractDir, name), join(incoming, name), { recursive: true });
+      for (const name of names) {
+        const current = join(dataDir, name);
+        if (existsSync(current)) move(current, join(backupDir, name));
+        move(join(incoming, name), current);
+      }
+      // replaceFromSqlite 在自身事务内提交或回滚。最后提交，避免目录替换失败时再次覆盖数据库。
       store.replaceFromSqlite(sourceDatabase);
-      replaced = true;
-      replaceDataDirectory({ dataDir, name: 'article-media', sourceDir: sourceMedia, stamp, backupDir });
-      if (hasEvolution) {
-        replaceDataDirectory({ dataDir, name: 'article-evolution', sourceDir: sourceEvolution, stamp, backupDir });
-      }
     } catch (error) {
-      if (replaced) {
-        try { store.replaceFromSqlite(join(backupDir, 'publisher.sqlite')); } catch { /* 保留原数据库备份供人工恢复 */ }
+      const failures = [];
+      for (const { from, to } of moves.reverse()) {
+        try { renameSync(to, from); } catch (failure) { failures.push(failure); }
       }
-      for (const name of PACKAGE_DIRS) {
-        const currentDir = join(dataDir, name);
-        const backupTarget = join(backupDir, name);
-        try {
-          if (existsSync(currentDir)) rmSync(currentDir, { recursive: true, force: true });
-          if (existsSync(backupTarget)) cpSync(backupTarget, currentDir, { recursive: true });
-        } catch { /* 备份已落盘 */ }
-      }
+      if (failures.length) throw new AggregateError([error, ...failures], `导入失败，部分目录未能恢复，请核对备份 ${backupDir}`);
       throw error;
+    } finally {
+      try { rmSync(incoming, { recursive: true, force: true }); } catch { /* 余下的待导入文件不影响原件 */ }
     }
 
     return {

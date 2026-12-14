@@ -128,7 +128,7 @@ description: >-
 
 | 步骤 | 动作 |
 | --- | --- |
-| 1 | 调用 `wechat_get_evolution_memory`。只遵守 `standingRules` 中 `status=active` 的条目。核查 `cohorts.windows` 和 `overlaps`，先看 `advice.revisit` 中的反例与证据缺口，再看 `advice.suggestions`。可用 `topic` 筛选相关选题，`view=brief` 精简输出。用 `reviewId` 或 `articleId` 回查历史证据 |
+| 1 | 调用 `wechat_get_evolution_memory`。只遵守 `standingRules` 中 `applicable=true` 的条目。核查 `skippedRecords`、`cohorts.truncated`、`cohorts.windows` 和 `cohorts.overlaps`。先看 `advice.revisit` 中的反例与证据缺口，再看 `advice.suggestions`。选定题材后带 `topic` 重新读取适用策略。`view=brief` 用于速览，复盘前读取完整台账。用 `reviewId` 或 `articleId` 回查证据 |
 | 2 | 调用 `wechat_list_articles`：`pageType=published`，`sort=published`，`days=7`（近作取最近 7 天发布，不再固定最近 10 篇；**勿复用上一轮旧结果**） |
 | 3 | 调用 `wechat_top_articles`：`limit=5`（高阅读对照） |
 | 4 | 必要时对低表现篇调用 `wechat_get_article` |
@@ -167,24 +167,24 @@ description: >-
 2. **选题归因（第一优先级）**：直接读 `wechat_get_evolution_memory` 返回的 `cohorts.dimensions.topic.groups`，对比各组样本数、阅读中位和 lift，回答「哪类选题有效、哪类偏弱、为什么」；`cohorts.basis` 是本轮统一口径（24h/72h/累计），不要跨口径比较；`样本 < 3` 只当线索，不下结论。给出本篇要选的方向和要避开的选题  
 3. **框架归因（第二优先级）**：读 `cohorts.dimensions.framework.groups`（必要时看 `opening` / `ending`），对比结构模板与表现的关系；写明本篇采用哪个框架，以及为什么  
 4. **对照高阅读**：`wechat_top_articles` 里做得好的 2～3 点，优先拆它的选题和框架，而不是句子  
-5. **假设台账（跨轮保留）**：先读 `hypotheses` 里 `pending` 的假设，**优先参考每条的 `cohortEvidence`（AI 已按 cohort 给出的建议状态）与 `aiSuggestions`**，再结合本轮数据最终标 `supported` / `rejected`，用 `wechat_save_hypotheses` 或在 `wechat_save_evolution_analysis` 里一并传 `hypotheses` 写回（有 `pending` 时必须传；同 `dimension` + 同 `claim` 会自动合并）；只新增本轮新假设。禁止每轮从零重写，禁止丢掉上一轮还没验证的假设。`latestAnalysis` 与 `hypotheses` 各保留一份台账  
+5. **跨轮假设台账**。按 `cohortEvidence` 核对各组文章，在 `wechat_save_evolution_analysis` 的 `hypotheses` 数组里逐条回传所有待验证假设的 `id` 和 `status`，每条一次。数据不足时继续 `pending`。有明确证据时才标 `supported` 或 `rejected`。新增假设用 `dimension` 和 `claim`，默认 `pending`。复盘正文简述依据和不确定性。
 6. **本轮措辞观察**。写 0 到 3 条有原文依据的新观察，每条含 `《近作标题》「一句原文」`、具体问题和改法。无新发现或无法核对原文时传 `points: []`，不可虚构。
-7. **检查反例**。重复出现的文章只算一次证据。不同框架应查看 `matchedTopics`。缺少同类选题对照、样本不足或文章完全重叠时，仅列下一步验证计划。
+7. **检查反例**。看 `track.topics` 和 `matchedTopics`。同一题材在 90 天内至少有两轮独立样本支持，当前比较也支持且没有有效反例、单篇敏感性或样本截断时，才考虑提议策略。跨窗口重复的文章只用一次。缺少同题材对照时只列下一步验证计划。
 
 硬规则：
 
 - **未调用** `wechat_save_published_memory` 与 `wechat_save_evolution_analysis`：**不得**进入选题、写正文、上传配图或 `wechat_submit_draft`
-- 遵守所有 `status=active` 的全局记忆。`proposed` 表示尚未确认，不能写成用户要求。
-- 用 `wechat_propose_standing_rule` 提议新规则。拒稿经验附 `rejectionId`，独立样本重复支持的策略附 `hypothesisId`。AI 评分仅供参考，全部新提议由作者确认。
+- 以 `applicable` 判断当前是否采用。作者偏好按确认结果执行。数据策略仅在题材和证据仍适用时采用，核对 `currentEvidence` 和 `reviewReason`。探索经验仅作参考。`decisionStatus` 保留原决定，`proposed` 表示尚未确认。
+- 用 `wechat_propose_standing_rule` 提议新规则。拒稿经验附 `rejectionId`，数据策略附 `hypothesisId`、`topic`、`days`、`basis`。所有提议需作者确认。
 - **选题和框架结论写进 `latestAnalysis` 与 `hypotheses`，不要塞进 `points`**；服务端 `points` 只收措辞观察
-- 每轮复盘后调用 `wechat_save_hypotheses`：**参数名是 `hypotheses`（数组），不是 `items`**。每条包含 `dimension`（`topic` 或 `framework`，需要时可用 `angle` / `opening` / `ending`）、`claim`（4–240 字可验证判断）、`evidenceArticleIds`、`status`（`pending` / `supported` / `rejected`）；同 `dimension` + 同 `claim` 会自动合并。验证过的标 `supported`，被数据否掉的标 `rejected`。不要只写在 `latestAnalysis` 里
+- 单独维护台账可用 `wechat_save_hypotheses` 的 `hypotheses` 数组。每批每条假设只提交一次，同名假设按 `id` 区分。`claim` 用 4–240 字写清可验证判断，`evidenceArticleIds` 记录依据。改动比较条件后重新验证。复盘已写回的条目不必再次保存。
 - `cohorts` 是唯一统计口径。不要用账号总阅读量、总篇数或自己手算的中位数去替代它
 - `wechat_save_article_features` 只在两种情况调用：① `note` 解析不准时纠正个别字段；② 刚发布的新文 `note` 为空（进化页「AI 未打标」）时补齐标签。正常情况不要整批重写已打标的文章
-- 核实实际发表版本后，按文章 `id` 补齐缺失的语义标签。保留人工修正，区分投稿正文统计和真实发表内容。无依据时留空或标待定。
-- `days` 可选 7、30、90，`basis` 可选 `24h` 或 `72h`。按具体判断选择 `subject`、`reference`、`operator`、`metric` 和 `minLift`。保存复盘时传回相同的天数与时点。
-- `wechat_save_evolution_analysis` 传 `latestAnalysis`、`points`、`apply`。无观察可传空数组和空字符串。有待验证假设时传 `hypotheses`，可只带 `id` 和状态。
+- 核实实际发表版本后，按文章 `id` 补齐缺失的语义标签。每批每篇只提交一次，同名稿须按编号区分。旧标签只在标题唯一时按字段合并。保留人工修正，区分投稿正文统计和真实发表内容。无依据时留空或标待定。
+- `days` 可选 7、30、90，`basis` 可选 `24h` 或 `72h`。按具体判断选择 `subject`、`reference`、`operator`、`metric` 和 `minLift`。核对 `cohortEvidence.threshold` 和 `thresholdSource`。严格比较采用最小差异，非严格比较采用允许偏差，切换时重新填写。保存复盘时传回相同的天数与时点。
+- `wechat_save_evolution_analysis` 传 `latestAnalysis`、`points` 和验证范围。有观察时写明 `apply`，无观察传 `points: []`。有待验证假设时逐条传 `hypotheses`。
 - 服务端会拒绝两类 points：和已生效全局记忆重复；复述六段式、结尾三步、1800–2400 字、标题带上今天、开篇先给数字
-- 日志里的「近 7 天 N 篇、阅读中位、点赞中位」由服务端填写。禁止自己写账号总篇数、总阅读量，或抄上一轮日志里的旧数字
+- 日志里的验证天数、时点、篇数和中位数由服务端填写。禁止自己写账号总篇数、总阅读量，或抄上一轮日志里的旧数字
 - 每一轮日志都会被整理成同样三节：`样本摘要`、`措辞观察`、`本轮将如何落实`。不要改成单行，也不要把换行写成字面量 `\n`
 - 开写前必须先 **`wechat_get_evolution_memory`**。全局记忆一直保留；日志只有最近 12 轮，用来避开重复的句子，不用来记住账号宪法
 - `rationale` 必须写明近作表现、选题依据、采用框架、实际采用的观察和适用的全局记忆。
@@ -199,14 +199,15 @@ description: >-
 
 | 步骤 | 动作 |
 | --- | --- |
-| 1 | 动笔前用 `wechat_save_predictions` 登记本篇预测，例如 `{ dimension:"topic", claim:"工具更新 24h 阅读高于基准", basis:"24h", expectedLift:0.2 }`。记下返回的预测 id 和基准。另一篇沿用同一判断时加 `newRound:true`。发布后核对标题、发布时间，用预测 id 和本篇 `targetArticleId` 关联。未确认稿件时先保留待验证。 |
-| 2 | 通过 `wechat_submit_draft` 提交时，带上本稿的 `predictionIds` 和实际采用的 `hypothesisIds`。保留返回的 `evolution.taskId`。仅在核实发表记录后绑定目标文章，同一投稿的两种时点共享绑定。拒稿、未发表和未关联的历史判断单列。 |
-| 3 | 核对 `evaluation` 的读数、偏差、目标和 `frozenAt`。到期后系统随采集保存观测。手工判定需说明原因，不得覆盖原有证据。`predictionSummary.metrics` 提供命中率、到期可复核率和按月趋势。 |
-| 3 | 提交前用 `wechat_analyze_wording` 自检正文：把返回的 `issues`（长句过多 / AI 过渡词 / hedging / 无强调）当修改清单；`aiSmell ≥ 50` 先改再提交 |
+| 1 | 动笔前用 `wechat_save_predictions` 登记本篇预测，例如 `{ dimension:"topic", claim:"工具更新 24h 阅读高于基准", basis:"24h", expectedLift:0.2 }`。记下返回的预测 id 和基准。每批每条预测只提交一次。同一判断有多轮时按 id 更新，另一篇沿用时加 `newRound:true`。发布后核对标题、发布时间，用预测 id 和本篇 `targetArticleId` 关联。未确认稿件时先保留待验证。 |
+| 2 | 提交前用 `wechat_analyze_wording` 自检正文。逐项核对 `issues`，`aiSmell ≥ 50` 先改再提交。 |
+| 3 | 用 `wechat_submit_draft` 提交时，在 `predictionLinks` 中逐对填写 `predictionId` 和实际采用的 `hypothesisId`，维度、写法、时点必须相符。同稿同假设每个时点最多一条。保留 `evolution.taskId`。核实发表记录后再关联，同一投稿的两种时点共享绑定。 |
+| 4 | 核对 `evaluation` 的读数、偏差和目标。到期一小时内的结果仍可能变化，以 `frozenAt` 确认冻结。首次人工判定、改判、退回待验证、改绑、解绑或归档都要在 `reason` 填写本次依据。待审核或已拒稿不能标记命中或未中。`predictionSummary.metrics` 保留首次成绩，`corrected` 单列当前结果。 |
 
 - `hypotheses` 是跨轮「哪类更好」的规律台账；`predictions` 是「这一篇预期多少、发布后验证」的赌注。两者都要维护，别只做事后归因。
-- 用 `reviewComparison` 核对历史复盘与当前基准。用 `cohortEvidence` 查看两组文章、各自篇数与中位数。不要用对照组相对全体的表现替主组作证。类别为“其他”、缺少对照或未满足时间条件时，保留待验证并说明原因。
-- 单篇预测按登记基准和对应文章的到期快照复核。`evaluation` 只提供建议，最终 `status` 需另行确认。`evidenceArticleIds` 是参考文章，不能自动当作本次预测的文章。
+- 用 `reviewComparison` 核对历史复盘与当前基准。用 `cohortEvidence` 查看两组文章、各自篇数与阅读次数中位数。分组只比较相对幅度，`baseline` 含主组，`others` 排除主组并限于同题材。缺少有效对照时保留待验证。
+- 单篇预测只核验 24h 或 72h 阅读次数。每条只写一个时点和目标，指定次数写成“不低于基准 100 次”，相对变化写成“高于基准 20%”，核对 `targetReads`。`evaluation` 只提供建议，最终 `status` 需另行确认。`evidenceArticleIds` 是参考文章，不能自动当作本次预测的文章。
+- 判断允许相等时写“不超过”或“不低于”。“不一定更高”等含糊否定不能自动验证。简报的 `conditionIssues` 列出无法核验的旧预测。保留首次记录，逐条人工复核、解除原有关联或归档，下一篇另行登记。不要将这些记录关联到新投稿或计入策略支持轮次。
 - 通过 `wechat_save_article_features` 补标。系统分别标明 AI、作者、原始备注和自动提取的来源。
 
 ---
@@ -340,7 +341,7 @@ MCP **无**热搜工具；必须搜索 / 抓取，再和账号数据、全局记
 ### 4.4 选题与框架要用的输入
 
 1. 最新可核实事实（P0 → 否则等用户从 P1 三点里选）  
-2. 本号读者已在看的题材 + **全部生效的全局记忆** + 上一轮 `latestAnalysis` 的选题/框架结论与假设台账  
+2. 本号读者已在看的题材 + **当前 `applicable=true` 的规则** + 上一轮 `latestAnalysis` 的选题/框架结论与假设台账
 3. 一个可执行结论（看完能动手）  
 
 `rationale` **必须**含：拒稿复盘、**选题打分表 + 选定框架**、近作表现复盘（选题/框架归因 + 全局记忆 + 本次要用的措辞观察）、时间戳自检块、来源链接、账号数据依据、与近文差异、配图说明、作者 BANG。范例见 `references/examples.md`。
@@ -515,8 +516,9 @@ high detail, natural or soft studio light
 | `digest` | 建议填 |
 | **`author`** | **`BANG`** |
 | **封面** | **优先** `wechat_upload_cover` 后填 `cover`（ID）；也可用 `coverImageUrl` / `coverImageBase64`（三选一必填）。**勿把大图 base64 与长正文塞进同一次 `wechat_submit_draft`** |
-| `predictionIds` | 本篇登记的 24h、72h 预测 ID 数组 |
-| `hypothesisIds` | 本次选题实际采用的假设 ID 数组，无采用可留空 |
+| `predictionLinks` | `[{predictionId, hypothesisId}]`。每条预测只关联一条实际采用的假设。发表后核对是否保留该写法，命中与采用之间的关联不能证明因果。 |
+| `predictionIds` | 其余未关联假设的单篇预测 ID，已在 `predictionLinks` 里填写的无需重复 |
+| `hypothesisIds` | 其余已采用但无单篇预测的假设 ID，无采用可留空 |
 | `rationale` | 含拒稿复盘、近作表现复盘、时间戳自检、来源和配图 |
 
 成功后回报：`submissionId`、`reviewUrl`、标题、作者、封面方式、`warnings`。  
@@ -565,7 +567,7 @@ high detail, natural or soft studio light
 - [ ] **已调用** `wechat_get_evolution_memory`，读过最近 12 轮要点、`cohorts` 与 `hypotheses`，留意了 `aiSuggestions` / `decisions`，并接着上一轮台账  
 - [ ] **已调用** `wechat_save_published_memory`（`fromLive=true`，未自填 baseline，`note` 已按结构化标签填写）  
 - [ ] 已保存完整复盘和 0 到 3 条有原文依据的新观察。
-- [ ] 已写回本轮选题/框架假设（`wechat_save_hypotheses`，或在保存复盘时传 `hypotheses`；有 pending 时必须传）
+- [ ] 保存复盘时已在 `hypotheses` 中逐条回传全部待验证假设的编号和状态。
 - [ ] 动笔前已用 `wechat_save_predictions` 登记本轮写前预测，claim 含维度取值（§1.4）
 - [ ] 提交前已用 `wechat_analyze_wording` 自检正文，`aiSmell` 高或 issues 未处理完不提交（§1.4）
 - [ ] `rationale` 已写「谁在说话」的人格定位（§4.0）  
@@ -576,7 +578,7 @@ high detail, natural or soft studio light
 
 - [ ] `author` = BANG  
 - [ ] 时间戳自检完整；P0 或（用户已点选的）P1  
-- [ ] 题在 BANG 边界内，与近文不重复，遵守已生效的全局记忆，投稿时已关联本篇预测和所采用的假设。
+- [ ] 题在 BANG 边界内，与近文不重复，遵守当前适用的规则，投稿时已用 `predictionLinks` 关联对应的预测和假设。
 - [ ] 六段式 + 1800–2400 字；标题/摘要合规  
 - [ ] `rationale` 含时间戳、来源、配图、账号依据  
 - [ ] 封面已具备（cover / coverImageUrl / coverImageBase64）  

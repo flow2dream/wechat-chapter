@@ -75,8 +75,12 @@ test('同一投稿两个时点共享确认，自动复核不覆盖手工结果�
 
 test('历史手工命中无关联不能计入有效命中率，缺失登记基准禁止事后回填', t => {
   const s = workspace(t);
-  const [p] = s.savePredictions([{ claim: '本篇 24h 阅读提升', status: 'confirmed' }]);
+  // 从旧文件载入没有复核依据和判定日期的手工记录。
+  const p = { id:'legacy', claim:'本篇 24h 阅读提升', status:'confirmed', createdAt:at(-8) };
+  writeFileSync(join(s.root(), 'predictions.json'), JSON.stringify({predictions:[p]}));
   assert.throws(() => s.savePredictions([{id:p.id,baselineReads:90}]), /事后/);
+  const [updated] = s.savePredictions([{id:p.id,note:'核对旧记录'}]);
+  assert.equal(updated.resolvedAt, null);
   assert.equal(s.getMemory().predictionSummary.metrics.accuracy, null);
   assert.equal(s.getMemory().predictionSummary.metrics.unsupportedDecisions, 1);
 });
