@@ -1,321 +1,423 @@
-# 稿序数据台 · 微信公众号文章数据
+<h1 align="center"><img src="public/apple-touch-icon.png" width="36" height="36" alt="" align="absmiddle"> 稿序数据台</h1>
 
-纯 Web 服务，不再依赖 Electron。前端是 React + Vite，后端是 Node + Express + SQLite，公众号采集由服务端 Playwright Chromium 完成。它把公众号后台的文章、阅读量、阅读人数、点赞、分享、收藏等指标采集到本机 SQLite，提供筛选、趋势、快照对比，并通过 MCP 让 Agent 读取数据、提交待审核文章，以及按需拉取写稿 Skill 与进化记忆。
+<p align="center">微信公众号数据采集、阅读分析、审稿与复盘</p>
 
-写作、选题、发布链路已移除，保留「待审核」：MCP 提交的 Markdown 文章和选题说明先进入待审核队列，用户可以在页面直接改标题、摘要、正文、选题说明和封面，确认后才会写入公众号草稿箱；正式发布仍在公众号后台人工完成。采集和查询不需要模型密钥；写草稿需要公众号 AppID 与 AppSecret。
+<p align="center">
+  <a href="https://bangnote.cn/">网页版</a> ·
+  <a href="https://bangnote.cn/download/android">下载 APK</a> ·
+  <a href="https://github.com/flow2dream/wechat-chapter/releases/latest">GitHub Release</a> ·
+  <a href="docs/mcp.md">MCP 文档</a>
+</p>
 
-当前界面主要页面：
+![稿序网页端的每日阅读趋势和 Android 端的单篇文章快照，图中为演示数据](docs/images/console-preview.png)
 
-| 分组 | 页面 | 作用 |
-| --- | --- | --- |
-| 数据 | 数据概览 / 文章列表 / 待审核 / 数据采集 / 图片素材 | 指标、审核、采集与素材 |
-| Agent | 写稿 Skills / 进化记忆 | 查看线上 Skill，以及近作复盘落盘内容 |
-| 接入 | 扫码登录 / 设置与 MCP / 运行日志 | 登录公众号后台、凭据、迁移与 MCP 配置。整包更新不在网页上操作 |
+<p align="center"><sub>网页版阅读趋势与 Android 单篇快照，图中为演示数据。</sub></p>
 
-## 架构
+一篇文章发表满 24 小时有多少次阅读？到 72 小时又涨了多少？稿序定时采集公众号后台的阅读、点赞、分享和收藏数据，把同一篇文章的多次采集串成一条曲线。你还可以让写稿 Agent 查阅历史数据和拒稿意见，把新稿交给你审核。
 
-- **Web 前端**：Vite 构建，浏览器直接访问 3001。
-- **数据 API**：Express，SQLite 使用 Node 内置 `node:sqlite`（需要 Node 22+）。
-- **采集器**：Playwright 启动持久化 Chromium，打开公众号后台，二维码回传到网页，扫码后会话保存在 `DATA_DIR/wechat-browser-profile`。
-- **写稿约定**：仓库内 `skills/`；Agent 经 MCP `wechat_get_skill` 按需读取，不必本机落盘完整包。
-- **进化记忆**：落在 `DATA_DIR/article-evolution/`，供换机迁移与 MCP 复用。
-- **MCP**：stdio 与 Streamable HTTP 两种传输；查询只读；投稿进入待审核；近作记忆可写入数据盘。
+**使用**　[快速开始](#快速开始) · [采集统计](#采集与统计) · [进化记忆](#进化记忆) · [审稿](#投稿与审核) · [App](#android-客户端)<br>
+**开发**　[MCP 接入](#mcp-接入) · [部署](#服务器部署) · [迁移](#数据迁移) · [测试](#开发与验证) · [HTTP API](#http-api)
 
-没有 Electron、没有桌面安装包，也不需要本机图形界面。
+## 快速开始
 
-## 本地启动
+已有数据台访问权限的作者可以直接登录网页，跳到[首次导入](#首次导入)。**采集和查询数据无需模型密钥或公众号 AppSecret。**
 
-```bash
-npm install
-npm run browser:install      # 安装 Playwright Chromium
-npm run build
-cp .env.example .env         # 按需修改监听地址与草稿接口
-npm start                    # http://127.0.0.1:3001
-```
-
-开发模式：
+要把数据保存在自己的电脑上，推荐使用 **Node.js 24 LTS**。服务端使用内置的 `node:sqlite`，也可用最新的 Node.js 22 LTS。
 
 ```bash
-npm run dev                  # API 3001 + Vite 5173
-```
-
-## 服务器部署
-
-服务器需要 Node 22+，并能访问 `mp.weixin.qq.com`。首次部署要安装 Chromium 系统依赖：
-
-```bash
+git clone https://github.com/flow2dream/wechat-chapter.git
+cd wechat-chapter
 npm ci
-npx playwright install --with-deps chromium
+npm run browser:install
 npm run build
-HOST=0.0.0.0 PORT=3001 DATA_DIR=/srv/wechat-data npm start
+npm start
 ```
 
-`DATA_DIR` 必须使用持久卷，里面同时保存 `publisher.sqlite`、`article-media`、`article-evolution` 和浏览器登录态。不要放在容器临时层或部署时会被清空的目录。
+启动后打开[本机数据台](http://127.0.0.1:3001)。定时采集由服务端执行，可以关闭网页，请保持服务运行。
 
-### Docker
+### 首次导入
 
-```bash
-docker build -t wechat-data-console .
-docker run -d --name wechat-data \
-  -p 127.0.0.1:3001:3001 \
-  -v /srv/wechat-data:/data \
-  --shm-size=1g \
-  --env-file .env \
-  -e HOST=0.0.0.0 -e PORT=3001 -e DATA_DIR=/data \
-  wechat-data-console
-```
+按已有的数据来源选择一种方式。
 
-生产可用仓库内 `docker-compose.prod.yml`，通过 `IMAGE_TAG` 固定镜像版本（例如 `2.1.52`），并把宿主机目录挂到容器 `/data` 与 `/deploy`。镜像基于 `node:22-bookworm`，安装 Chromium 与系统依赖，首次构建体积较大。`--shm-size=1g` 用于避免 Chromium 共享内存不足。
+| 手头有什么 | 从哪里开始 |
+| --- | --- |
+| 公众号后台权限 | 在「扫码登录」用微信扫码并确认，再到「数据采集」选择「已发表文章」，点击「开始采集」。 |
+| 后台导出的表格 | 在「数据采集」点击「导入」，选择 CSV、XLS 或 XLSX。导入文件无需扫码。 |
+| 旧服务器的迁移包 | 在「设置与 MCP → 数据迁移」导入 ZIP。**导入会覆盖目标数据**，请先核对[迁移范围](#数据迁移)。 |
 
-## 访问控制
+完成后，在「文章列表」点开一篇文章，检查发布时间和采集快照。下次采集完成后，回到同一篇文章查看两次读数的变化。
 
-**服务本身没有完整账号体系，不能直接暴露在公网。** 默认监听 `127.0.0.1`；远程使用时至少加一层 HTTPS 和访问认证。可以设置 `APP_PASSWORD`（或在设置页自定义）启用访问密码：浏览器进入登录页，不再弹系统账号框；MCP 仍使用 Basic Auth（用户名 `admin`）。访问密码在数据目录里只存 scrypt 哈希。登录令牌写在同一数据目录，服务更新后不用重新登录。连续 8 次密码错误会锁定约 15 分钟。也可以交给反向代理。Caddy 示例：
+## 采集与统计
 
-```caddyfile
-wechat.example.com {
-  basic_auth {
-    admin $2a$14$替换为caddy hash-password生成的哈希
-  }
-  reverse_proxy 127.0.0.1:3001
-}
-```
+在「数据采集 → 采集范围与定时」设置天数和间隔。某类内容首次采集时，服务会尝试读取后台可见的全部历史。之后默认每 **60 分钟**更新最近 **4 个自然日**发表的文章，按北京时间计算。页面保存的设置优先于环境变量，间隔可选 5 分钟到 7 天。
 
-设置 `APP_PASSWORD` 后，MCP HTTP 客户端也需要发送 `Authorization: Basic ...`；stdio 则把同一个头放进 `WECHAT_MCP_AUTH`。服务不会回显明文；设置页展示掩码预览，点击复制时弹出密码框以本地生成真实 Basic。也可以用 Nginx、Tailscale、VPN 或 SSH 隧道。登录态等同于公众号后台操作权限，泄露后对方可以读取文章数据并创建草稿。
+**为什么是 4 天？** 周一下午发表的文章，满 72 小时时已经是周四下午。如果只采集最近 3 个自然日，周四就会漏掉这篇文章。要验证 72 小时预测，建议至少保留 4 天的采集范围。
 
-服务器 IP 登录公众号后台可能触发微信风控。二维码能显示但扫码后无法进入后台时，先把服务放到住宅网络或常用登录环境的机器上验证，再迁移到服务器。
+### 同一篇文章如何合并
 
-## 采集流程
+稿序优先用同一账号下的原文链接识别文章，忽略分享时附加的跟踪参数。刚发表时，后台有时只显示标题和发布时间，稍后才补上链接。此时系统会核对标题、精确发布时间和已有的作者信息，只有能匹配到唯一原文时才归并。标题里的连续空格和不换行空格会统一处理。
 
-1. 打开「扫码登录」，点击「打开登录页」。服务端 Chromium 会打开 `mp.weixin.qq.com`，二维码显示在网页中。
-2. 用微信扫码并在手机上确认。登录成功后页面会自动更新，状态变为「已登录」。
-3. 回到「数据采集」，确认内容类型与「最近 N 天」，点击「开始采集」或「更新数据」。
-4. 采集在后台任务中执行，页面轮询进度；完成后列表自动刷新。
-5. 「数据采集」页保留每次结果：发现、新增、更新、跳过条数与时间。
+- **同一轮**出现两张能确定属于同一篇的卡片，合并互补指标，只计一篇、保存一份快照。
+- **不同轮**保留各自的读数。比如先读到 10 次、再读到 12 次，列表显示 12 次，详情保留两个时间点。
+- **升级前已分成两条的记录**在能确定为同一篇时会自动归并。用任一旧编号都能查到合并后的历史，无需删除旧记录或重新采集。
+- 遇到不同原文、作者冲突、只有日期或有多个候选时，系统不会仅凭同名合并。
 
-二维码过期时点「刷新二维码」重新生成。登录会话持久化在 `DATA_DIR`，服务重启后自动复用；点「退出登录」会删除浏览器配置目录。
+### 如何看懂阅读趋势
 
-「数据采集」里的**采集范围与定时**共用同一套「最近 N 天」配置：手动「更新数据」与定时任务都按该天数拉取（首次采集仍会拉全部历史）。默认最近 3 天（可用环境变量 `WECHAT_COLLECT_DAYS` 调整；`all` 表示不按天截断）。间隔支持 5 分钟到 7 天；保存后立即生效，写入本机设置，服务重启后继续使用。停留在「数据采集」页时，页面每 2.5 秒读取一次采集状态，自动显示当前阶段、页码、已发现与已保存数量，完成后给出提示。`WECHAT_COLLECT_INTERVAL_MINUTES` 只作为首次启动的默认值，页面保存过以后以页面值为准。
+| 指标 | 统计方式 |
+| --- | --- |
+| 阅读次数 | 每篇取最新有效的累计值，再按篇汇总。多次采集的累计值不会相加。 |
+| 阅读人数 | 各篇人数相加。一位读者看过两篇就可能被计两次，不能当作全号独立读者数。 |
+| 当天 | 优先使用带统计日期的日数据。缺少当天阅读次数时，只有连续两天都有累计值且差额非负，才用差额估算并标注。阅读人数不做差。 |
+| 累计 | 按采集日汇总各篇当天最后一次有效累计值，区间汇总取末次有效值。 |
+| 缺失 | 空值表示尚未采到，对应指标只统计有数据的文章。实际读到的 `0` 会保留。 |
 
-## 文件导入
+<details>
+<summary>表格格式、历史快照和采集排查</summary>
 
-「数据采集」页支持公众号后台导出的 CSV / XLSX。文件通过浏览器上传到后端，不需要桌面应用。
+- CSV 使用 UTF-8，Excel 文件读取首张工作表，单个文件上限 10 MB。表头需要有「文章标题」或「标题」等标题列。导入较早的文章前，先把采集范围切换到「全部历史」。
+- 导入累计值时可参考下面的表头。导入逐日数据时，再加一列「统计日期」，按 `YYYY-MM-DD` 填写。带统计日期的行用于当天统计。
 
-## 数据口径
+  ```csv
+  文章标题,发表时间,文章链接,作者,阅读次数,阅读人数,点赞次数,分享次数,收藏次数
+  ```
 
-- 阅读人数是**各篇文章人数相加，未跨文章去重**，不能当作账号去重 UV。
-- 日数据只使用带统计日期的 `day:` 指标；累计数据是当天各篇最后一次累计读数之和，不是当天新增。
-- 缺失指标保持为空，不补零、不推断。微信后台统计有更新延迟。
-- 文章表只保存标题、作者、摘要、链接、发布时间与指标；不保存 Cookie、原始 HTML 或后台 token。登录 Cookie 只存在 `DATA_DIR/wechat-browser-profile`，不会写入 SQLite 或导出。链接会去掉 `chksm`、`token`、`scene` 等分享参数。
+- 同一轮文件导入会先校验全部批次，再统一写入。采集记录的「更新」只统计显示指标发生变化的文章，读数没变也可以新增一份快照。
+- 默认每天北京时间 00:10 起，调度器检查当天的整理任务是否完成。系统保留最近 8 天的逐次快照，更早的快照按文章和日期整合，另存符合条件的 24 小时和 72 小时读数。
+- 微信后台可能延迟更新，扫码状态也可能过期。「刷新」重新读取已保存的数据，获取新读数请用「更新数据」。若失败，先检查「扫码登录」和「运行日志」。
+- 服务端 Playwright 读取公众号后台的可见内容。首次全量受后台可见范围、翻页和采集上限约束，历史缺口可用导出表格补齐。
 
-## 数据迁移
+</details>
 
-「设置与 MCP」→「数据迁移」用于换服务器或换机器：
+## 进化记忆
 
-- 导出包包含 `publisher.sqlite`、`article-media`、`article-evolution` 和 `manifest.json`，覆盖文章、指标、快照、采集记录、待审核、草稿记录、账号设置、运行日志、封面/正文图片，以及写稿近作记忆与复盘。
-- 公众号 AppID/AppSecret 用 AES-256-GCM 保存在 `DATA_DIR/wechat-credentials.json`，权限 `0600`，不进入迁移包。解密密钥优先用环境变量 `APP_DATA_KEY`；未设置时写在 `DATA_DIR/.app-data-key`。
-- 不包含公众号密钥、解密钥匙、访问密码、网页登录令牌、`DATA_DIR/wechat-browser-profile` 登录态、Chromium 配置，以及仓库内 `skills/`（Skill 随应用版本更新，Agent 经 MCP 读取线上约定）。
-- 导入会覆盖当前 SQLite、文章素材与进化记忆；导入前自动备份到 `DATA_DIR/.migration-backups/<时间>`。旧版（v1）迁移包不含进化记忆时，导入后保留目标机现有 `article-evolution`。
-- 导入在运行中的服务内完成，不需要重启；导入期间会暂停定时采集并关闭采集浏览器，完成后重新计时。
-- 迁移包使用系统 `zip` / `unzip` 打包和解包；Docker 镜像已安装这两个工具，裸机部署需要自行安装。
+「进化记忆」把写前的判断、投稿时采用的写法和发表后的实际读数放在一起。采集后，服务会刷新最近 7 天的近作指标，保留已有备注。复盘可按 **7、30 或 90 天**查看。
+
+| 阶段 | 在哪里看 | 可以回答的问题 |
+| --- | --- | --- |
+| 写前 | 写稿建议、全局记忆 | 这次选题有哪些作者偏好、拒稿提醒和可尝试的写法？ |
+| 对照 | 近作快照、选题/框架、假设台账 | 同题材换一种开篇，发布满 24 小时的阅读中位数相差多少？哪些文章影响了结论？ |
+| 预测 | 写前预测 | 当时的基准和目标是多少？绑定的发表版有没有达到目标？ |
+| 复核 | AI 决策、本轮复盘、措辞观察 | 哪篇稿件采用了哪一版建议？后来出现了反例吗？ |
+
+### 从一条建议追到原始证据
+
+「AI 决策」根据已有的对照样本、预测成绩、复盘和审核记录推导建议，这一步在本地完成，无需调用外部模型。
+
+展开「依据与执行记录」查看样本、实测时间、拒稿反馈和关联投稿。「变更历史」区分系统推导、写稿 Agent 的复核意见和作者处理记录。你可以暂停建议、恢复跟踪或调整后再试。**新提议的长期规则需要作者在「全局记忆」确认。**
+
+<details>
+<summary>查看示例 · 同一题材的两种文章框架，如何比较发布满 24 小时的表现？</summary>
+
+![AI 决策中的两组文章、24 小时读数、阅读中位数和试验建议](docs/images/decision-evidence.png)
+
+图中是用演示数据生成的决策。两组各有 3 篇文章，24 小时阅读中位数分别为 1,740 次和 1,210 次。这个差异值得在下一篇试验，但仅凭这 6 篇还无法确定是哪种写法带来了更多阅读。
+
+</details>
+
+**为什么还没有可执行建议？** 先看页面顶部的缺口提示。若已开启筛选，切回「全部类型」和「全部状态」。比较两种写法时，两组要属于同一题材，每组至少有 3 篇文章在同一时点有有效读数。样本不足时可能只会看到补样建议。可以在「近作快照 → 编辑标签」核对选题、角度、框架、开篇、结尾、标题句式、配图和强调。重复采集同一篇文章不会增加样本数。
+
+**单篇预测如何计分？** 写前登记 24 小时或 72 小时的阅读目标并固定基准。发表后，核实并关联对应的已发表文章。服务选取距目标时刻最近、偏差不超过 1 小时的有效快照，观测窗口结束后冻结成绩。未到期、缺测、关联异常或读数冲突时暂不计分。分组均值和后来的累计阅读量都不能替代这篇文章当时的实测值。
+
+## 投稿与审核
+
+1. **投稿**　写稿 Agent 通过 MCP 提交标题、Markdown 正文和封面。正文插图先上传到素材库，未转存的外链图片可能被跳过。可附选题说明、写前预测及实际采用的建议。选题说明只供审稿时参考。
+2. **审核**　在网页「待审核」或 App「审核」里预览稿件、换封面或填写拒绝原因。修改标题、摘要、正文和选题说明请用网页版。未配置公众号接口时仍可预览和拒绝。
+3. **写入草稿**　在「设置与 MCP → 公众号接口」配置 AppID 和 AppSecret。审核通过后，服务把稿件写入微信草稿箱。**正式发表由作者在公众号后台完成。**
+4. **复盘**　发表并采集后，把预测关联到发表版。下次写稿可以查阅当时的判断、审核意见和实际成绩。
+
+> 从「已入微信草稿箱」退回待审核，或删除已上传的投稿时，服务会尝试删除对应的微信草稿。若微信侧删除失败，请到公众号后台核对。
 
 ## MCP 接入
 
-MCP 读取本机数据 API，服务需要先运行。对外部署时把 `PUBLIC_BASE_URL` 设置为实际访问地址，界面会生成对应配置。
+先启动数据台。在「设置与 MCP」复制客户端配置，远程部署时先将 `PUBLIC_BASE_URL` 设为实际的 HTTPS 地址。启用访问密码后，HTTP 客户端使用 Basic 认证，用户名为 `admin`。配置中可能含有认证信息，请只保存在受信任的客户端。
 
-### Streamable HTTP
+本机未启用密码时，支持 Streamable HTTP 的客户端可以直接使用下列配置。
 
 ```json
 {
   "mcpServers": {
     "wechat-data": {
       "type": "http",
-      "url": "https://wechat.example.com/mcp"
+      "url": "http://127.0.0.1:3001/mcp"
     }
   }
 }
 ```
 
-### stdio
+连接后，可以先问一个只读问题。
+
+> 找出最近 30 天发布、阅读次数最高的 5 篇文章。列出每篇的发布时间和最近采集时间，标出缺失指标。再比较它们发布满 24 小时的阅读次数，缺少对应快照的单独列出。
+
+写稿时，Agent 通过 `wechat_get_skill` 读取[写稿约定](skills/wechat-article/SKILL.md)，查阅拒稿反馈和进化记忆。复盘里的 `decisionFeedback` 表示计划怎样做，投稿里的 `decisionLinks` 记录实际采用或跳过了哪一版建议。两者可以分别回查。
+
+<details>
+<summary>使用本地 stdio 接入</summary>
+
+把 `args` 中的文件名换成本机仓库的绝对路径。stdio 进程通过 `WECHAT_MCP_API` 访问已启动的服务。若服务要求认证，给该进程设置 `WECHAT_MCP_AUTH`，值为完整的 Basic 认证头内容，含 `Basic ` 前缀。
 
 ```json
 {
   "mcpServers": {
     "wechat-data": {
       "command": "node",
-      "args": ["/绝对路径/wechat-publish-system/server/mcp-stdio.js"],
+      "args": ["/path/to/wechat-chapter/server/mcp-stdio.js"],
       "env": { "WECHAT_MCP_API": "http://127.0.0.1:3001" }
     }
   }
 }
 ```
 
-### 工具
+</details>
+
+<details>
+<summary>MCP 工具一览</summary>
 
 | 工具 | 用途 |
 | --- | --- |
-| `wechat_overview` | 文章数、指标汇总与覆盖率、最近采集、账号分布、趋势摘要 |
-| `wechat_list_articles` | 分页查询文章；关键词、类型、最低阅读量筛选；按阅读/发布/采集时间排序 |
-| `wechat_get_article` | 单篇全部指标、逐次快照与指标历史 |
-| `wechat_top_articles` | 按阅读量取头部文章，可按最近 N 天过滤 |
-| `wechat_trend` | 按天聚合的日数据与累计数据 |
-| `wechat_list_sync_runs` | 最近采集记录 |
-| `wechat_get_account` | 本地配置的账号名称、类型与定位 |
-| `wechat_list_covers` / `wechat_upload_cover` | 列出 / 上传封面 |
-| `wechat_upload_image` | 上传正文图片到本机素材库 |
-| `wechat_list_skills` / `wechat_get_skill` | 列出 Skill；按需拉取 `SKILL.md` 或 references（写稿前先调用） |
-| `wechat_list_rejected_feedback` | 最近拒稿原文与理由，供复盘 |
-| `wechat_get_evolution_memory` | 读取近作快照、全局记忆、本轮复盘、最近 12 轮措辞观察，以及 `features` / `cohorts`（含 `featureCoverage`）/ `hypotheses`（含 `cohortEvidence`）/ `predictions`（含 `evaluation`）/ `aiSuggestions` / `predictionSummary` / `decisions` |
-| `wechat_save_published_memory` | 近作快照写入 `article-evolution`，对照基准由服务端重算，并按 `note` 生成结构化特征与分组统计 |
-| `wechat_save_evolution_analysis` | 本轮复盘覆盖写入；3 条措辞观察生成日志并只保留最近 12 轮 |
-| `wechat_save_article_features` | 纠正单篇结构化特征：选题 / 角度 / 框架 / 开篇 / 结尾 / 标题句式 / 配图 / 强调 |
-| `wechat_save_hypotheses` | 写入选题/框架假设台账，跨轮保留并按同 claim 合并 |
-| `wechat_save_predictions` | 写前预测台账：登记预期 lift，发布后按 cohort 判定命中/未中 |
-| `wechat_analyze_wording` | 提交前自检 AI 味：长句比例、过渡词、hedging、强调，返回 `aiSmell` 与修改清单 |
-| `wechat_propose_standing_rule` | 提议一条全局记忆；证据充分（拒稿/连续出现 + 置信 ≥0.6）自动生效，否则待确认，人可在网页撤回 |
-| `wechat_submit_draft` | 把文章提交到网页「待审核」，不直接写公众号草稿 |
-| `wechat_upload_draft` | 旧工具名，兼容保留；行为改为提交待审核 |
-| `wechat_list_submissions` / `wechat_get_submission` | 查看投稿列表 / 单篇全文 |
-| `wechat_update_submission` / `wechat_delete_submission` | 修改或删除待审核/已拒绝投稿 |
-| `wechat_list_drafts` | 已通过审核并写入公众号草稿箱的记录 |
-| `wechat_publisher_status` | 公众号接口配置状态与封面是否就绪 |
+| `wechat_get_account`、`wechat_overview` | 账号定位、指标覆盖、近期发布和采集概况 |
+| `wechat_list_articles`、`wechat_top_articles`、`wechat_get_article` | 筛选文章、查询排行、按编号查看详情与历史 |
+| `wechat_trend`、`wechat_list_sync_runs` | 按天查询趋势和最近采集记录 |
+| `wechat_list_skills`、`wechat_get_skill` | 读取写稿约定、版本及参考文件 |
+| `wechat_list_rejected_feedback` | 查阅拒稿原文、选题说明和审核意见 |
+| `wechat_get_evolution_memory` | `view=brief` 获取写稿简报，`topic` 筛选题材，传 `decisionId`、`reviewId`、`articleId` 或 `predictionId` 查看相应记录 |
+| `wechat_save_published_memory`、`wechat_save_article_features` | 刷新近作、补备注、按维度修正标签 |
+| `wechat_save_evolution_analysis`、`wechat_save_hypotheses` | 保存复盘、措辞观察、决策反馈与可验证的假设 |
+| `wechat_save_predictions` | 登记单篇目标，发表后按预测 `id` 关联 `targetArticleId` |
+| `wechat_analyze_wording`、`wechat_propose_standing_rule` | 检查措辞、提议待确认的长期规则 |
+| `wechat_list_covers`、`wechat_upload_cover`、`wechat_upload_image` | 查找封面、上传封面或正文图片 |
+| `wechat_submit_draft`、`wechat_upload_draft` | 提交待审核稿件，后者为兼容旧名称。两者都要求封面 |
+| `wechat_list_submissions`、`wechat_get_submission` | 查看审核队列和稿件全文 |
+| `wechat_update_submission`、`wechat_delete_submission` | 修改待审核稿件或删除投稿。删除已上传投稿会尝试同步删除微信草稿 |
+| `wechat_list_drafts`、`wechat_publisher_status` | 核对已上传的草稿和公众号接口配置状态 |
 
-查询工具只读。写操作限于：提交/修改/删除待审核投稿，把近作记忆写入数据盘，以及提议全局记忆（证据充分的由 AI 自动生效）。通过审核与写入草稿箱只能由用户在网页操作；全局记忆以 AI 自主提议并自动生效为主，用户只在不认可时在网页停用/删除（覆盖 AI 决策）。没有发布、群发、修改已发表文章或触发采集的 MCP 工具。
+MCP 没有通过审核、正式发表、群发或启动采集的工具。详见 [MCP 参数和调用流程](docs/mcp.md)及[工具定义](server/mcp-tools.js)。
 
-更完整的参数、返回字段与 Agent 使用示例见 [docs/mcp.md](docs/mcp.md)。
+</details>
 
-## HTTP API
+## Android 客户端
 
-| 方法 | 路径 | 说明 |
-| --- | --- | --- |
-| GET | `/api/health` | 服务状态、版本与 MCP 地址 |
-| GET | `/api/overview?days=30` | 数据总览 |
-| GET | `/api/wechat/articles` | 文章列表：`q`、`pageType`、`sort`、`minReads`、`limit`、`offset` |
-| GET | `/api/wechat/articles/:id` | 单篇详情与历史 |
-| GET | `/api/wechat/trend?days=30` | 按天趋势，支持 `startDate`、`endDate` |
-| GET | `/api/wechat/daily` | 原始按天数据 |
-| GET | `/api/wechat/sync-runs?limit=50` | 采集记录 |
-| POST | `/api/wechat/browser/open` | 启动 Chromium 并打开登录页 |
-| POST | `/api/wechat/browser/reload` | 重新加载登录页、刷新二维码 |
-| POST | `/api/wechat/browser/close` | 关闭 Chromium，保留登录态 |
-| POST | `/api/wechat/browser/signout` | 删除浏览器配置目录并退出登录 |
-| GET | `/api/wechat/browser/status` | 登录状态、采集任务进度、定时采集状态；`?ensure=1` 时未打开则自动启动会话并探测 |
-| GET | `/api/wechat/browser/qr` | 当前登录二维码 PNG |
-| GET | `/api/wechat/collect/schedule` | 定时采集开关、间隔、下次运行时间与最近结果 |
-| PUT | `/api/wechat/collect/schedule` | 修改定时采集间隔，body：`intervalMinutes`（5–10080） |
-| POST | `/api/wechat/collect` | 启动采集任务，body：`pageType`、`days` |
-| POST | `/api/wechat/import?name=...&pageType=...&days=...` | 上传 CSV/XLSX，请求体为文件字节 |
-| GET | `/api/media` | 本机图片素材列表 |
-| POST | `/api/media` / `/api/media/import` | 上传 / 导入图片素材 |
-| GET | `/api/settings/account` | 账号标签 |
-| PUT | `/api/settings/account` | 保存账号名称、类型、定位（兼容旧接口） |
-| GET | `/api/settings/wechat-credentials` | 公众号 AppID/AppSecret 配置状态 |
-| POST | `/api/settings/wechat-credentials` | 保存公众号 AppID/AppSecret，只写入本机 |
-| GET | `/api/export` | 导出数据 JSON |
-| GET | `/api/backup` | 备份 SQLite |
-| GET | `/api/migration/export` | 导出完整迁移包（SQLite + 素材 + 进化记忆） |
-| POST | `/api/migration/import` | 导入迁移包，请求体为 zip 字节 |
-| GET | `/api/logs` | 运行日志 |
-| GET | `/api/wechat/publisher` | 公众号接口配置状态 |
-| GET | `/api/wechat/covers` | 可用封面素材 |
-| POST | `/api/wechat/cover` / `/api/wechat/covers/import` | 上传 / 导入封面 |
-| GET | `/api/wechat/evolution` | 写稿进化记忆（含全局记忆、`cohorts`+`featureCoverage`、`hypotheses`、`predictions`、`aiSuggestions`、`predictionSummary`、`decisions`） |
-| PUT | `/api/wechat/evolution/published-recent` | 覆盖近作快照 |
-| PUT | `/api/wechat/evolution/analysis` | 写入本轮复盘，并生成最近 12 轮内的一节措辞观察 |
-| PUT | `/api/wechat/evolution/predictions` | 写入/合并写前预测台账 |
-| POST | `/api/wechat/evolution/predictions/:id/resolve` | 把一条预测标记为 `confirmed` / `missed` / `pending` |
-| POST | `/api/wechat/evolution/wording-check` | 对正文做去 AI 味量化（纯统计，不落盘） |
-| POST | `/api/wechat/evolution/standing-rules` | 新增一条全局记忆；`propose=true` 且证据充分时 AI 自动生效 |
-| PATCH | `/api/wechat/evolution/standing-rules/:id` | 确认、停用或改写一条全局记忆（停用 AI 自动生效的规则会覆盖该 AI 决策） |
-| DELETE | `/api/wechat/evolution/standing-rules/:id` | 删除一条全局记忆 |
-| POST | `/api/wechat/evolution/decisions/:id/override` | 从「AI 决策」页一键撤回某条 AI 自主决策 |
-| GET | `/api/skills` | Skill 列表 |
-| GET | `/api/skills/:id` | Skill 元数据与文件列表 |
-| GET | `/api/update` | 整包服务更新状态。网页控制台不再提供入口 |
-| POST | `/api/update/check` | 检查远端服务版本 |
-| POST | `/api/update/apply` | 整包更新（Docker / 部署目录），不会只换前端 |
-| GET | `/download/android` | 下载最新正式 Release 里的完整 Android 安装包。半截文件不会下发。登录页和顶栏都指向这里。网站上没有 `/app` 页面 |
-| GET | `/api/app-release` | 最近一次读到的正式 Release。界面在安装包里，服务器不托管 App 页面 |
-| POST | `/api/app-release/check` | 读取 GitHub 最新正式 Release 的版本。有新版本时，App 打开 `/download/android` |
-| GET | `/api/wechat/submissions?status=pending` | 待审核投稿列表与计数 |
-| GET | `/api/wechat/submissions/:id` | 单篇投稿完整内容 |
-| POST | `/api/wechat/submissions` | MCP/API 提交投稿 |
-| PATCH | `/api/wechat/submissions/:id` | 修改待审核投稿 |
-| POST | `/api/wechat/submissions/:id/approve` | 通过审核并写入公众号草稿箱 |
-| POST | `/api/wechat/submissions/:id/reject` | 拒绝投稿，body：`note` |
-| GET | `/api/wechat/drafts` | 已写入草稿箱的记录 |
-| POST | `/api/wechat/drafts` | 创建公众号草稿 |
-| DELETE | `/api/wechat/drafts/:mediaId` | 删除公众号草稿并标记本地记录 |
-| POST | `/mcp` | MCP Streamable HTTP |
+从 [GitHub Releases](https://github.com/flow2dream/wechat-chapter/releases/latest) 下载「稿序」APK。手机端提供概览、文章、审核、采集和进化五个入口，已安装的版本可从「概览 → 设置 → 检查更新」获取新包。
 
-## 环境变量
+- **连接地址**　仓库提供的 APK 默认连接 `https://bangnote.cn`。自建服务可先用手机浏览器访问自己的站点。若要使用独立 App，在 `.env.capacitor.local` 设置 `VITE_API_BASE` 为自己的 HTTPS 地址，然后重新构建。
+- **版本区别**　[服务端版本](package.json)和 [App 版本](src/app/version.json)独立。网页随服务部署更新，手机界面打包在 APK 内。新版 AI 决策的完整证据和处理操作可先在网页查看。
+- **安装方式**　当前分发的是固定调试签名 APK，供个人安装。覆盖安装需要相同包名、兼容签名和递增版本号。应用商店分发需改用正式签名。
+
+<details>
+<summary>自行构建 APK</summary>
+
+准备 Node.js 24、JDK 21 和 Android SDK。首次从源码构建要先生成 `android/` 工程。下列命令在仓库根目录执行。
+
+```bash
+npm ci
+npm run build:capacitor
+npx cap add android
+npm run sync:capacitor
+cd android
+./gradlew assembleDebug
+```
+
+已有 `android/` 目录时，直接从仓库根目录执行 `npm run sync:capacitor` 再构建。Windows 使用 `gradlew.bat assembleDebug`。产物位于 `android/app/build/outputs/apk/debug/app-debug.apk`。
+
+SDK 版本与打包步骤见 [Android 构建工作流](.github/workflows/android-apk.yml)，发版流程见 [Android 发布说明](docs/android-release.md)。
+
+</details>
+
+## 服务器部署
+
+前端由 React 和 Vite 构建，Express 同时提供网页、数据 API 和 MCP。Playwright 在服务端运行 Chromium，采集时需要能访问 `mp.weixin.qq.com`。文章和历史指标使用 SQLite 存储。
+
+**远程使用前先配置访问控制。** 稿序采用共享工作区，默认监听 `127.0.0.1:3001`。请用 HTTPS 反向代理或私有网络访问，并设置 `APP_PASSWORD` 或等效的认证措施。数据目录包含微信登录状态，应限制读写权限。
+
+### Node.js
+
+从 [.env.example](.env.example) 复制一份 `.env`，配置 `PUBLIC_BASE_URL`、`APP_PASSWORD` 和持久化的 `DATA_DIR`。Linux 服务器首次安装时，用下面的命令代替本机启动步骤中的依赖安装和构建。
+
+```bash
+npm ci
+npx playwright install --with-deps chromium
+npm run build
+npm start
+```
+
+访问 `/api/health`，确认 `ok` 为 `true` 且 `service` 为 `wechat-data-api`。升级前备份数据和配置，更新代码、安装依赖、重新构建并重启服务。
+
+### Docker
+
+准备好 `.env` 和宿主机数据目录后，在仓库根目录执行。镜像内已安装 Chromium 与迁移工具。
+
+```bash
+docker build -t wechat-data-console:local .
+docker run -d --name wechat-data --restart unless-stopped \
+  -p 127.0.0.1:3001:3001 --shm-size=1g \
+  -v /srv/wechat-data:/data --env-file .env \
+  -e HOST=0.0.0.0 -e PORT=3001 -e DATA_DIR=/data \
+  wechat-data-console:local
+```
+
+[生产 Compose 文件](docker-compose.prod.yml) 使用固定宿主机路径，并挂载了 Docker 套接字和宿主机仓库。使用前请核对挂载权限，按自己的环境设置 `PUBLIC_BASE_URL` 和 `IMAGE_TAG`。采用该配置时，在**宿主机**更新代码并运行 `docker compose -f docker-compose.prod.yml up -d --build`，容器内自更新已禁用。
+
+<details>
+<summary>环境变量与默认值</summary>
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `HOST` | `127.0.0.1` | 监听地址；公网部署改 `0.0.0.0` 并加认证 |
-| `PORT` | `3001` | 服务端口 |
-| `APP_PASSWORD` | 空 | 初始访问密码；浏览器用登录页，MCP 用 Basic Auth（`admin`）。也可在设置页修改。保存到数据目录后只留 scrypt 哈希 |
-| `APP_DATA_KEY` | 空 | 凭据加密密钥，32 字节 base64 或 64 位十六进制。留空则自动生成 `DATA_DIR/.app-data-key`。设在环境变量后，只备份数据目录无法解密 AppSecret |
-| `PUBLIC_BASE_URL` | 本机地址 | 对外地址，用于 MCP 配置展示 |
-| `DATA_DIR` | `./data` | SQLite、素材、进化记忆与 Chromium 登录态目录 |
-| `WECHAT_BROWSER_HEADLESS` | `true` | 本地调试可设 `false` |
-| `WECHAT_COLLECT_INTERVAL_MINUTES` | `60` | 首次启动的默认采集间隔（分钟）；页面保存后以页面值为准，`0` 仅首次关闭 |
-| `WECHAT_COLLECT_DAYS` | `3` | 定时自动更新只刷新最近 N 天发布的文章；`all` 表示不按天截断 |
-| `WECHAT_COLLECT_LIMIT` | 空 | 定时采集最多保留最新 N 篇；默认不按篇数截断 |
-| `WECHAT_COLLECT_PAGE_TYPE` | `published` | 定时采集页面：`published` / `drafts` / `analytics` |
-| `WECHAT_COLLECT_RUN_ON_START` | `false` | 服务启动后是否立刻跑一次定时采集 |
-| `WECHAT_BROWSER_PROBE_ON_START` | `true` | 服务启动后是否自动打开公众号后台并探测登录态；测试可设 `false` |
-| `WECHAT_APP_ID` | 空 | 公众号 AppID 兜底值；设置页保存的值优先 |
-| `WECHAT_APP_SECRET` | 空 | 公众号 AppSecret 兜底值；设置页保存的值优先 |
-| `WECHAT_THUMB_MEDIA_ID` | 空 | 默认封面素材 ID；也可上传封面后自动保存 |
-| `WECHAT_API_BASE` | 微信官方地址 | 测试时指向假微信 API |
+| `HOST`、`PORT` | `127.0.0.1`、`3001` | 服务监听地址和端口 |
+| `DATA_DIR` | `./data` | 持久化目录，容器示例使用 `/data` |
+| `PUBLIC_BASE_URL` | `http://127.0.0.1:3001` | 对外访问地址，用于生成 MCP 配置等链接。默认端口跟随 `PORT` |
+| `APP_PASSWORD` | 空 | 初始访问密码，可在「设置与 MCP」修改。页面保存的设置优先，密码以 scrypt 哈希保存 |
+| `APP_DATA_KEY` | 自动生成 | 加密公众号凭据的 32 字节密钥，可用 Base64 或 64 位十六进制。留空时默认保存在 `DATA_DIR/.app-data-key` |
+| `WECHAT_BROWSER_HEADLESS` | `true` | 服务器通常使用无头浏览器 |
+| `WECHAT_BROWSER_PROBE_ON_START` | `true` | 启动时探测公众号登录状态 |
+| `WECHAT_COLLECT_INTERVAL_MINUTES` | `60` | 初始间隔。未在页面保存间隔时，设为 `0` 可关闭定时采集 |
+| `WECHAT_COLLECT_DAYS` | `4` | 最近 N 个自然日，`all` 表示全部历史 |
+| `WECHAT_COLLECT_LIMIT` | 不限 | 定时采集按最新文章数限制，首次全量时忽略 |
+| `WECHAT_COLLECT_PAGE_TYPE` | `published` | 可选 `published`、`drafts`、`analytics` |
+| `WECHAT_COLLECT_RUN_ON_START` | `false` | 启用定时采集后，是否在服务启动时立即运行一次 |
+| `WECHAT_COMPACT_HOUR`、`WECHAT_COMPACT_MINUTE` | `0`、`10` | 每日快照整理的目标时刻，时区为 `Asia/Shanghai` |
+| `WECHAT_COMPACT_DISABLED` | `false` | 设为 `1` 关闭每日整理 |
+| `WECHAT_APP_ID`、`WECHAT_APP_SECRET` | 空 | 公众号接口凭据，优先使用设置页保存的值 |
+| `WECHAT_THUMB_MEDIA_ID` | 空 | 默认微信封面素材 ID |
+| `WECHAT_API_BASE` | 微信官方接口 | 测试环境可替换接口地址 |
 
-## 目录
+</details>
 
-```text
-server/
-  index.js             数据 API、静态页面、采集与 MCP 路由
-  wechat-browser.js    Playwright 持久化会话、扫码登录、采集任务
-  collect-scheduler.js 定时采集调度、防重入与最近结果
-  migration.js         迁移包导出/导入、校验与自动备份
-  article-evolution.js 写稿近作记忆与复盘落盘
-  skills.js            Skill 列表、按需读取与打包下载
-  app-update.js        Docker / 部署目录一键更新（网页不再提供入口）
-  app-frontend.js      读取 GitHub Release 里的 Android 安装包，不托管 App 页面
-  wechat/              页面解析、导航、CSV、链接规范化、注入脚本
-  draft-service.js     草稿校验、外链图片处理与上传
-  wechat-data.js       文章/指标/趋势查询与统计口径
-  mcp-tools.js         MCP 工具定义
-  mcp-server.js        JSON-RPC 核心
-  mcp-stdio.js         stdio 传输
-  mcp-http.js          Streamable HTTP 传输
-  store.js             SQLite 读写
-  wechat-sync.js       采集载荷校验
-skills/
-  wechat-article/      线上写稿约定（经 MCP 拉取）
-src/
-  main.jsx             数据工作台
-  WechatAnalytics.jsx  趋势分析
-docs/
-  mcp.md               MCP 参数与示例
-Dockerfile
-docker-compose.prod.yml
-```
+## 数据迁移
 
-`docs/` 下与写作、选题、插件、发布相关的旧文档属于 1.x 历史资料，不再对应当前版本。
+换机用「设置与 MCP → 数据迁移」导出 ZIP。**只备份 `publisher.sqlite` 会遗漏图片和进化记忆。**
 
-## 验证
+| 数据 | 迁移方式 |
+| --- | --- |
+| 文章、指标、快照、采集记录、投稿、草稿记录、账号设置和日志 | 包含在 `publisher.sqlite` |
+| 封面和正文图片 | 包含在 `article-media/` |
+| 近作、规则、假设、预测、复盘与决策历史 | 包含在 `article-evolution/`，其中包含 `history.sqlite` |
+| `.env`、访问密码、登录令牌、公众号接口凭据和解密密钥 | 不随迁移包导出，在目标环境单独配置 |
+| 微信扫码登录状态 | 保留在原机 `wechat-browser-profile/`，新机器重新扫码 |
+| 写稿 Skill | 随项目代码更新 |
 
-```bash
-npm test          # 数据聚合、API、MCP、采集器状态、投稿审核与草稿上传
-npm run build     # 前端构建
-```
+导入会覆盖目标库、素材和进化记忆。先等采集结束，核对目标站点，再导入。系统会在 `DATA_DIR/.migration-backups/` 保留导入前的备份。旧版 v1 包不含进化记忆时，会保留目标机已有的记忆。迁移包上传上限为 250 MB，Windows 使用 `tar.exe`，其他系统需要 `zip` 和 `unzip`。
 
-测试覆盖指标取最新累计值、筛选/排序/分页、总览与趋势口径、单篇历史、HTTP MCP 调用、stdio 传输、CSV/XLSX 导入、采集器登录检测与任务失败状态，以及草稿参数校验、外链图片剥离、草稿上传/列表/删除，MCP 投稿 → 待审核 → 通过写入 / 拒绝不写入，以及迁移包含进化记忆的导入导出。
+若要做完整灾备，请在停服后备份整个 `DATA_DIR` 和部署配置，在受控位置单独保存外部密钥。设置页保存的公众号凭据使用 AES-256-GCM 加密，恢复 `wechat-credentials.json` 时需要原来的解密密钥。
 
-## 已知限制
+## 开发与验证
 
-- 公众号没有提供逐篇阅读量的公开 API，只能读取后台页面；微信改版后页面选择器需要同步更新。
-- 服务端无头 Chromium 可能被微信风控拦截，尤其数据中心 IP；先在本机验证登录与采集。
-- 二维码有时效，过期后需要手动刷新。
-- 采集任务最长约 2 分钟；超时会在任务状态中报错，已完成批次不会回滚。
-- 服务没有内置账号体系，公网部署必须放在反向代理认证之后。
+安装依赖后运行 `npm run dev`，打开 [Vite 开发页](http://127.0.0.1:5173)。Vite 将 `/api` 请求转发到本机 `3001` 端口。开发脚本会监听所有网卡，请在可信网络中使用。测试 MCP 时直接连接 `http://127.0.0.1:3001/mcp`。
+
+| 命令 | 检查内容 |
+| --- | --- |
+| `npm test` | 采集、去重、统计、进化记忆、审核、迁移、MCP 和前端逻辑 |
+| `npm run build` | 构建网页到 `dist/` |
+| `node scripts/e2e-api.mjs` | 使用临时数据目录启动服务，检查 API、MCP 配置和进化记忆流程 |
+| `npm run test:ui` | 重新构建网页和 App 前端，用 Playwright 和本地示例数据验证交互 |
+
+[GitHub CI](.github/workflows/ci.yml) 在 Linux 上执行前三项。运行界面测试前先用 `npm run browser:install` 安装 Chromium，也可以设置 `PLAYWRIGHT_BROWSER_CHANNEL=chrome` 使用已安装的 Chrome。界面测试不会连接微信或线上数据台。
+
+<details>
+<summary>从哪里读代码</summary>
+
+| 要了解的流程 | 源码入口 |
+| --- | --- |
+| 网页与手机端 | [网页入口](src/main.jsx) · [趋势图](src/WechatAnalytics.jsx) · [决策页](src/EvolutionDecisions.jsx) · [Android 前端](src/app/main.jsx) |
+| 采集与导入 | [定时调度](server/collect-scheduler.js) · [浏览器采集](server/wechat-browser.js) · [表格解析](server/wechat/csv.mjs) |
+| 文章识别与统计 | [采集校验](server/wechat-sync.js) · [SQLite 与历史归并](server/store.js) · [文章查询](server/wechat-data.js) · [逐日统计](server/wechat-daily.js) |
+| 进化记忆 | [近作与复盘](server/article-evolution.js) · [证据与计分](server/evolution-evidence.js) · [建议生成](server/evolution-decisions.js) · [决策历史](server/evolution-decision-ledger.js) |
+| 投稿与集成 | [审核](server/draft-review.js) · [草稿上传](server/draft-service.js) · [MCP 工具](server/mcp-tools.js) · [写稿 Skill](skills/wechat-article/SKILL.md) · [迁移包](server/migration.js) |
+
+`docs/` 中关于 1.x 插件、选题和内容分发的文档仅供查阅历史版本。
+
+</details>
+
+## HTTP API
+
+下表列出常用路由。`:id` 等参数替换为对应记录的编号。启用访问密码后，浏览器使用登录会话，脚本可使用 Basic 认证。请求字段和返回值见 [服务端路由](server/index.js)。
+
+<details>
+<summary>数据查询、扫码登录与采集</summary>
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | `/api/health` | 服务状态、版本与 MCP 地址 |
+| GET | `/api/overview?days=30` | 文章总数、指标覆盖和趋势摘要 |
+| GET | `/api/wechat/articles` | 用 `q`、`pageType`、`days`、`minReads` 筛选，按 `sort` 排序，用 `limit` 和 `offset` 分页 |
+| GET | `/api/wechat/articles/:id` | 文章详情与历史，`historyLimit` 默认 60，最多 200 |
+| GET | `/api/wechat/trend?days=30` | 查询趋势，也可传 `startDate` 和 `endDate` |
+| GET | `/api/wechat/daily` | 逐日统计明细 |
+| GET | `/api/wechat/sync-runs?limit=50` | 查看采集记录 |
+| GET | `/api/wechat/browser/status` | 登录状态、采集进度和定时任务。传 `ensure=1` 可在浏览器未启动时打开并探测 |
+| GET | `/api/wechat/browser/qr` | 登录二维码 PNG |
+| POST | `/api/wechat/browser/open`、`/api/wechat/browser/reload` | 打开登录页或刷新二维码 |
+| POST | `/api/wechat/browser/close`、`/api/wechat/browser/signout` | 前者关闭浏览器并保留登录状态，后者清除扫码登录状态 |
+| GET、PUT | `/api/wechat/collect/schedule` | 查看定时任务，更新时提供 `intervalMinutes`，可同时传 `days` |
+| POST | `/api/wechat/collect` | 按 `pageType`、`days` 和 `limit` 启动采集，返回 `202` 后查进度 |
+| POST | `/api/wechat/import?name=articles.csv&pageType=published&days=all` | 请求体为 CSV、XLS 或 XLSX 文件字节，`name` 需包含正确扩展名 |
+
+</details>
+
+<details>
+<summary>进化记忆、决策与预测</summary>
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET | `/api/wechat/evolution` | 完整记忆，按 `days`、`basis`、`topic` 选择样本 |
+| GET | `/api/wechat/evolution?view=brief&days=30&basis=24h` | 写稿建议、适用规则、待办和证据缺口 |
+| GET | `/api/wechat/evolution/events` | 订阅记忆变更通知（SSE） |
+| GET | `/api/wechat/evolution/reviews/:id`、`/api/wechat/evolution/articles/:id` | 阅读历史复盘或单篇文章档案 |
+| PUT | `/api/wechat/evolution/published-recent` | 传 `fromLive=true` 刷新近作，`items` 可附备注 |
+| PUT | `/api/wechat/evolution/analysis` | 保存复盘、措辞观察、假设和 `decisionFeedback` |
+| PUT | `/api/wechat/evolution/features`、`/api/wechat/evolution/hypotheses` | 修正文章标签或保存假设 |
+| DELETE | `/api/wechat/evolution/hypotheses/:id` | 删除假设 |
+| PUT | `/api/wechat/evolution/predictions` | 登记预测或关联发表版 |
+| GET | `/api/wechat/evolution/predictions/:id/changes` | 回查更正记录 |
+| POST | `/api/wechat/evolution/predictions/:id/resolve` | 人工复核预测，提交 `status` 和 `reason` |
+| DELETE | `/api/wechat/evolution/predictions/:id` | 归档预测，填写 `reason` |
+| POST | `/api/wechat/evolution/wording-check` | 检查正文措辞，不保存正文 |
+| POST | `/api/wechat/evolution/standing-rules` | 添加规则，`propose=true` 提交待确认的提议 |
+| PATCH、DELETE | `/api/wechat/evolution/standing-rules/:id` | 确认、停用、修改或删除规则 |
+| GET | `/api/wechat/evolution/decisions/:id/history` | 查看决策的历次版本 |
+| POST | `/api/wechat/evolution/decisions/:id/review` | 处理指定版本的决策，版本已变化时返回 `409` |
+| POST | `/api/wechat/evolution/decisions/:id/override` | 撤回仍允许撤回的旧规则提议，保留历史和已确认规则 |
+
+</details>
+
+<details>
+<summary>投稿、审核、微信草稿与图片</summary>
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET、POST | `/api/wechat/submissions` | 查询投稿或提交待审核稿件，查询可传 `status=pending` |
+| GET、PATCH、DELETE | `/api/wechat/submissions/:id` | 查看、修改或删除投稿，只有待审核的稿件可编辑 |
+| POST | `/api/wechat/submissions/:id/approve` | 通过并写入微信草稿箱，建议传 `expectedUpdatedAt` 核对所审版本 |
+| POST | `/api/wechat/submissions/:id/reject` | 拒绝投稿，可传 `note` 说明原因 |
+| POST | `/api/wechat/submissions/:id/reopen` | 退回待审核，已上传的稿件会尝试同步删除微信草稿 |
+| GET、POST | `/api/wechat/drafts` | 查看草稿记录，或直接创建微信草稿。需要审核流程时请使用投稿接口 |
+| DELETE | `/api/wechat/drafts/:mediaId` | 删除微信草稿并更新本地记录 |
+| GET | `/api/wechat/publisher`、`/api/wechat/covers` | 查看草稿接口状态或封面库 |
+| POST | `/api/wechat/cover`、`/api/wechat/covers/import` | 上传或导入封面 |
+| GET、POST | `/api/media` | 查看或上传正文图片 |
+| POST | `/api/media/import` | 导入图片 |
+| GET | `/api/media/:id/file` | 读取图片文件 |
+| PATCH、DELETE | `/api/media/:id` | 修改或删除素材 |
+
+</details>
+
+<details>
+<summary>设置、迁移、MCP 和版本更新</summary>
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| GET、PUT | `/api/settings/account` | 读取或保存账号名称、类型和定位 |
+| GET、POST | `/api/settings/wechat-credentials` | 查看公众号接口配置状态或保存凭据 |
+| GET | `/api/logs` | 查询运行日志 |
+| GET | `/api/export`、`/api/backup` | 导出 JSON 或下载主数据库备份 |
+| GET | `/api/migration/export` | 下载包含素材和进化记忆的迁移包 |
+| POST | `/api/migration/import` | 上传 ZIP 文件字节并覆盖目标数据 |
+| GET | `/api/skills`、`/api/skills/:id` | 查看写稿 Skill 列表、元数据和文件目录 |
+| GET | `/api/mcp` | 获取客户端配置和工具定义 |
+| POST | `/mcp` | 通过 Streamable HTTP 发送 JSON-RPC 请求 |
+| GET | `/api/update` | 查看服务端更新状态和当前部署方式是否支持更新 |
+| POST | `/api/update/check`、`/api/update/apply` | 检查或应用服务更新。使用仓库内的 Compose 配置时请在宿主机更新 |
+| GET | `/api/app-release` | 查看最近一次读取的 Android Release 信息 |
+| POST | `/api/app-release/check` | 检查 GitHub 最新正式 Release |
+| GET | `/download/android` | 下载正式 Release 的 APK，手机端界面位于安装包内 |
+
+</details>
