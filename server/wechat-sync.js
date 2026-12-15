@@ -74,6 +74,43 @@ export function wechatContentIdentityKeys(accountId, item, pageType = '') {
   return [...new Set(keys)];
 }
 
+// 发表记录刚出现时可能还没有原文链接。先看完整批次和同一账号的历史记录，
+// 再把无链接观测指向唯一的原文，避免按遍历顺序把同名的两篇文章串起来。
+// 输入只包含一个账号的已发表文章。返回值以原对象为键，不改变原始采样。
+export function publishedLinkMatches(items, stored = []) {
+  const groups = new Map();
+  for (const rows of [stored, items]) {
+    for (const item of rows) {
+      const time = Date.parse(item?.publishedAt);
+      // 仅有日期的后台标签会解析成上海零点，不能用它推断精确发表时间。
+      if (!Number.isFinite(time) || (time + 8 * 3600000) % 86400000 === 0) continue;
+      const title = String(item.title || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+      if (!title) continue;
+      const key = `${time}\n${title}`;
+      if (!groups.has(key)) groups.set(key, { linked: [], partial: [], authors: new Set(), storedLinked: 0, storedPartial: 0 });
+      const group = groups.get(key);
+      const author = String(item.author || '').trim();
+      if (author) group.authors.add(author);
+      if (item.url) {
+        group.linked.push(item);
+        if (rows === stored) group.storedLinked++;
+      } else {
+        group.partial.push(item);
+        if (rows === stored) group.storedPartial++;
+      }
+    }
+  }
+  const matches = new Map();
+  for (const { linked, partial, authors, storedLinked, storedPartial } of groups.values()) {
+    if (!linked.length || !partial.length || authors.size > 1 || storedLinked > 1 || storedPartial > 1) continue;
+    const links = new Set(linked.map(item => wechatArticleIdentity(item.url)));
+    const [link] = links;
+    if (links.size !== 1 || !/^https:\/\/mp\.weixin\.qq\.com\/s(?:\/[^/?]+|\?__biz=[^&]+&mid=[^&]+)/.test(link)) continue;
+    for (const item of partial) matches.set(item, linked.at(-1));
+  }
+  return matches;
+}
+
 function assertNoSensitiveRawData(value, path = 'payload') {
   if (Array.isArray(value)) {
     value.forEach((item, index) => assertNoSensitiveRawData(item, `${path}[${index}]`));

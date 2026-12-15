@@ -236,6 +236,39 @@ test('HTTP API serves article data, overview, trend and detail', async () => {
   });
 });
 
+test('先无链接后补原文，文章列表、详情、概览和进化近作都只计一篇', async () => {
+  await withServer(async base => {
+    const title = '补齐原文链接的文章';
+    const publishedAt = new Date(Date.now() - 86400000).toISOString().slice(0, 10) + 'T05:47:00Z';
+    const url = 'https://mp.weixin.qq.com/s/publication';
+    const read = path => fetch(base + path).then(response => response.json());
+    const upload = async (link, reads) => {
+      const response = await fetch(`${base}/api/wechat/import?name=rows.csv&pageType=published`, {
+        method: 'POST', headers: { 'Content-Type':'application/octet-stream' },
+        body: Buffer.from(`文章标题,发表时间,文章链接,阅读次数\n${title},${publishedAt},${link},${reads}`),
+      });
+      assert.equal(response.status, 201);
+      return response.json();
+    };
+    const before = await read('/api/overview');
+    const initial = await upload('', 0);
+    const id = initial.changes[0].contentId;
+    const updated = await upload(url, 1);
+    assert.deepEqual([updated.insertedCount, updated.updatedCount], [0, 1]);
+    const list = await read(`/api/wechat/articles?pageType=published&q=${encodeURIComponent(title)}`);
+    assert.equal(list.total, 1);
+    assert.equal(list.items[0].id, id);
+    assert.equal(list.items[0].url, url);
+    const detail = await read(`/api/wechat/articles/${id}`);
+    assert.deepEqual(detail.history.map(p => p.reads), [0, 1]);
+    const after = await read('/api/overview');
+    assert.equal(after.publishedArticles, before.publishedArticles + 1);
+    assert.equal(after.snapshots, before.snapshots + 2);
+    const memory = await read('/api/wechat/evolution');
+    assert.deepEqual(memory.publishedRecent.items.filter(row => row.title === title).map(row => row.id), [id]);
+  });
+});
+
 test('大文件导入先整体验证，跨 500 行分界的同一文章只记录一次', async () => {
   await withServer(async base => {
     const first = Array.from({ length: 500 }, (_, i) => `批量测试第${i}篇,${i}`);

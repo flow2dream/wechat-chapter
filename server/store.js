@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { wechatArticleIdentity, wechatContentIdentityKeys } from './wechat-sync.js';
+import { publishedLinkMatches, wechatArticleIdentity, wechatContentIdentityKeys } from './wechat-sync.js';
 
 const MAX_RUN_CHANGES = 100;
 
@@ -34,6 +34,21 @@ db.exec(`
     last_seen_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS wechat_contents_account_idx ON wechat_contents(account_id, last_seen_at DESC);
+  -- 旧版把无链接和有链接的两次观测分配了不同编号。只建立连接内的映射，
+  -- 原表、快照、冻结读数和历史编号均不改写。出现第二个候选链接后可自动解除映射。
+  CREATE TEMP TABLE wechat_publication_pairs (
+    partial_id TEXT PRIMARY KEY, linked_id TEXT NOT NULL UNIQUE, account_id TEXT NOT NULL,
+    data TEXT NOT NULL, first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL
+  );
+  CREATE TEMP VIEW wechat_articles AS
+    SELECT c.id, c.account_id, c.page_type, coalesce(p.data,c.data) AS data,
+      coalesce(p.first_seen_at,c.first_seen_at) AS first_seen_at, coalesce(p.last_seen_at,c.last_seen_at) AS last_seen_at
+    FROM wechat_contents c LEFT JOIN wechat_publication_pairs p ON p.linked_id=c.id
+    WHERE c.id NOT IN (SELECT partial_id FROM wechat_publication_pairs);
+  CREATE TEMP VIEW wechat_article_sources AS
+    SELECT id AS article_id, id AS content_id FROM wechat_contents
+    UNION ALL SELECT linked_id, partial_id FROM wechat_publication_pairs
+    UNION ALL SELECT partial_id, linked_id FROM wechat_publication_pairs;
   CREATE TABLE IF NOT EXISTS wechat_content_snapshots (
     id TEXT PRIMARY KEY,
     content_id TEXT NOT NULL REFERENCES wechat_contents(id) ON DELETE CASCADE,
@@ -156,6 +171,36 @@ function mergeWechatContent(previous, incoming) {
   if (previous.pageType === 'published' && incoming.pageType === 'analytics') next.pageType = 'published';
   return next;
 }
+
+function refreshPublicationPairs(accountId) {
+  const accounts = new Map();
+  const rows = db.prepare(`SELECT id, account_id, data, first_seen_at, last_seen_at FROM wechat_contents
+    WHERE page_type='published' AND json_valid(data) ${accountId ? 'AND account_id=?' : ''}`);
+  for (const row of rows.iterate(...(accountId ? [accountId] : []))) {
+    if (!accounts.has(row.account_id)) accounts.set(row.account_id, []);
+    accounts.get(row.account_id).push({ ...row, data: JSON.parse(row.data) });
+  }
+  if (accountId) db.prepare('DELETE FROM wechat_publication_pairs WHERE account_id=?').run(accountId);
+  else db.exec('DELETE FROM wechat_publication_pairs');
+  const add = db.prepare('INSERT INTO wechat_publication_pairs VALUES (?,?,?,?,?,?)');
+  for (const [account, records] of accounts) {
+    const byData = new Map(records.map(row => [row.data, row]));
+    for (const [partial, linked] of publishedLinkMatches([], byData.keys())) {
+      const a = byData.get(partial), b = byData.get(linked);
+      const data = mergeWechatContent(partial, linked);
+      data.externalId = linked.externalId;
+      add.run(a.id, b.id, account, JSON.stringify(data), [a.first_seen_at,b.first_seen_at].sort()[0],
+        [a.last_seen_at,b.last_seen_at].sort()[1]);
+    }
+  }
+}
+
+function pairedArticles(accountId) {
+  return new Map(db.prepare('SELECT linked_id, data FROM wechat_publication_pairs WHERE account_id=?')
+    .all(accountId).map(row => [row.linked_id, JSON.parse(row.data)]));
+}
+
+refreshPublicationPairs();
 
 function snapshotReading(row, data = JSON.parse(row.data)) {
   const { metrics, readSnapshotId } = data;
@@ -422,6 +467,7 @@ export const store = {
         db.prepare(`INSERT INTO main.${quoteIdentifier(table)} (${list}) SELECT ${list} FROM migration.${quoteIdentifier(table)}`).run();
         copiedTables += 1;
       }
+      refreshPublicationPairs();
       db.exec('COMMIT');
     } catch (error) {
       try { db.exec('ROLLBACK'); } catch { /* ignore rollback failure */ }
@@ -454,7 +500,7 @@ export const store = {
       values.push(`%${query}%`, `%${query}%`);
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    return db.prepare(`SELECT id, data, first_seen_at, last_seen_at FROM wechat_contents ${where} ORDER BY last_seen_at DESC`)
+    return db.prepare(`SELECT id, data, first_seen_at, last_seen_at FROM wechat_articles ${where} ORDER BY last_seen_at DESC`)
       .all(...values)
       .map(row => ({ ...JSON.parse(row.data), id: row.id, firstSeenAt: row.first_seen_at, lastSeenAt: row.last_seen_at }))
       .filter(item => isWechatArticleTitle(item.title)).slice(safeOffset, safeOffset + safeLimit);
@@ -471,14 +517,17 @@ export const store = {
       values.push(`%${query}%`, `%${query}%`, `%${query}%`);
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    return db.prepare(`SELECT id, data, first_seen_at, last_seen_at FROM wechat_contents ${where} ORDER BY last_seen_at DESC`)
+    return db.prepare(`SELECT id, data, first_seen_at, last_seen_at FROM wechat_articles ${where} ORDER BY last_seen_at DESC`)
       .all(...values)
       .map(row => ({ ...JSON.parse(row.data), id: row.id, firstSeenAt: row.first_seen_at, lastSeenAt: row.last_seen_at }))
       .filter(item => isWechatArticleTitle(item.title));
   },
   wechatContentById(id) {
-    const row = db.prepare('SELECT id, data, first_seen_at, last_seen_at FROM wechat_contents WHERE id = ?').get(String(id ?? ''));
-    return row ? { ...JSON.parse(row.data), id: row.id, firstSeenAt: row.first_seen_at, lastSeenAt: row.last_seen_at } : null;
+    const requested = String(id ?? '');
+    const row = db.prepare(`SELECT data, first_seen_at, last_seen_at FROM wechat_articles
+      WHERE id=coalesce((SELECT linked_id FROM wechat_publication_pairs WHERE partial_id=?),?)`).get(requested, requested);
+    // 已绑定的历史预测仍按原始编号核验。
+    return row ? { ...JSON.parse(row.data), id: requested, firstSeenAt: row.first_seen_at, lastSeenAt: row.last_seen_at } : null;
   },
   wechatSnapshotCount() {
     return db.prepare('SELECT COUNT(*) AS count FROM wechat_content_snapshots').get()?.count ?? 0;
@@ -557,9 +606,10 @@ export const store = {
   wechatDailyAnalytics() {
     // 逐条聚合，只读取标题与快照，不为每次采集重复加载文章的全部历史指标。
     function* snapshots() {
-      const query = db.prepare(`SELECT s.content_id, s.data, s.captured_at, c.page_type,
+      const query = db.prepare(`SELECT coalesce(p.linked_id,s.content_id) AS content_id, s.data, s.captured_at, c.page_type,
         json_extract(c.data, '$.title') AS title
         FROM wechat_content_snapshots s JOIN wechat_contents c ON c.id = s.content_id
+        LEFT JOIN wechat_publication_pairs p ON p.partial_id = s.content_id
         WHERE c.page_type <> 'drafts' ORDER BY s.captured_at, s.created_at`);
       for (const row of query.iterate()) {
         yield {
@@ -647,8 +697,15 @@ export const store = {
   },
   topicResearchRuns() { return db.prepare('SELECT data FROM topic_research ORDER BY created_at DESC LIMIT 30').all().map(row=>JSON.parse(row.data)); },
   saveTopicResearch(run) { db.prepare('INSERT OR REPLACE INTO topic_research (id,data,created_at) VALUES (?,?,?)').run(run.id,JSON.stringify(run),run.createdAt); return run; },
-  wechatResearchTitles() { return db.prepare('SELECT data FROM wechat_contents').all().map(row=>JSON.parse(row.data).title).filter(Boolean); },
-  wechatResearchSnapshots() { return db.prepare('SELECT s.content_id,s.data,s.captured_at,c.data AS content_data FROM wechat_content_snapshots s JOIN wechat_contents c ON c.id=s.content_id ORDER BY s.captured_at,s.created_at').all().map(row=>({...JSON.parse(row.data),...Object.fromEntries(Object.entries(JSON.parse(row.content_data)).filter(([key])=>['title','publishedAt','pageType'].includes(key))),contentId:row.content_id,capturedAt:row.captured_at})); },
+  wechatResearchTitles() { return db.prepare('SELECT data FROM wechat_articles').all().map(row=>JSON.parse(row.data).title).filter(Boolean); },
+  wechatResearchSnapshots() {
+    return db.prepare(`SELECT coalesce(p.linked_id,s.content_id) AS content_id,s.data,s.captured_at,c.data AS content_data
+      FROM wechat_content_snapshots s JOIN wechat_contents c ON c.id=s.content_id
+      LEFT JOIN wechat_publication_pairs p ON p.partial_id=s.content_id ORDER BY s.captured_at,s.created_at`).all().map(row => {
+      const { title, publishedAt, pageType } = JSON.parse(row.content_data);
+      return { ...JSON.parse(row.data), title, publishedAt, pageType, contentId:row.content_id, capturedAt:row.captured_at };
+    });
+  },
   wechatSyncRuns({ limit = 50 } = {}) {
     const safeLimit = Math.max(1, Math.min(200, Number(limit) || 50));
     return db.prepare('SELECT data FROM wechat_sync_runs ORDER BY created_at DESC LIMIT ?')
@@ -657,7 +714,8 @@ export const store = {
   wechatContentSnapshots(contentId, { limit = 100 } = {}) {
     const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
     return db.prepare(`SELECT data, captured_at, created_at FROM wechat_content_snapshots
-      WHERE content_id = ? ORDER BY captured_at DESC, created_at DESC, id DESC LIMIT ?`)
+      WHERE content_id IN (SELECT content_id FROM wechat_article_sources WHERE article_id = ?)
+      ORDER BY captured_at DESC, created_at DESC, id DESC LIMIT ?`)
       .all(contentId, safeLimit)
       .map(row => ({ ...JSON.parse(row.data), capturedAt: row.captured_at, createdAt: row.created_at }));
   },
@@ -672,10 +730,12 @@ export const store = {
     }
     if (!ranges.size) return batches;
     const args = JSON.stringify([...ranges.keys()]);
-    const pins = db.prepare(`SELECT content_id, captured_at, snapshot_id AS id, metrics FROM wechat_evolution_checkpoints
-      WHERE content_id IN (SELECT value FROM json_each(?)) ORDER BY content_id, hours`);
-    const query = db.prepare(`SELECT content_id, captured_at, data, id FROM wechat_content_snapshots
-      WHERE content_id IN (SELECT value FROM json_each(?)) ORDER BY content_id, captured_at DESC`);
+    const pins = db.prepare(`SELECT a.article_id AS content_id, captured_at, snapshot_id AS id, metrics
+      FROM wechat_article_sources a JOIN wechat_evolution_checkpoints USING (content_id)
+      WHERE a.article_id IN (SELECT value FROM json_each(?)) ORDER BY a.article_id, hours`);
+    const query = db.prepare(`SELECT a.article_id AS content_id, captured_at, data, id
+      FROM wechat_article_sources a JOIN wechat_content_snapshots USING (content_id)
+      WHERE a.article_id IN (SELECT value FROM json_each(?)) ORDER BY a.article_id, captured_at DESC`);
     const seen = new Set(), saved = new Set();
     function add(id, { capturedAt, snapshotId, metrics, reads }, pinned, compacted) {
       const time = Date.parse(capturedAt);
@@ -702,11 +762,11 @@ export const store = {
     if (!ids.length) return result;
     const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
     const placeholders = ids.map(() => '?').join(',');
-    const rows = db.prepare(`SELECT content_id, data, captured_at, created_at FROM (
-      SELECT content_id, data, captured_at, created_at,
-        row_number() OVER (PARTITION BY content_id ORDER BY captured_at DESC, created_at DESC, id DESC) AS position
-      FROM wechat_content_snapshots WHERE content_id IN (${placeholders})
-    ) WHERE position <= ? ORDER BY content_id, position`).iterate(...ids, safeLimit);
+    const rows = db.prepare(`SELECT article_id AS content_id, data, captured_at, created_at FROM (
+      SELECT a.article_id, data, captured_at, created_at,
+        row_number() OVER (PARTITION BY a.article_id ORDER BY captured_at DESC, created_at DESC, id DESC) AS position
+      FROM wechat_article_sources a JOIN wechat_content_snapshots USING (content_id) WHERE a.article_id IN (${placeholders})
+    ) WHERE position <= ? ORDER BY article_id, position`).iterate(...ids, safeLimit);
     for (const row of rows) {
       const list = result.get(row.content_id);
       list.push({ ...JSON.parse(row.data), capturedAt: row.captured_at, createdAt: row.created_at });
@@ -743,24 +803,33 @@ export const store = {
           recordsByAlias.get(key).add(record);
         }
       };
-      // Canonical aliases also recognize records written by older desktop versions.
-      for (const record of db.prepare('SELECT id, identity_key, data, first_seen_at, last_seen_at FROM wechat_contents WHERE account_id = ?').all(normalizedPayload.accountId)) {
-        record.data = JSON.parse(record.data);
-        indexRecord(record);
+      const { accountId, pageType } = normalizedPayload;
+      const records = db.prepare('SELECT id, identity_key, data, first_seen_at, last_seen_at FROM wechat_contents WHERE account_id = ?').all(accountId);
+      for (const record of records) record.data = JSON.parse(record.data);
+      const matchesByItem = pageType === 'published' ? publishedLinkMatches(normalizedPayload.items,
+        records.map(r => r.data).filter(data => data.pageType === 'published')) : new Map();
+      // 若先见到无链接卡片，原编号也可被随后出现的原文键命中。
+      for (const record of records) {
+        const linked = matchesByItem.get(record.data);
+        indexRecord(record, linked ? [wechatContentIdentityKeys(accountId, linked, pageType)[0]] : []);
       }
       const itemsByIdentity = new Map();
       const aliasesByIdentity = new Map();
-      for (const item of normalizedPayload.items) {
-        if (!isWechatArticleTitle(item.title)) { run.skippedCount += 1; continue; }
+      for (const raw of normalizedPayload.items) {
+        if (!isWechatArticleTitle(raw.title)) { run.skippedCount += 1; continue; }
+        const linked = matchesByItem.get(raw);
+        const item = linked ? { ...raw, url: linked.url, externalId: linked.externalId,
+          identityKey: wechatContentIdentityKeys(accountId, linked, pageType)[0] } : raw;
         const aliases = aliasesByIdentity.get(item.identityKey) || new Set();
-        for (const key of wechatContentIdentityKeys(normalizedPayload.accountId, item, normalizedPayload.pageType)) aliases.add(key);
+        for (const key of wechatContentIdentityKeys(accountId, raw, pageType)) aliases.add(key);
         aliasesByIdentity.set(item.identityKey, aliases);
         const previous = itemsByIdentity.get(item.identityKey);
         itemsByIdentity.set(item.identityKey, previous ? { ...mergeWechatContent(previous, item), identityKey: item.identityKey } : item);
         if (previous) run.skippedCount += 1;
       }
       run.itemCount = itemsByIdentity.size;
-      const savedContentIds = new Set();
+      const previousPairs = pairedArticles(accountId);
+      const saved = new Map();
       for (const item of itemsByIdentity.values()) {
         const urlIdentity = wechatArticleIdentity(item.url);
         const matches = new Set(wechatContentIdentityKeys(normalizedPayload.accountId, item, normalizedPayload.pageType)
@@ -771,7 +840,8 @@ export const store = {
           // A reused DOM row ID without an article URL cannot identify one of several articles.
           candidates = candidates.filter(record => !wechatArticleIdentity(record.data.url));
         }
-        let existing = candidates.find(record => record.identity_key === item.identityKey) || candidates[0];
+        let existing = candidates.find(record => record.identity_key === item.identityKey)
+          || (urlIdentity && candidates.find(record => wechatArticleIdentity(record.data.url) === urlIdentity)) || candidates[0];
         const incomingData = {
           accountId: normalizedPayload.accountId,
           externalId: item.externalId || null,
@@ -797,6 +867,7 @@ export const store = {
           identityKey = wechatContentIdentityKeys(normalizedPayload.accountId, data, data.pageType)[0];
         }
         // Reuse one unambiguous identity without deleting pre-existing records or history.
+        if (urlIdentity && !existing?.data.url && item.externalId) data.externalId = item.externalId;
         if (existing) removeFromIndex(existing);
         const id = existing?.id ?? randomUUID();
         const firstSeenAt = existing ? [existing.first_seen_at, normalizedPayload.capturedAt].sort()[0] : normalizedPayload.capturedAt;
@@ -822,36 +893,24 @@ export const store = {
         db.prepare(`INSERT INTO wechat_content_snapshots (id, content_id, run_id, data, captured_at, created_at) VALUES (?, ?, ?, ?, ?, ?)
           ON CONFLICT(content_id, run_id) DO UPDATE SET data = excluded.data, captured_at = excluded.captured_at`)
           .run(randomUUID(), id, runId, JSON.stringify(snapshotData), snapshotCapturedAt, createdAt);
-        if (savedContentIds.has(id)) { run.skippedCount += 1; run.itemCount -= 1; }
-        else if (existing) {
-          // 「更新」只计指标真正变化的文章，与展开明细口径一致；仅刷新 last_seen 不算更新。
-          const metrics = collectMetricChanges(existing.data?.metrics, data.metrics);
-          if (metrics.length) {
-            run.updatedCount += 1;
-            if (run.changes.length < MAX_RUN_CHANGES) {
-              run.changes.push({
-                action: 'updated',
-                contentId: id,
-                title: data.title || item.title || '',
-                url: data.url || item.url || '',
-                metrics,
-              });
-            }
-          }
-        } else {
-          run.insertedCount += 1;
-          const metrics = collectMetricChanges([], data.metrics);
-          if (metrics.length && run.changes.length < MAX_RUN_CHANGES) {
-            run.changes.push({
-              action: 'inserted',
-              contentId: id,
-              title: data.title || item.title || '',
-              url: data.url || item.url || '',
-              metrics,
-            });
-          }
+        if (saved.has(id)) {
+          run.skippedCount += 1;
+          run.itemCount -= 1;
+          saved.get(id).data = data;
+        } else saved.set(id, { previous: previousPairs.get(id) ?? existing?.data, data });
+      }
+      refreshPublicationPairs(accountId);
+      // 整批落库后才对比列表所见的前后值。旧库较新的读数也可能来自无链接行。
+      const currentPairs = pairedArticles(accountId);
+      for (const [contentId, { previous, data }] of saved) {
+        const current = currentPairs.get(contentId) ?? data;
+        const metrics = collectMetricChanges(previous?.metrics, current.metrics);
+        if (!previous) run.insertedCount += 1;
+        else if (metrics.length) run.updatedCount += 1;
+        if (metrics.length && run.changes.length < MAX_RUN_CHANGES) {
+          run.changes.push({ action: previous ? 'updated' : 'inserted', contentId,
+            title: current.title || '', url: current.url || '', metrics });
         }
-        savedContentIds.add(id);
       }
       db.prepare('INSERT INTO wechat_sync_runs (id, data, created_at) VALUES (?, ?, ?)').run(runId, JSON.stringify(run), createdAt);
       if (audit) this.addAudit({
