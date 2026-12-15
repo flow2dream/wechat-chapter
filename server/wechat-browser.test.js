@@ -121,6 +121,45 @@ test('同一篇文章重复出现在卡片和表格时保留互补指标并区�
   }
 });
 
+test('限采两篇时，首篇的临时卡片不占第二篇的额度，采集结果按实际入库篇数显示', async () => {
+  const page = fakePage();
+  page.url = () => 'https://mp.weixin.qq.com/cgi-bin/appmsgpublish?sub=list';
+  const evaluate = page.evaluate.bind(page);
+  let advanced = false;
+  page.evaluate = async script => {
+    const result = await evaluate(script);
+    if (!result.tables) {
+      if ('moved' in result && !advanced) { advanced = true; return { moved: true, kind: 'scroll' }; }
+      return result;
+    }
+    result.capturedAt = '2026-12-15T06:08:03Z';
+    const table = result.tables[0];
+    const row = table.rows[0];
+    row.cells[1] = '今天 13:47';
+    if (advanced) {
+      table.rows = [{...row, cells:['第二篇文章','今天 11:38','7'], links:[]}];
+    } else {
+      table.rows.unshift({...row, links:[], cells:['测试文章','今天 13:47',''], metricHints:[{name:'点赞人数',value:3}]});
+    }
+    return result;
+  };
+  const dataDir = mkdtempSync(join(tmpdir(), 'wechat-limit-'));
+  try {
+    const collector = new WechatBrowserCollector({ dataDir, launch: fakeLauncher(page) });
+    collector.page = page;
+    const payload = await collector.extractArticles('published', 7, 2);
+    assert.equal(advanced, true);
+    assert.deepEqual(payload.items.map(row=>row.title), ['测试文章','测试文章','第二篇文章']);
+    assert.equal(payload.items[0].publishedAt, '2026-12-15T05:47:00.000Z');
+    assert.equal(payload.filteredOutCount, 0);
+    collector.collectData = async () => payload;
+    await collector.startCollection({ pageType:'published', limit:2, save:async () => ({itemCount:2}) });
+    assert.equal((await collector.waitForCollection()).saved, 2);
+  } finally {
+    rmSync(dataDir, { recursive:true, force:true });
+  }
+});
+
 test('extractArticles retries when a page navigation destroys the execution context', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'wechat-browser-'));
   try {

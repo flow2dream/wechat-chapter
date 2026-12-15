@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { filterWechatItemsByDays, normalizeCollectionDays, normalizeCollectionLimit, takeLatestWechatItems, uniqueWechatMetrics, wechatMetricPeriod } from './wechat/collection.mjs';
 import { inferWechatMetricName, inferWechatPageType, isWechatAuthenticatedEvidence, parseWechatArticleDate, extractWechatArticleTitle, extractWechatDateLabel } from './wechat/page.mjs';
 import { safeWechatArticleUrl } from './wechat/link.mjs';
+import { publishedLinkMatches, wechatArticleIdentity } from './wechat-sync.js';
 import { WECHAT_COLLECTION_PAGE_STATE_SCRIPT, wechatCollectionNavigationScript, wechatPublishedPageUrl } from './wechat/navigation.mjs';
 import { WECHAT_EXTRACTOR_SCRIPT, WECHAT_LIST_ADVANCE_SCRIPT } from './wechat/scripts.mjs';
 
@@ -15,6 +16,22 @@ const WECHAT_HOSTS = new Set(['mp.weixin.qq.com', 'login.weixin.qq.com', 'open.w
 const SENSITIVE_QUERY_KEYS = ['token', 'access_token', 'pass_ticket', 'ticket', 'wxtoken', 'session', 'sessionid', 'key', 'exportkey'];
 const PAGE_TYPES = new Set(['published', 'drafts', 'analytics']);
 const PAGE_LABELS = { published: '已发表文章', drafts: '草稿箱', analytics: '数据分析' };
+
+// “最近 N 篇”按篇限额。把同篇的候选行一起交给存储层，让它结合旧记录
+// 判断链接是否唯一，不能在这里提前丢掉无链接行的指标。
+function takeLatestCandidates(items, pageType, limit) {
+  if (pageType !== 'published' || limit == null) return takeLatestWechatItems(items, limit);
+  const matches = publishedLinkMatches(items);
+  if (!matches.size) return takeLatestWechatItems(items, limit);
+  const groups = new Map();
+  for (const item of items) {
+    const article = matches.get(item) || item;
+    if (!groups.has(article)) groups.set(article, []);
+    groups.get(article).push(item);
+  }
+  const result = takeLatestWechatItems([...groups.keys()], limit);
+  return { ...result, items: result.items.flatMap(item => groups.get(item)) };
+}
 
 function redactWechatUrl(value) {
   try {
@@ -318,9 +335,9 @@ export class WechatBrowserCollector {
         const result = await save(payload);
         this.collection.status = 'succeeded';
         this.collection.phase = 'complete';
-        this.collection.saved = payload.items.length;
+        this.collection.saved = result?.itemCount ?? payload.items.length;
         this.collection.result = result;
-        if (this.logger) this.logger.info?.('wechat', '公众号采集完成', `${payload.items.length} 篇 · ${PAGE_LABELS[payload.pageType] || payload.pageType}`);
+        if (this.logger) this.logger.info?.('wechat', '公众号采集完成', `${this.collection.saved} 篇 · ${PAGE_LABELS[payload.pageType] || payload.pageType}`);
       } catch (error) {
         this.collection.status = 'failed';
         this.collection.error = safeError(error);
@@ -470,6 +487,7 @@ export class WechatBrowserCollector {
       currentUrl = this.page.url();
       pageType = pageType || pageTypeForView;
       if (pageType !== pageTypeForView) throw new Error('翻页后公众号页面类型发生变化，已停止同步。');
+      const reference = new Date(extracted.capturedAt);
       for (const table of extracted.tables) {
         for (const row of table.rows) {
           const link = row.links.find(item => /^https:\/\/(mp\.weixin\.qq\.com\/s\/|mp\.weixin\.qq\.com\/s\?)/.test(item.href));
@@ -483,7 +501,7 @@ export class WechatBrowserCollector {
           }
           if (!title) continue;
           const dateLabel = row.dateLabel || extractWechatDateLabel([dateIndex >= 0 ? row.cells[dateIndex] : '', ...row.cells]);
-          const publishedAt = parseWechatArticleDate(dateIndex >= 0 ? row.cells[dateIndex] : '') ?? parseWechatArticleDate(dateLabel);
+          const publishedAt = parseWechatArticleDate(dateIndex >= 0 ? row.cells[dateIndex] : '', reference) ?? parseWechatArticleDate(dateLabel, reference);
           const articleUrl = link ? safeWechatArticleUrl(link.href) : '';
           if (!articleUrl && titleIndex < 0 && !(row.metricHints?.length) && !dateLabel && !(pageTypeForView === 'drafts' && row.rowId)) continue;
           const identity = articleUrl || pageType + '\n' + title + '\n' + (publishedAt ?? dateLabel);
@@ -512,8 +530,9 @@ export class WechatBrowserCollector {
             dateLabel,
             metrics: uniqueWechatMetrics(metrics),
           };
-          const existing = gatheredCandidates.get(identity);
-          if (!existing) gatheredCandidates.set(identity, item);
+          const key = articleUrl ? wechatArticleIdentity(articleUrl) : identity;
+          const existing = gatheredCandidates.get(key);
+          if (!existing) gatheredCandidates.set(key, item);
           else {
             // 同一文章可能同时出现在卡片、表格或相邻页，保留互补列和不同统计日。
             existing.metrics = uniqueWechatMetrics([...existing.metrics, ...item.metrics]);
@@ -526,7 +545,10 @@ export class WechatBrowserCollector {
       this.collection.phase = 'reading';
       this.collection.page = currentPage;
       this.collection.items = gatheredCandidates.size;
-      if (gatheredCandidates.size >= extractionLimit) { capped = true; break; }
+      if (collectionLimit != null && pageType === 'published' && gatheredCandidates.size >= extractionLimit) {
+        this.collection.items -= publishedLinkMatches(gatheredCandidates.values()).size;
+      }
+      if (this.collection.items >= extractionLimit) { capped = true; break; }
       // 列表通常按发布时间倒序：本页已发表日期全部早于「最近 N 天」窗口时停止翻页。
       if (collectionDays !== null && Number.isFinite(Date.parse(extracted.capturedAt))) {
         const cutoff = publicationCutoff(collectionDays, extracted.capturedAt);
@@ -536,7 +558,7 @@ export class WechatBrowserCollector {
           for (const row of table.rows) {
             const dateIndex = table.headers.findIndex(header => /时间|日期/.test(header));
             const dateLabel = row.dateLabel || extractWechatDateLabel([dateIndex >= 0 ? row.cells[dateIndex] : '', ...row.cells]);
-            const publishedAt = parseWechatArticleDate(dateIndex >= 0 ? row.cells[dateIndex] : '') ?? parseWechatArticleDate(dateLabel);
+            const publishedAt = parseWechatArticleDate(dateIndex >= 0 ? row.cells[dateIndex] : '', reference) ?? parseWechatArticleDate(dateLabel, reference);
             const publishedTime = Date.parse(publishedAt ?? '');
             if (!Number.isFinite(publishedTime)) continue;
             datedOnPage += 1;
@@ -563,7 +585,7 @@ export class WechatBrowserCollector {
     if (!PAGE_TYPES.has(pageType)) throw new Error('未识别出公众号文章列表、草稿箱或数据分析页面。');
     const allArticles = [...gatheredCandidates.values()];
     const filtered = filterWechatItemsByDays(allArticles, collectionDays, extracted.capturedAt);
-    const limited = takeLatestWechatItems(filtered.items, collectionLimit);
+    const limited = takeLatestCandidates(filtered.items, pageType, collectionLimit);
     const articles = limited.items.map(({ dateLabel: _dateLabel, ...article }) => article);
     if (!articles.length && !allArticles.length) {
       throw new Error('当前页面没有读取到文章卡片，请确认页面已加载或改用文件导入。');

@@ -149,6 +149,157 @@ test('WeChat article updates survive application process restarts', () => {
   });
 });
 
+const publication = `
+  import { listWechatArticles, wechatArticleDetail, wechatOverview, wechatDump } from './server/wechat-data.js';
+  const title = '本地任务模式上线';
+  const publishedAt = '2026-12-15T05:47:00.000Z';
+  const url = 'https://mp.weixin.qq.com/s/local-tasks';
+  const first = '2026-12-15T05:47:55.000Z', second = '2026-12-15T06:08:03.000Z';
+  const partial = { title, publishedAt, url:'', externalId:['published',title,publishedAt].join('\\n') };
+  const linked = { title, publishedAt, url, externalId:url };
+  const reads = value => [{ name:'阅读量', value }];
+  const save = (capturedAt, ...items) => sync({ ...base, capturedAt, items });
+`;
+
+test('13:47 首采没有原文，14:08 补齐链接时沿用编号并留下 0 → 1 两次采样', () => {
+  temporaryDatabase(dataDir => {
+    runInDatabase(dataDir, publication + `
+      const firstRun = save(first, { ...partial, metrics:reads(0) });
+      store.saveSetting('initial-id', firstRun.changes[0].contentId);
+    `);
+    runInDatabase(dataDir, publication + `
+      const id = store.getSetting('initial-id');
+      const run = save(second, { ...linked, metrics:reads(1) });
+      assert.equal(run.insertedCount, 0);
+      assert.equal(run.updatedCount, 1);
+      assert.equal(run.changes[0].contentId, id);
+      assert.deepEqual(run.changes[0].metrics, [{field:'reads',label:'阅读量',from:0,to:1}]);
+      const page = listWechatArticles(store, {pageType:'published'});
+      assert.equal(page.total, 1);
+      assert.equal(page.items[0].url, url);
+      assert.equal(page.items[0].id, id);
+      assert.deepEqual(wechatArticleDetail(store,id).history.map(p=>p.reads), [0,1]);
+    `);
+    runInDatabase(dataDir, publication + `
+      const run = save('2026-12-15T06:28:00Z', { ...partial, metrics:reads(3) });
+      assert.equal(run.insertedCount,0);
+      assert.equal(run.updatedCount,1);
+      assert.equal(store.wechatContents().length,1);
+      const id = store.getSetting('initial-id');
+      assert.equal(store.wechatContentById(id).url,url);
+      assert.equal(store.wechatContentById(id).externalId,url);
+      assert.deepEqual(wechatArticleDetail(store,id).history.map(p=>p.reads),[0,1,3]);
+    `);
+  });
+});
+
+test('同轮卡片和表格先后顺序不影响链接、快照、指标和变更明细', () => {
+  for (const reverse of [true, false]) temporaryDatabase(dataDir => runInDatabase(dataDir, publication + `
+    const items = [{...partial,metrics:reads(7)},{...linked,metrics:[{name:'点赞人数',value:2}]}];
+    const run = save(first, ...(${reverse} ? items.reverse() : items));
+    assert.deepEqual([run.itemCount,run.insertedCount,run.skippedCount],[1,1,1]);
+    assert.deepEqual(run.changes[0].metrics.map(m=>m.to),[7,2]);
+    assert.equal(store.wechatContents()[0].url,url);
+    assert.equal(store.wechatSnapshotCount(),1);
+    assert.equal(store.wechatContentSnapshots(run.changes[0].contentId)[0].metrics.length,2);
+  `));
+});
+
+test('同名冲突、不同账号、作者、时间、页面和缺失时间不能通过标题串联', () => {
+  temporaryDatabase(dataDir => runInDatabase(dataDir, publication + `
+    const other = {...linked,url:url+'-other', externalId:'another-link'};
+    const ambiguous = save(first, {...partial,metrics:reads(7)}, {...linked,metrics:reads(3)}, {...other,metrics:reads(2)});
+    assert.equal(ambiguous.itemCount,3);
+    save(second, {...partial,metrics:reads(8)});
+    const values = Object.fromEntries(listWechatArticles(store).items.map(i=>[i.url,i.reads]));
+    assert.deepEqual(values,{[url]:3,[other.url]:2,'':8});
+    for (const [index,patch] of [{author:'作者乙'},{publishedAt:'2026-12-15T05:48:00Z'},{publishedAt:null},
+      {title:'标题不同'},{publishedAt:'2026-12-14T16:00:00Z'},{pageType:'drafts'},{pageType:'analytics'}].entries()) {
+      const accountId='test-'+index;
+      const left={...partial, author:'作者甲'};
+      if (index===2 || index===4) left.publishedAt=patch.publishedAt;
+      sync({...base,accountId,items:[left]});
+      sync({...base,accountId,pageType:patch.pageType||'published',items:[{...linked,...patch}]});
+      assert.equal(store.wechatContents({accountId}).length,2,'case '+index);
+    }
+    sync({...base,accountId:'left',items:[partial]});
+    sync({...base,accountId:'right',items:[linked]});
+    assert.equal(store.wechatContents({accountId:'left'})[0].url,undefined);
+    assert.equal(store.wechatContents({accountId:'right'})[0].url,url);
+  `));
+});
+
+test('旧库分裂的两条记录在启动和迁移后合并查询，保留两套编号、原始快照与定时读数', () => {
+  temporaryDatabase(dataDir => {
+    runInDatabase(dataDir, publication + `
+      import { DatabaseSync } from 'node:sqlite';
+      const a = save(first,{...partial,author:'原作者',metrics:reads(0)}).changes[0].contentId;
+      const b = save(second,{...linked,title:'临时占位',metrics:reads(1)}).changes[0].contentId;
+      const legacy = new DatabaseSync(store.databaseFile);
+      legacy.prepare("UPDATE wechat_contents SET data=json_set(data,'$.title',?) WHERE id=?").run(title,b);
+      legacy.prepare("UPDATE wechat_content_snapshots SET data=json_set(data,'$.title',?) WHERE content_id=?").run(title,b);
+      legacy.prepare('INSERT INTO wechat_evolution_checkpoints VALUES(?,?,?,?,?,?)').run(a,24,'2026-12-16T05:47:00.000Z',0,'pin',JSON.stringify(reads(12)));
+      legacy.close();
+      store.saveSetting('ids',[a,b]);
+      store.vacuumInto(process.env.DATA_DIR+'/legacy.sqlite');
+    `);
+    runInDatabase(dataDir, publication + `
+      import { DatabaseSync } from 'node:sqlite';
+      const [a,b]=store.getSetting('ids');
+      const inspect = () => {
+        const page=listWechatArticles(store,{query:'原作者',limit:1});
+        assert.equal(page.total,1);
+        assert.equal(page.items[0].id,b);
+        assert.equal(page.items[0].url,url);
+        assert.equal(page.items[0].firstSeenAt,first);
+        assert.equal(store.wechatContents({offset:1}).length,0);
+        assert.equal(wechatOverview(store).publishedArticles,1);
+        assert.deepEqual(store.wechatDailyAnalytics()[0].cumulative.reads,{value:1,coverage:1});
+        assert.deepEqual(store.wechatResearchTitles(),[title]);
+        assert.deepEqual(store.wechatResearchSnapshots().map(row=>row.contentId),[b,b]);
+        assert.deepEqual(wechatDump(store).wechatSnapshots.map(row=>row.contentId),[b,b]);
+        const batch=store.wechatContentSnapshotsBatch([a,b],{limit:1});
+        const windows=[a,b].map(id=>({id,start:first,end:'2026-12-16T06:00:00Z'}));
+        const observed=store.wechatEvolutionSnapshots([a,b],windows);
+        for (const id of [a,b]) {
+          const detail=wechatArticleDetail(store,id);
+          assert.equal(detail.article.id,id);
+          assert.deepEqual(detail.history.map(s=>s.reads),[0,1]);
+          assert.deepEqual(batch.get(id).map(s=>s.capturedAt),[second]);
+          assert.deepEqual(observed.get(id).map(s=>s.metrics[0].value),[0,1,12]);
+        }
+        const db=new DatabaseSync(store.databaseFile,{readOnly:true});
+        assert.equal(db.prepare('SELECT count(*) n FROM wechat_contents').get().n,2);
+        assert.equal(db.prepare('SELECT count(distinct content_id) n FROM wechat_content_snapshots').get().n,2);
+        db.close();
+      };
+      inspect();
+      const run = save('2026-12-15T06:28:00Z',{...partial,metrics:reads(3)});
+      assert.equal(run.changes[0].contentId,b);
+      assert.deepEqual(wechatArticleDetail(store,a).history.map(s=>s.reads),[0,1,3]);
+      save('2026-12-15T06:48:00Z',{...linked,externalId:'other',url:url+'-other',metrics:reads(4)});
+      assert.equal(store.wechatContents().length,3,'出现歧义时不再自动归并旧记录');
+      store.replaceFromSqlite(process.env.DATA_DIR+'/legacy.sqlite');
+      inspect();
+      // 无链接行是最新一次观测：模拟旧版本的反向分裂和较早的回补。
+      const legacy=new DatabaseSync(store.databaseFile);
+      legacy.prepare("UPDATE wechat_contents SET data=json_set(data,'$.capturedAt',?,'$.metrics[0].measuredAt',?,'$.metrics[0].value',5) WHERE id=?")
+        .run('2026-12-15T06:18:00.000Z','2026-12-15T06:18:00.000Z',a);
+      legacy.prepare("UPDATE wechat_content_snapshots SET captured_at=?, data=json_set(data,'$.metrics[0].measuredAt',?,'$.metrics[0].value',5) WHERE content_id=?")
+        .run('2026-12-15T06:18:00.000Z','2026-12-15T06:18:00.000Z',a);
+      legacy.close();
+      store.vacuumInto(process.env.DATA_DIR+'/reverse.sqlite');
+      store.replaceFromSqlite(process.env.DATA_DIR+'/reverse.sqlite');
+      const late=save('2026-12-15T06:10:00Z',{...linked,metrics:reads(4)});
+      assert.equal(late.updatedCount,0);
+      assert.equal(listWechatArticles(store).summary.reads.value,5);
+      const correction=save('2026-12-15T06:28:00Z',{...linked,metrics:reads(3)});
+      assert.deepEqual(correction.changes[0].metrics.map(m=>[m.from,m.to]),[[5,3]]);
+      assert.deepEqual(wechatArticleDetail(store,a).history.map(s=>s.reads),[1,4,5,3]);
+    `);
+  });
+});
+
 test('WeChat legacy row identities upgrade in place without deleting stored history', () => {
   temporaryDatabase(dataDir => runInDatabase(dataDir, `
     import { createHash } from 'node:crypto';
