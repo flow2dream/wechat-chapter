@@ -5,7 +5,8 @@ import frontendMeta from './version.json';
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { installApk } from '@bangnote/apk-install';
-import { confirmOverride, decisionAction, FeatureEditor, GroupEvidence, PredictionActions, RecordWarning, RuleEvidence, RuleOptions, PredictionEvidence, predictionStatus, PredictionTarget, ReviewContext, SampleList } from '../EvolutionEvidence.jsx';
+import { DecisionCenter } from '../EvolutionDecisions.jsx';
+import { confirmOverride, FeatureEditor, GroupEvidence, PredictionActions, RecordWarning, RuleEvidence, RuleOptions, PredictionEvidence, predictionStatus, PredictionTarget, ReviewContext, SampleList } from '../EvolutionEvidence.jsx';
 import { ArticleRecord, Brief, ComparisonEditor, Coverage, ForecastScore, VersionList, useComparison } from '../EvolutionLearning.jsx';
 import { useReadRequest } from '../lib/read-request.js';
 import { clearSessionToken, getSessionToken, resolveApiUrl, setSessionToken } from '../lib/api-base.js';
@@ -149,7 +150,6 @@ const HYPOTHESIS_DIMENSION = { topic: '选题', framework: '框架', angle: '角
 const HYPOTHESIS_STATUS = { pending: '待验证', supported: '已验证', rejected: '已否定' };
 const PREDICTION_STATUS = { pending: '待验证', confirmed: '命中', missed: '未中' };
 const FEATURE_LABELS = [['topic', '选题'], ['framework', '框架'], ['angle', '角度'], ['opening', '开篇'], ['ending', '结尾'], ['titleStyle', '标题句式'], ['visual', '配图'], ['emphasis', '强调']];
-const DECISION_TYPE_LABEL = { rule: '全局记忆', hypothesis: '假设', feature: '特征' };
 const BASIS_LABEL = { '24h': '24 小时', '72h': '72 小时', total: '累计' };
 
 function evolutionRounds(markdown) {
@@ -281,20 +281,20 @@ function EvolutionPage({ active, onOpenArticle, onImage }) {
   const hypotheses = selected?.hypotheses ?? [];
   const predictions = memory?.predictions ?? [];
   const decisions = memory?.decisions ?? [];
+  const decisionCount = decisions.length + (memory?.decisionCenter?.items.length ?? 0);
   const features = memory?.features ?? [];
   const analysis = memory?.latestAnalysis || '';
   const logRounds = useMemo(() => evolutionRounds(memory?.evolutionLog || ''), [memory?.evolutionLog]);
   const baseline = published?.baseline ?? {};
   const windowDays = published?.windowDays || baseline.windowDays || 7;
-  const activeAiDecisions = decisions.filter(decision => decision.canOverride).length;
-  const emptyAll = memory && !published && !rules.length && !analysis && !logRounds.length && !hypotheses.length && !predictions.length && !memory?.archivedPredictions?.length && !decisions.length;
+  const emptyAll = memory && !published && !rules.length && !analysis && !logRounds.length && !hypotheses.length && !predictions.length && !memory?.archivedPredictions?.length && !decisionCount;
   const featureOf = item => features.find(feature =>
     item.id ? feature.id === item.id : feature.title === item.title) || {};
   const sectionCount = {
     predictions: memory?.predictionSummary?.pendingCount ?? 0,
     hypotheses: hypotheses.filter(hypothesis => hypothesis.status === 'pending').length,
     rules: rules.filter(rule => rule.applicable).length,
-    decisions: activeAiDecisions,
+    decisions: decisionCount,
   };
 
   const patchHypothesis = (hypothesis, status, conditions = {}) => run(async () => {
@@ -395,9 +395,9 @@ function EvolutionPage({ active, onOpenArticle, onImage }) {
   </div>}>
     {loading && !memory && <p className="app-empty"><LoaderCircle size={18} className="spin" /> 正在读取进化记忆…</p>}
     <RecordWarning skipped={selected?.skippedRecords ?? memory?.skippedRecords} />
-    {emptyAll && section !== 'rules' && <p className="app-empty">还没有进化记忆。完成一次写稿复盘后，可在这里查看近作和验证结果。</p>}
+    {emptyAll && section !== 'rules' && section !== 'decisions' && <p className="app-empty">还没有进化记忆。完成一次写稿复盘后，可在这里查看近作和验证结果。</p>}
     {comparing && comparison.controls}
-    {selected && !emptyAll && section === 'brief' && <Brief memory={selected} navigate={setSection} />}
+    {selected && section === 'brief' && <Brief memory={selected} navigate={setSection} />}
     {section === 'cohorts' && <Coverage cohorts={cohorts} />}
     {section === 'predictions' && <ForecastScore archives={memory?.archivedPredictions} summary={memory?.predictionSummary} />}
     {selected && !emptyAll && section === 'published' ? <>
@@ -541,24 +541,8 @@ function EvolutionPage({ active, onOpenArticle, onImage }) {
       )) : <p className="app-note">还没有全局记忆。写在这里的句子会一直留给每一篇。</p>}
     </> : null}
 
-    {selected && !emptyAll && section === 'decisions' ? (decisions.length ? decisions.map(decision => (
-      <article className={`app-evo-card ${decision.overridden ? 'is-muted' : ''}`} key={decision.id}>
-        <div className="app-evo-card-head">
-          {evolutionPill(decision.actor === 'ai' ? 'ai' : 'human', decision.actor === 'ai' ? 'AI' : '人工')}
-          <span className="app-evo-pill">{DECISION_TYPE_LABEL[decision.type] || decision.type || '决策'}</span>
-          <span className="app-evo-card-meta">{decisionAction(decision)}</span>
-        </div>
-        <p className="app-evo-sub">{decision.summary}</p>
-        {decision.evidence && Object.keys(decision.evidence).length ? <p className="app-evo-sub">
-          {Object.entries(decision.evidence).map(([key, value]) => `${key}: ${Array.isArray(value) ? `${value.length} 轮` : String(value)}`).join(' · ')}
-        </p> : null}
-        <div className="app-evo-actions">
-          {decision.canOverride ? <button className="app-chip-btn is-danger" type="button" disabled={busy} onClick={() => overrideDecision(decision.id)}>撤回</button> : null}
-          <span className="app-evo-card-meta">{decision.createdAt ? formatWhen(decision.createdAt) : ''}</span>
-        </div>
-      </article>
-    )) : <p className="app-note">这里记录 AI 提议、人工确认和撤回。新提议需要你确认后才会生效。</p>) : null}
-
+    {memory && section === 'decisions' && <DecisionCenter memory={memory} api={api} onChange={setMemory}
+      navigate={setSection} disabled={busy} override={overrideDecision} />}
     {section === 'analysis' && <ReviewContext comparison={selected?.reviewComparison} />}
     {section === 'analysis' && <VersionList reviews={memory?.reviews} api={api} />}
     {selected && !emptyAll && section === 'analysis' ? (analysis

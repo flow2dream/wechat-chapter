@@ -9,7 +9,8 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import './styles.css';
 import WechatAnalytics from './WechatAnalytics.jsx';
-import { confirmOverride, decisionAction, FeatureEditor, GroupEvidence, PredictionActions, RecordWarning, RuleEvidence, RuleOptions, PredictionEvidence, predictionStatus, PredictionTarget, ReviewContext, SampleList } from './EvolutionEvidence.jsx';
+import { DecisionCenter } from './EvolutionDecisions.jsx';
+import { confirmOverride, FeatureEditor, GroupEvidence, PredictionActions, RecordWarning, RuleEvidence, RuleOptions, PredictionEvidence, predictionStatus, PredictionTarget, ReviewContext, SampleList } from './EvolutionEvidence.jsx';
 import { ArticleRecord, Brief, ComparisonEditor, Coverage, ForecastScore, VersionList, useComparison } from './EvolutionLearning.jsx';
 import { ArticleDetailDrawer, ArticlesPage } from './ArticlesPage.jsx';
 import { api } from './lib/web-api.js';
@@ -1642,7 +1643,6 @@ const HYPOTHESIS_DIMENSION = { topic: '选题', framework: '框架', angle: '角
 const HYPOTHESIS_STATUS = { pending: '待验证', supported: '已验证', rejected: '已否定' };
 const FEATURE_DIMENSION_LABELS = [['topic', '选题'], ['angle', '角度'], ['framework', '框架'], ['opening', '开篇'], ['ending', '结尾'], ['titleStyle', '标题句式'], ['visual', '配图'], ['emphasis', '强调']];
 const PREDICTION_STATUS = { pending: '待验证', confirmed: '命中', missed: '未中' };
-const DECISION_TYPE_LABEL = { rule: '全局记忆', hypothesis: '假设', feature: '特征' };
 
 function EvolutionMemoryPage({ notify, active = true }) {
   const [memory, setMemory] = useState(null);
@@ -1691,6 +1691,7 @@ function EvolutionMemoryPage({ notify, active = true }) {
   const predictions = memory?.predictions ?? [];
   const predictionSummary = memory?.predictionSummary ?? { pendingCount: 0, suggestedCount: 0, confirmedCount: 0, missedCount: 0 };
   const decisions = memory?.decisions ?? [];
+  const decisionCount = decisions.length + (memory?.decisionCenter?.items.length ?? 0);
   const aiSuggestions = selected?.aiSuggestions ?? { pendingCount: 0, suggestedCount: 0, suggestedSupported: 0, suggestedRejected: 0 };
   const features = memory?.features ?? [];
   const analysisMarkdown = memory?.latestAnalysis || '';
@@ -1706,7 +1707,7 @@ function EvolutionMemoryPage({ notify, active = true }) {
     try { await navigator.clipboard.writeText(text); notify?.(`${label}已复制`); }
     catch { notify?.('复制失败，请手动选择文本', 'error'); }
   };
-  const emptyAll = !loading && !error && !published && !rules.length && !analysisMarkdown && !logMarkdown && !predictions.length && !memory?.archivedPredictions?.length && !hypotheses.length && !decisions.length;
+  const emptyAll = !loading && !error && !published && !rules.length && !analysisMarkdown && !logMarkdown && !predictions.length && !memory?.archivedPredictions?.length && !hypotheses.length && !decisionCount;
   const activeAiDecisions = decisions.filter(d => d.canOverride).length;
   const tabs = [
     { id: 'published', label: '近作快照', count: items.length || null },
@@ -1715,7 +1716,7 @@ function EvolutionMemoryPage({ notify, active = true }) {
     { id: 'hypotheses', label: '假设台账', count: hypotheses.length || null },
     { id: 'predictions', label: '写前预测', count: predictions.length || null },
     { id: 'rules', label: '全局记忆', count: rules.filter(rule => rule.applicable).length || null },
-    { id: 'decisions', label: 'AI 决策', count: activeAiDecisions || null },
+    { id: 'decisions', label: 'AI 决策', count: decisionCount || null },
     { id: 'analysis', label: '本轮复盘' },
     { id: 'log', label: '措辞观察' },
   ];
@@ -1731,7 +1732,7 @@ function EvolutionMemoryPage({ notify, active = true }) {
         : tab === 'rules'
           ? (rules.length ? JSON.stringify(rules, null, 2) : '')
           : tab === 'decisions'
-            ? (decisions.length ? JSON.stringify(decisions, null, 2) : '')
+            ? (decisionCount ? JSON.stringify({decisionCenter:memory?.decisionCenter,decisions}, null, 2) : '')
             : (tab === 'analysis' ? analysisMarkdown : logMarkdown);
   const applyRules = data => setMemory(current => data.memory || ({ ...(current || {}), standingRules: data.standingRules || [] }));
   const addRule = async (text, extra = {}) => {
@@ -2010,7 +2011,7 @@ function EvolutionMemoryPage({ notify, active = true }) {
           {tab === 'brief' && <Brief memory={selected} navigate={setTab} />}
           {tab === 'predictions' && <ForecastScore archives={memory?.archivedPredictions} summary={predictionSummary} />}
           {tab === 'cohorts' && <Coverage cohorts={cohorts} />}
-          {emptyAll && tab !== 'rules' ? (
+          {emptyAll && tab !== 'rules' && tab !== 'decisions' ? (
             <div className="empty-state evolution-empty">
               <div className="empty-icon"><TrendingUp size={22} /></div>
               <strong>还没有进化记忆</strong>
@@ -2251,35 +2252,8 @@ function EvolutionMemoryPage({ notify, active = true }) {
               ) : null}
             </section>
           ) : null}
-          {!emptyAll && tab === 'decisions' ? (
-            <section className="evolution-section" aria-label="AI 决策">
-              {decisions.length ? (
-                <div className="evolution-decision-list">
-                  {decisions.map(decision => (
-                    <article className={`evolution-decision ${decision.overridden ? 'is-overridden' : ''}`} key={decision.id}>
-                      <div className="evolution-decision-head">
-                        <span className={`evolution-pill is-${decision.actor}`}>{decision.actor === 'ai' ? 'AI' : '人工'}</span>
-                        <span className="evolution-decision-type">{DECISION_TYPE_LABEL[decision.type] || decision.type || '决策'}</span>
-                        <span className="evolution-decision-action">{decisionAction(decision)}</span>
-                      </div>
-                      <div className="evolution-decision-summary">{decision.summary}</div>
-                      {decision.evidence && Object.keys(decision.evidence).length ? (
-                        <div className="evolution-decision-evidence">
-                          {Object.entries(decision.evidence).map(([key, value]) => (
-                            <span key={key}>{key}: {Array.isArray(value) ? `${value.length} 轮` : String(value)}</span>
-                          ))}
-                        </div>
-                      ) : null}
-                      <div className="evolution-rule-actions">
-                        {decision.canOverride ? <button type="button" className="button secondary-button" disabled={ruleBusy} onClick={() => overrideDecision(decision.id)}>撤回</button> : null}
-                        <span className="evolution-decision-time">{formatEvolutionTime(decision.createdAt, '')}</span>
-                      </div>
-                    </article>
-                  ))}
-                </div>
-              ) : <div className="empty-small">这里记录 AI 提议、人工确认和撤回。新提议需要你确认后才会生效。</div>}
-            </section>
-          ) : null}
+          {memory && tab === 'decisions' && <DecisionCenter memory={memory} api={api} onChange={setMemory}
+            navigate={setTab} disabled={ruleBusy} override={overrideDecision} />}
           {!emptyAll && tab === 'analysis' ? (
             <section className="evolution-section" aria-label="本轮复盘">
               <ReviewContext comparison={selected?.reviewComparison} />

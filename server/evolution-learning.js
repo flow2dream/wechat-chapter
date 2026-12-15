@@ -208,19 +208,26 @@ export function overlaps(dimensions) {
   return result;
 }
 
-export function writingAdvice(hypotheses, outcomes, rules, topic) {
+export function writingAdvice(hypotheses, outcomes, rules, topic, holdFor = () => null) {
   const advice = hypotheses.flatMap(h => (h.track.topics.length ? h.track.topics : [h.track]).map(track => {
     const ev = h.cohortEvidence;
-    const action = ev.truncated ? '本轮取样不完整，请补齐数据或缩小验证范围。'
+    const stop = holdFor(h.id,track.topic);
+    const disabled = rules.some(r=>r.decisionStatus==='disabled' && r.evidence?.hypothesisId===h.id && r.topic===track.topic);
+    const below = ev.operator?.startsWith('l');
+    const action = stop ? stop.blocked || `作者已暂停。${stop.control.reason}`
+      : disabled ? '作者已停用相应数据策略。'
+      : ev.truncated ? '本轮取样不完整，请补齐数据或缩小验证范围。'
+      : ev.basis === 'total' ? '只有累计阅读，请补齐定时快照。'
       : h.status === 'rejected' ? '作者已否定，暂缓沿用。'
       : track.conflict || track.level === '出现反例' ? '请检查反例，暂缓沿用原判断。'
       : track.stale ? '剔除超过 90 天的读数后，证据不足，请重新取样。'
       : track.sensitive ? '移除一篇文章就可能改变结论，请补充同题材样本。'
+      : track.verdict === 'supported' && below ? '主组符合偏低的假设，复核差异，暂不扩大使用。'
       : track.verdict === 'supported' ? '在同类选题中复试，写前登记一个可测目标。'
       : track.topic && ev.matchedTopics?.some(p => p.topic === track.topic && p.usable) ? '本题材未达到比较门槛，继续观察。' : ev.reason || '等待可比样本。';
     return { id: h.id, claim: h.claim, level: track.level, action, due: track.due,
       support: track.activeSupport, against: track.activeAgainst, overlappingCounters: track.activeCounters.length,
-      topic: track.topic, reference: ev.reference, basis: ev.basis, recommend: track.repeated && h.status !== 'rejected' };
+      topic: track.topic, reference: ev.reference, basis: ev.basis, recommend: !stop && !below && !disabled && track.repeated && h.status !== 'rejected' };
   })).filter(r => !topic || !r.topic || r.topic === topic);
   return { topic, outcomes, preferences: rules.filter(r => r.applicable && r.kind === 'preference').map(r => r.text),
     suggestions: advice.filter(row => row.recommend),

@@ -197,6 +197,33 @@ try {
     assert(readFileSync(featuresPath,'utf8')===brokenFeatures,'损坏的同编号记录应原样保留');
   } finally { writeFileSync(featuresPath,validFeatures); }
 
+  // 临时数据目录中的审核队列，不连接公众号。先拒绝一份无预测稿，再由下一稿声明采用。
+  const submit = async (suffix,body,status) => {
+    const response = await fetch(`${base}/api/wechat/submissions${suffix}`,{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),
+    });
+    const data = await response.json();
+    assert(response.status===status,`投稿操作失败 ${response.status} ${data.error || ''}`);
+    return data;
+  };
+  const article = {title:'计量方法',content:'正文中的计量对象',cover:'local-cover'};
+  const first = await submit('',article,201);
+  await submit(`/${first.submissionId}/reject`,{note:'单位需要解释'},200);
+  const action = (await evolution('GET','?view=brief')).advice.decisions.actions.find(i=>i.type==='rejection');
+  assert(action?.version,'拒稿应自动进入简报');
+  const endpoint = `/decisions/${action.id}`;
+  const controls = {version:action.version,action:'pause',reason:'核实出处'};
+  const frozen = await evolution('POST',`${endpoint}/review`,controls);
+  await evolution('POST',`${endpoint}/review`,controls,409);
+  const declaration = {decisionId:action.id,version:action.version,choice:'adopt',reason:'首段写明单位'};
+  await submit('',{...article,decisionLinks:[declaration]},400);
+  const version = frozen.memory.decisionCenter.items.find(i=>i.id===action.id).version;
+  const resumed = await evolution('POST',`${endpoint}/review`,{...controls,version,action:'resume'});
+  declaration.version = resumed.memory.advice.decisions.actions.find(i=>i.id===action.id).version;
+  const second = await submit('',{...article,decisionLinks:[declaration]},201);
+  const record = (await evolution('GET',`${endpoint}/history`)).versions;
+  assert(record.length===4 && record[0].executions[0]?.id===second.submissionId,'投稿及人工操作应保留四个不同版本');
+  assert(!JSON.stringify(record).includes(article.content),'决策记录不能含投稿正文');
   console.log('API e2e OK');
 } catch (error) {
   console.error(error.message || error);

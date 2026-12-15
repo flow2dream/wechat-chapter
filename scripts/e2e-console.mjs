@@ -63,7 +63,7 @@ async function openConsole(browser, mobile) {
   const tasks = [];
   const evolution = createArticleEvolutionStore(dirName, {
     now: () => clock,
-    listSubmissions: () => tasks,
+    listSubmissions: () => [...tasks,{id:'feedback',status:'rejected',article:{title:'上次投稿'},reviewNote:'缺少单位说明'}],
     listSnapshots: id => id === 'a0' ? observations : [],
   });
   const [prediction] = evolution.savePredictions([{ claim: '工具更新发布满 24h 阅读高于基准', baselineReads: 100, expectedLift: 0.2 }]);
@@ -79,6 +79,7 @@ async function openConsole(browser, mobile) {
   evolution.saveLatestAnalysis('# 样本复盘');
   clock = Date.parse('2026-12-04T08:00:00Z');
   evolution.savePublishedRecent({ items: samples.slice(0, 2).map(item => ({ ...toArticleCard(item), note: '选题:工具更新；角度:教程方法' })) });
+  evolution.syncDecisions('startup');
   page.on('pageerror', error => errors.push(error.message));
   page.setDefaultTimeout(10_000);
   let listLoads = 0;
@@ -173,6 +174,11 @@ async function openConsole(browser, mobile) {
     }
     if (method === 'POST' && path.startsWith('/api/wechat/evolution/decisions/') && path.endsWith('/override')) {
       return json(evolution.overrideDecision(path.split('/').at(-2), route.request().postDataJSON().actor));
+    }
+    if (path.startsWith('/api/wechat/evolution/decisions/')) {
+      const id = path.split('/').at(-2);
+      if (method==='GET' && path.endsWith('/history')) return json({versions:evolution.decisionHistory(id)});
+      if (method==='POST' && path.endsWith('/review')) return json(evolution.actOnDecision(id,route.request().postDataJSON()));
     }
     if (route.request().method() === 'PUT' && path === '/api/wechat/evolution/features') {
       evolution.saveArticleFeatures(route.request().postDataJSON().features);
@@ -391,6 +397,26 @@ async function evolutionChecks(page, mobile, observations, legacyCondition, conf
   await click(rule, '设为作者偏好');
   await rule.getByRole('button', {name:'停用',exact:true}).waitFor();
   await tab(/决策/);
+  const center = page.getByRole('region',{name:'决策中心'});
+  await center.getByLabel('决策类型').selectOption('rejection');
+  await center.getByText('依据与执行记录',{exact:true}).click();
+  await check(page,'.dc-evidence','缺少单位说明');
+  await click(center,'处理这条决策');
+  await center.getByLabel('处理方式').selectOption('pause');
+  await center.getByLabel('处理理由').fill('等待核对单位');
+  await fits();
+  await click(center,'保存处理');
+  await check(page,'.dc-row','作者 · 暂停 · 等待核对单位');
+  await center.getByLabel('决策状态').selectOption('held');
+  await center.getByText('变更历史',{exact:true}).click();
+  await check(page,'.dc-row','第 1 版');
+  await fits();
+  await center.getByLabel('决策状态').selectOption('');
+  await click(center,'处理这条决策');
+  await center.getByLabel('处理理由').fill('本轮已核对');
+  await click(center,'保存处理');
+  await check(page,'.dc-row','作者 · 恢复跟踪 · 本轮已核对');
+  await center.getByLabel('决策类型').selectOption('');
   await page.getByText('历史提议',{exact:true}).waitFor();
   const undo = page.getByRole('button', {name:'撤回',exact:true});
   assert.equal(await undo.count(),1);

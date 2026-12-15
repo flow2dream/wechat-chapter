@@ -533,7 +533,12 @@ export const store = {
     return row ? JSON.parse(row.data) : null;
   },
   evolutionSubmissions() {
-    return db.prepare(`SELECT data FROM wechat_submissions WHERE json_type(data, '$.evolution')='object'
+    // 老投稿未绑定写前预测也有可用的审核意见。只取反馈和标题，不把这些稿件的正文带进决策。
+    return db.prepare(`SELECT CASE WHEN json_type(data, '$.evolution')='object' THEN data ELSE
+      json_object('id',id,'status',status,'reviewNote',json_extract(data,'$.reviewNote'),
+        'reviewedAt',json_extract(data,'$.reviewedAt'),'updatedAt',updated_at,
+        'article',json_object('title',json_extract(data,'$.article.title'))) END AS data
+      FROM wechat_submissions WHERE json_type(data, '$.evolution')='object' OR status='rejected'
       ORDER BY updated_at DESC`).all().map(row => JSON.parse(row.data));
   },
   deleteWechatSubmission(id) {

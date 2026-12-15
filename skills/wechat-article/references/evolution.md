@@ -9,6 +9,16 @@
 
 调用 `wechat_get_evolution_memory`。
 
+### 决策与实际执行
+
+1. 读 `advice.decisions.holds`、`gaps` 和 `actions`。`decisionCenter.items` 包含各项证据、适用范围、反例、关联投稿和复核结果。传 `decisionId` 查历次版本。`origin=retrospective` 的生成时间只表示系统回溯旧资料的时间。不要据此推断历史上曾采用该建议。
+2. 对本轮确实评估过的决策，在 `wechat_save_evolution_analysis` 的 `decisionFeedback` 数组中传 `decisionId`、`version`、`action` 和 `reason`。`try` 表示计划试用，`skip` 表示本轮跳过，`recheck` 表示需要核对。写清正文位置、适用条件或反例。没有可行动项时可传空数组，写清缺少的证据和下次复核条件。拒稿分类只用于检索，逐条核对原文、相关规则和后续是否复发。
+3. 确定题材后，最多挑一个主要变化复试。选题或写法试验须先登记同维度、同标签、同一观测时点的单篇阅读目标。累计阅读、标签相关性、单篇命中均无法证明因果。至少两轮独立样本支持且没有反例时才考虑长期策略，等待作者确认。
+4. 投稿前重新读取当前题材的 `advice.decisions.actions`。在 `wechat_submit_draft` 的 `decisionLinks` 中逐项使用最新 `id` 作为 `decisionId`，传 `version`、`choice` 和 `reason`。`adopt` 写明实际落实的位置，`skip` 说明跳过原因。采纳试验还要传 `topic` 及 `predictionIds`，这些预测同时列在投稿的顶层 `predictionIds` 或 `predictionLinks`。有 `hypothesisId` 时用顶层 `predictionLinks` 明确配对。检查项或跳过项不要绑定阅读成绩。若版本变了，重新审阅依据再提交。
+5. 发表后确认文章归属、题材与实际写法，核对冻结的 24h、72h 成绩和改稿记录。拒稿、未核实的发表归属、已撤销的写法和冲突读数不能计入当前效果。区分系统判断、Agent 意向、投稿声明和作者结论。不得代替作者确认、删除或恢复规则。
+
+### 核对原始台账
+
 - 确定题材后带 `topic` 再读一次 `standingRules`，只执行 `applicable=true` 的规则。作者偏好按确认结果执行。数据策略核对 `currentEvidence` 和 `reviewReason`，探索经验仅作参考。`decisionStatus` 记录作者原决定，新提议需确认。
 - `evolutionLog`：最近 12 轮措辞观察。样本摘要里的篇数和中位数是写入当时的服务端数字，只用来看当时的判断，不要抄进下一轮。
 - `latestAnalysis`：上一轮完整复盘。**先读它的选题归因、框架归因和假设台账**，再决定本轮选题与框架；措辞观察放最后。
