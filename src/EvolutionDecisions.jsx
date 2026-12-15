@@ -41,6 +41,7 @@ function Evidence({item:i,api}) {
     {e.count != null && <p>主组 {i.subject || '待确认'} · {e.count} 篇 · 阅读中位 {e.median ?? '—'} 次<br/>对照 {i.reference || '待确认'} · {e.referenceCount} 篇 · 阅读中位 {e.baseline ?? '—'} 次</p>}
     {e.support != null && <p>近 90 天独立支持 {e.support} 轮 · 反对 {e.against} 轮 · 重叠反例 {e.overlapping} 条{e.nextCheckAt && ` · 复核日 ${stamp(e.nextCheckAt)}`}</p>}
     {e.samples?.map(s => <Source api={api} id={s.id} key={s.id}>{s.main ? s.reference ? '两组' : '主组' : '对照'} · {s.title || s.id} · {s.reads} 次 · {stamp(s.capturedAt)}{s.sensitive && ' · 影响结论'}</Source>)}
+    {e.articleIds?.filter(id=>!e.samples?.some(s=>s.id===id)).map(id=><Source api={api} id={id} key={id}>台账参考文章 · {id}</Source>)}
     {e.feedback?.map(f => <blockquote key={f.id}>{f.note}<footer>{f.title || f.id} · {stamp(f.at)}</footer></blockquote>)}
     {e.related?.map(r=><p key={r.id}>相关记忆{r.status==='active'?'':r.status==='disabled'?'（停用）':'（待确认）'} · {r.text}</p>)}
     {e.verification && <p>{e.verification}</p>}{e.stamp && <p>措辞日志 · {e.stamp}</p>}
@@ -58,10 +59,11 @@ function Evidence({item:i,api}) {
     {i.executions.length > 0 && <h4>关联投稿</h4>}
     {i.executions.map(s => <div className="dc-execution" key={s.id}>
       <strong>{s.title || s.id} · {s.outcome}</strong><p>{s.actor==='human'?'作者':'写稿 Agent'} · {s.choice==='adopt'?'采用':'跳过'} · {s.reason}</p>
-      <small>投稿 {stamp(s.at)}{s.editedAt && ` · 改稿 ${stamp(s.editedAt)}`} · {s.id}</small>
+      <small>依据第 {s.revision} 版 · 投稿 {stamp(s.at)}{s.editedAt && ` · 改稿 ${stamp(s.editedAt)}`} · {s.id}</small>
       {s.note && <blockquote>{s.note}</blockquote>}
       {s.articleId && <Source api={api} id={s.articleId}>发表版 · {s.publishedTitle || s.articleId} · {stamp(s.publishedAt)}</Source>}
-      {s.windows.map(w => <p key={w.id}>{w.basis} · {target(w)} · {w.observed == null ? '暂不计分' : `${w.observed} 次 · ${statuses[w.status]}`}{w.binding==='late' && ' · 到期后关联'}</p>)}
+      {s.windows.map(w => w.status==='archived' ? <p key={w.id}>{w.basis} · 已归档，不计入当前成绩</p>
+        : <p key={w.id}>{w.basis} · {target(w)} · {w.observed == null ? '暂不计分' : `${w.observed} 次 · ${statuses[w.status]}`}{w.binding==='late' && ' · 到期后关联'}</p>)}
     </div>)}
     <small>首次记录 {i.createdAt ? stamp(i.createdAt) : '待保存'} · <span title={i.id}>编号 {i.id.slice(0,11)}</span></small>
   </div>;

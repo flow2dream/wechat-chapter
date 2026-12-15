@@ -156,12 +156,21 @@ test('累计量不参与选题。同口径探索、投稿、双时点冻结、�
   assert.equal(result().retained,true);
   assert.deepEqual(Object.fromEntries(result().windows.map(w=>[w.basis,w.status])),{'24h':'missed','72h':'confirmed'});
   assert.equal(item('prediction',i=>i.basis==='72h').evidence.observed,20);
+  const prior = s.decisionHistory(decision.id).find(i=>i.revision===result().revision);
+  assert.equal(prior.version,link.version);
+  assert.equal(prior.executions.length,0);
+  s.withMemory.deletePrediction(ps.find(p=>p.basis==='24h').id,'归档较早的目标');
+  assert.equal(result().windows.find(w=>w.basis==='24h').status,'archived');
+  const {assessment} = item('topic',i=>i.id===decision.id);
+  assert.equal(assessment.verified,1);
+  assert.equal(assessment.missed,0);
+  assert.equal(s.decisionHistory(decision.id).some(i=>i.assessment.verified===2),true);
   s.withMemory.saveArticleFeatures([{id:'published',topic:'企业应用'}]);
   assert.equal(result().retained,false);
   assert.equal(result().windows.length,0);
   state.submissions[0].status='rejected';
   s.syncDecisions('reject');
-  assert.equal(item('prediction').status,'hold');
+  assert.equal(item('prediction',i=>i.basis==='72h').status,'hold');
   assert.equal(result().windows.length,0);
 });
 
@@ -261,4 +270,20 @@ test('反向比较只解释阅读偏低的现象，不能据此优先推荐低�
   const {advice} = s.getMemory();
   assert.deepEqual(advice.suggestions,[]);
   assert.deepEqual(advice.decisions.actions,[]);
+});
+
+test('在两轮采集之间采用最新预览，保留执行前的证据，不把事后投稿反写到原始版本',t=>{
+  const {s,state,item} = setup(t);
+  state.submissions.push({id:'old',status:'rejected',reviewNote:'核对图注'});
+  const preview=item('rejection');
+  assert.equal(preview.trigger,'preview');
+  assert.equal(s.decisionHistory(preview.id).length,0);
+  const evolution=s.submissionContext({decisionLinks:[adopt(preview)]});
+  state.submissions.push({id:'new',status:'pending',evolution});
+  s.syncDecisions('submission');
+  const [after,before]=s.decisionHistory(preview.id);
+  assert.equal(before.version,preview.version);
+  assert.equal(before.executions.length,0);
+  assert.equal(after.executions[0].revision,before.revision);
+  assert.equal(after.executions[0].version,before.version);
 });

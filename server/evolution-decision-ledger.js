@@ -22,7 +22,7 @@ export function decisionView(record) {
   const live = !paused && !['archived','hold'].includes(data.status) && !data.blocked;
   const manual = { keep:'保留',adjust:'调整',discard:'放弃',observe:'继续观察',pause:'暂停' }[data.control?.action];
   const adopted = data.executions.filter(s => s.choice === 'adopt');
-  const scored = adopted.flatMap(s=>s.windows.filter(w=>w.status!=='pending'));
+  const scored = adopted.flatMap(s=>s.windows.filter(w=>['confirmed','missed'].includes(w.status)));
   const missed = scored.filter(w=>w.status==='missed').length;
   const repeats = adopted.filter(s=>s.repeated).length;
   const result = manual || (data.status === 'archived' ? '归档' : !live ? '暂停复核' : repeats || missed || data.status==='missed' ? '建议调整' : '继续观察');

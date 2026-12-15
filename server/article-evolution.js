@@ -1097,7 +1097,9 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
     const predictions = readPredictions().active;
     const task = taskForSubmission(input, predictions, readHypotheses(), listSubmissions(), LABELS);
     if (input.decisionLinks == null) return task;
-    const links = submissionDecisions(input.decisionLinks, getMemory().decisionCenter.items, task, predictions, LABELS);
+    // 在投稿进入审核队列之前固化采用依据。两次采集之间刚到期的观测可能尚未产生持久版本。
+    const links = coordinated(() => submissionDecisions(input.decisionLinks,
+      getMemory({},undefined,{trigger:'beforeSubmission'}).decisionCenter.items, task, predictions, LABELS))();
     if (!links.length) return task;
     return { ...(task || { taskId:randomUUID(), originalTitle:String(input.title || '').trim().slice(0,64), predictionIds:[], hypothesisIds:[] }), decisionLinks:links };
   }
@@ -2366,7 +2368,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
     const archivedPredictions = sample.archivedPredictions.map(p => ({ ...p, originalResult: first.get(p.id) || null }));
     // 全部归档保留原时点以核对投稿映射，只有仍代表当前发表归属的记录携带文章编号。
     const owners = new Set(sample.archivedBindings.map(p => p.id));
-    const archivedLinks = sample.archivedPredictions.map(p => ({ id: p.id, basis: p.basis,
+    const archivedLinks = sample.archivedPredictions.map(p => ({ id: p.id, basis: p.basis, archivedAt:p.archivedAt,
       targetArticleId: owners.has(p.id) ? p.targetArticleId : '', evaluation: { invalidBinding: sample.conflicts.has(p.id) } }));
     const outcomes = submissionOutcomes(hypotheses, sample.tasks, [...predictions, ...archivedLinks], observations, LABELS, topic);
     const skippedDecisions = [];

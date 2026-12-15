@@ -265,14 +265,14 @@ export function submissionDecisions(links, items, task, predictions, labels) {
       }
       if (!bases.has(item.basis)) fail(`采用试验前请先关联 ${item.basis} 的写前预测`);
     } else if (predictionIds.length) fail('检查项和跳过的决策不能计入阅读成绩');
-    const { id, version, type, title, topic, subject, dimension, basis, hypothesisId, definition } = item;
-    return { decisionId:id, version, type, title, topic, subject, dimension, basis, hypothesisId, definition, choice, reason, predictionIds };
+    const { id, version, revision, type, title, topic, subject, dimension, basis, hypothesisId, definition } = item;
+    return { decisionId:id, version, revision, type, title, topic, subject, dimension, basis, hypothesisId, definition, choice, reason, predictionIds };
   });
 }
 
 function execution(item, s, link, byId, observations, labels) {
-  const row = { id:s.id, title:s.article?.title, status:s.status, at:s.createdAt, editedAt:s.evolution.editedAt,
-    version:link.version, choice:link.choice, reason:link.reason, windows:[], actor:s.source === 'page' ? 'human' : 'agent' };
+  const row = { id:s.id, title:text(s.article?.title), status:s.status, at:s.createdAt, editedAt:s.evolution.editedAt,
+    version:link.version, revision:link.revision, choice:link.choice, reason:link.reason, windows:[], actor:s.source === 'page' ? 'human' : 'agent' };
   if (link.choice === 'skip') return { ...row, outcome:'已跳过' };
   if (s.status === 'rejected') {
     const repeated = item.type === 'rejection' && item.evidence.feedback?.some(f => f.id === s.id);
@@ -291,6 +291,7 @@ function execution(item, s, link, byId, observations, labels) {
   const assigned = rows(link.predictionIds).map(id => byId.get(id));
   if (!assigned.some(p=>p?.basis===item.basis) || assigned.some(p => !p || !timed(p.basis)) || new Set(assigned.map(p => p.basis)).size !== assigned.length) return { ...row, outcome:'预测映射异常' };
   for (const p of assigned) {
+    if (p.archivedAt) { row.windows.push({id:p.id,basis:p.basis,status:'archived'}); continue; }
     if (p.submission?.id !== s.id || (item.hypothesisId && p.submission.hypothesisId !== item.hypothesisId)
       || p.dimension !== item.dimension || claimSubject(p,labels) !== item.subject || forecastIssue(p) || !p.operator?.startsWith('g')) continue;
     const ev = p.evaluation;
@@ -298,8 +299,10 @@ function execution(item, s, link, byId, observations, labels) {
     row.windows.push({ id:p.id, basis:p.basis, target:p.targetReads ?? ev.threshold, direction:ev.direction,
       status:counted ? ev.suggestedStatus : 'pending', observed:counted ? ev.actualReads : null, capturedAt:ev.capturedAt, binding:ev.binding });
   }
-  return { ...row, retained:true, outcome:row.windows.some(w => w.status === 'missed') ? '保留写法，目标未中，复查偏差'
-    : row.windows.length === assigned.length && row.windows.length && row.windows.every(w => w.status === 'confirmed') ? '保留写法，目标命中，继续观察' : '保留写法，等待可核验读数' };
+  const live = row.windows.filter(w=>w.status !== 'archived');
+  return { ...row, retained:true, outcome:row.windows.length !== assigned.length ? '保留写法，预测映射待复核'
+    : !live.length ? '保留写法，预测均已归档' : live.some(w => w.status === 'missed') ? '保留写法，目标未中，复查偏差'
+      : live.every(w => w.status === 'confirmed') ? '保留写法，目标命中，继续观察' : '保留写法，等待可核验读数' };
 }
 
 export function executionsByDecision(items, submissions, predictions, observations, labels) {
@@ -310,7 +313,8 @@ export function executionsByDecision(items, submissions, predictions, observatio
     const links = rows(s.evolution?.decisionLinks);
     for (const link of links) {
       const item = candidates.get(link?.decisionId);
-      if (!item || !s.id || !['adopt','skip'].includes(link.choice) || !text(link.version) || links.filter(l => l?.decisionId === item.id).length !== 1
+      if (!item || !text(s.id) || !['adopt','skip'].includes(link.choice) || !text(link.reason) || !Number.isSafeInteger(link.revision)
+        || link.revision < 1 || !/^[a-f0-9]{64}$/.test(text(link.version)) || links.filter(l => l?.decisionId === item.id).length !== 1
         || ['type','topic','dimension','subject','definition','basis','hypothesisId'].some(k => item[k] !== link[k])) continue;
       if (!result.has(item.id)) result.set(item.id,[]);
       result.get(item.id).push(execution(item,s,link,byId,observations,labels));
