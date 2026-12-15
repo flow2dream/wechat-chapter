@@ -11,6 +11,8 @@ import { assessGroup, assessPrediction, basisInClaim, cohortSnapshot, comparison
 import { analysisDigest, createEvolutionHistory, validSnapshotHeader } from './evolution-history.js';
 import { articleStats, describeSubmission, forecastMetrics, overlaps, submissionIndex, submissionOutcomes, taskForSubmission, taskPredictions, writingAdvice } from './evolution-learning.js';
 import { effectiveRule, evidenceTrack, FEATURE_DIMENSIONS, roundEvidence } from './evolution-tracks.js';
+import { deriveDecisions, submissionDecisions } from './evolution-decisions.js';
+import { decisionBrief, decisionCenter, decisionHold, decisionView, validDecisionRow, validateChoices } from './evolution-decision-ledger.js';
 
 const MAX_ANALYSIS = 80_000;
 const MAX_LOG_ENTRIES = 12;
@@ -31,7 +33,7 @@ const LIVE_FETCH_LIMIT = 200;
 const MAX_FEATURE_VALUE = 60;
 const MAX_HYPOTHESIS_CLAIM = 240;
 const MIN_COHORT_SIZE = 3;
-// AI 自主决策日志：规则自动生效 / 假设自动研判 / 人工覆盖都会留痕，供人在「AI 决策」页回看与撤回。
+// 兼容旧版规则提议及撤回日志。自动推导和人工复核独立保存在历史库中。
 const MAX_DECISION_SUMMARY = 160;
 // 特征维度：选题/角度/框架/开篇/结尾，加上三条可量化结构特征（标题句式 / 图文 / 强调）。
 // 搜的是「结构底线」而不是句子：它们能客观统计，能进 cohort 验证「带图是否真的涨阅读」。
@@ -599,6 +601,16 @@ function splitLogEntries(markdown) {
   return splitRawBlocks(markdown).map(canonicalizeEntry).filter(Boolean);
 }
 
+function parsedEvolutionLog(markdown) {
+  return splitLogEntries(markdown).map(block => {
+    const lines = block.split('\n');
+    const { stamp } = extractStamp(lines[0]);
+    const body = lines.slice(1).filter(line => line.trim()).join('\n');
+    const parsed = /^###\s+/m.test(body) ? parseSections(body) : parseBullets(body);
+    return { stamp, points: parsed.points, apply: parsed.apply };
+  });
+}
+
 function renderLog(entries) {
   return entries.length ? `${entries.join('\n\n')}\n` : '';
 }
@@ -1080,8 +1092,17 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
   };
   const root = () => ensureDir(join(dataDir, 'article-evolution'));
   const history = createEvolutionHistory(root, nowMs);
-  const submissionContext = input => input?.predictionIds || input?.predictionId || input?.hypothesisIds || input?.predictionLinks
-    ? taskForSubmission(input, readPredictions().active, readHypotheses(), listSubmissions(), LABELS) : null;
+  function submissionContext(input) {
+    if (!input?.predictionIds && !input?.predictionId && !input?.hypothesisIds && !input?.predictionLinks && input?.decisionLinks == null) return null;
+    const predictions = readPredictions().active;
+    const task = taskForSubmission(input, predictions, readHypotheses(), listSubmissions(), LABELS);
+    if (input.decisionLinks == null) return task;
+    // 在投稿进入审核队列之前固化采用依据。两次采集之间刚到期的观测可能尚未产生持久版本。
+    const links = coordinated(() => submissionDecisions(input.decisionLinks,
+      getMemory({},undefined,{trigger:'beforeSubmission'}).decisionCenter.items, task, predictions, LABELS))();
+    if (!links.length) return task;
+    return { ...(task || { taskId:randomUUID(), originalTitle:String(input.title || '').trim().slice(0,64), predictionIds:[], hypothesisIds:[] }), decisionLinks:links };
+  }
   const publishedPath = () => join(root(), 'published-recent.json');
   const analysisPath = () => join(root(), 'latest-analysis.md');
   const contextPath = () => join(root(), 'latest-analysis-context.json');
@@ -1351,7 +1372,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
     return rules;
   }
 
-  /* ---------- AI 决策日志：自动生效 / 自动研判 / 人工覆盖都留痕 ---------- */
+  /* ---------- 原有全局记忆提议及覆盖记录 ---------- */
 
   function readDecisions(preserved) {
     return readLedger(decisionsPath(), 'decisions', raw => {
@@ -1410,7 +1431,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
   }
 
   // 只有人工偏好直接生效。拒稿和独立复盘都保留引用，置信度不能代替证据。
-  function addStandingRule({ text, source = 'human', sourceNote = '', propose = false, confidence, rejectionId, hypothesisId, topic, days, basis } = {}) {
+  function addStandingRule({ text, source = 'human', sourceNote = '', propose = false, confidence, rejectionId, hypothesisId, topic, days, basis, actor } = {}, systemSuggestion = false) {
     if (!textFields(text, sourceNote, rejectionId, hypothesisId, topic) || typeof propose !== 'boolean') throw evolutionError('请核对写作规则和来源');
     if ((days != null || basis) && !hypothesisId) throw evolutionError('策略范围需要关联假设');
     const body = String(text ?? '').replace(/\s+/g, ' ').trim();
@@ -1439,6 +1460,17 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
     if (hypothesisId && !hypothesis) throw evolutionError('请核对提议依据的假设');
     const track = topic ? hypothesis?.track.topics.find(t => t.topic === topic) : hypothesis?.track;
     if (topic && !track) throw evolutionError('假设没有该题材的对照');
+    if (hypothesis && (actor === 'agent' || systemSuggestion)) {
+      if (!track?.topic || !track.repeated || hypothesis.status === 'rejected' || hypothesis.cohortEvidence.operator?.startsWith('l')) {
+        throw evolutionError('请先取得同题材两轮独立支持，并核对适用方向和反例');
+      }
+      const center = getMemory().decisionCenter;
+      if (decisionHold(center,hypothesisId,track.topic)) throw evolutionError('该决策已暂停，请作者先复核');
+      if (!center.items.some(i => i.canPropose && i.hypothesisId === hypothesisId && i.topic === track.topic
+        && i.days === scope.days && i.basis === scope.basis && i.definition === track.definition)) {
+        throw evolutionError('当前范围没有可提交的长期建议，请核对已有规则、撤回记录和最新复盘');
+      }
+    }
     const evidence = rejected?.status === 'rejected' && rejected.reviewNote?.trim()
       ? { rejectionId: rejected.id, reason: clipText(rejected.reviewNote, MAX_SOURCE_NOTE) }
       : hypothesis ? { hypothesisId, rounds: track.activeRounds, level: track.level, topic: track.topic, definition: track.definition, days: scope.days, basis: scope.basis } : null;
@@ -1467,8 +1499,8 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
         action: 'proposed',
         actor: 'ai',
         target: { kind: 'rule', id: rule.id, label: body },
-        summary: `AI 提议全局记忆（置信 ${Math.round(confidenceValue * 100)}%，待确认）：${body}`,
-        evidence: { source: origin, sourceNote: rule.sourceNote, confidence: confidenceValue, ...evidence },
+        summary: systemSuggestion ? `作者提交系统建议，等待确认。${body}` : `AI 提议全局记忆（置信 ${Math.round(confidenceValue * 100)}%，待确认）：${body}`,
+        evidence: { source: origin, sourceNote: rule.sourceNote, confidence: confidenceValue, ...evidence, ...(systemSuggestion && {originator:'system'}) },
       });
       rule.decisionId = decision.id;
     }
@@ -2250,7 +2282,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
     return { snapshot: null, skipped: Number(context !== undefined || matching.length > 0) };
   }
 
-  function getMemory(options = {}, sample = collectSample(options)) {
+  function getMemory(options = {}, sample = collectSample(options), sync = null) {
     const { topic = '' } = options;
     const { diskPublished, published, items, savedPredictions, submissions, rows, observations, cohorts } = sample;
     const latestAnalysis = readText(analysisPath(), '');
@@ -2336,28 +2368,51 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
     const archivedPredictions = sample.archivedPredictions.map(p => ({ ...p, originalResult: first.get(p.id) || null }));
     // 全部归档保留原时点以核对投稿映射，只有仍代表当前发表归属的记录携带文章编号。
     const owners = new Set(sample.archivedBindings.map(p => p.id));
-    const archivedLinks = sample.archivedPredictions.map(p => ({ id: p.id, basis: p.basis,
+    const archivedLinks = sample.archivedPredictions.map(p => ({ id: p.id, basis: p.basis, archivedAt:p.archivedAt,
       targetArticleId: owners.has(p.id) ? p.targetArticleId : '', evaluation: { invalidBinding: sample.conflicts.has(p.id) } }));
     const outcomes = submissionOutcomes(hypotheses, sample.tasks, [...predictions, ...archivedLinks], observations, LABELS, topic);
     const skippedDecisions = [];
     const rulesById = new Map(standingRules.map(rule => [rule.id, rule]));
     const decisions = readDecisions(skippedDecisions).map(decision => ({ ...decision,
       canOverride: canOverride(decision, rulesById.get(decision.target.id)) }));
+    const evolutionLog = readEvolutionLog();
+    // 决策沿用最近有效复盘的范围。读者切换筛选条件不应改动决策、改变采用版本或撤销已有执行。
+    const saved = reviews.find(r => !r.invalid && r.snapshot)?.snapshot;
+    const days = saved?.days || published?.windowDays || DEFAULT_LIVE_DAYS;
+    const basis = ['24h','72h'].includes(saved?.basis) ? saved.basis : undefined;
+    const scoped = samples.get(days) || collectSample({ days, basis });
+    const report = (basis ? scoped.cohorts.basis === basis : scoped === sample && !options.basis) ? scoped.cohorts
+      : buildCohortReport(scoped.sampleRows,basis,scoped.cohorts);
+    const evaluated = report === cohorts ? { reports,hypotheses } : evaluateHypotheses({ ...scoped,cohorts:report },reviews,definitions);
+    const derived = deriveDecisions({ cohorts:report, samplesByBasis:Object.fromEntries([...evaluated.reports].map(([k,v]) => [k,v.samples])),
+      features:new Map(scoped.sampleRows.map(r=>[r.item.id,r.features])), standingRules, hypotheses:evaluated.hypotheses, predictions, archivedPredictions },
+    { reviews, submissions:sample.tasks, logs:parsedEvolutionLog(evolutionLog).reverse(), now:nowMs() });
+    const center = decisionCenter(derived.filter(i => !i.proposal || (!standingRules.some(r => overlapsText(i.proposal,r.text))
+      && !decisions.some(d => d.overridden && d.evidence?.hypothesisId===i.hypothesisId && d.evidence.topic===i.topic && d.evidence.definition===i.definition))),
+      { history, sync, now:nowMs(), submissions:sample.tasks, predictions:[...predictions,...archivedLinks], observations, labels:LABELS, cohorts:report });
+    for (const rule of standingRules) {
+      if (rule.kind !== 'strategy' || rule.decisionStatus !== 'active' || rule.needsReview) continue;
+      const hold = decisionHold(center,rule.evidence.hypothesisId,rule.topic);
+      if (hold) Object.assign(rule,{ status:'review', applicable:false, needsReview:true,
+        reviewReason:hold.blocked || `决策已暂停。${hold.control.reason}` });
+    }
+    const advice = writingAdvice(hypotheses, outcomes, standingRules, topic, (id,scope) => decisionHold(center,id,scope));
+    advice.decisions = decisionBrief(center,topic);
     return {
       skippedRecords: { predictions: sample.skipped, hypotheses: skipped.length, rules: skippedRules.length, archive: sample.skippedArchive,
-        decisions: skippedDecisions.length, features: sample.skippedFeatures, published: sample.skippedPublished, context: context.skipped,
+        decisions: skippedDecisions.length + center.skipped, features: sample.skippedFeatures, published: sample.skippedPublished, context: context.skipped,
         results: [...frozen.values()].filter(r => r.invalidResult).length, reviews: reviews.filter(r => r.invalid || r.invalidEvidence).length },
       path: 'DATA_DIR/article-evolution',
       publishedRecent: published,
       standingRules,
       latestAnalysis,
       reviewComparison: reviewComparison(latestAnalysis, context.snapshot, cohorts, comparisonSamples),
-      evolutionLog: readEvolutionLog(),
+      evolutionLog,
       evolutionLogLimit: MAX_LOG_ENTRIES,
       features: rows.map(row => ({ ...row.features, observations: row.observations, issues: row.issues })),
       samplesByBasis,
       reviews: reviews.map(({ id, createdAt, snapshot, invalid, invalidEvidence }) => ({ id, createdAt, snapshot, invalid, invalidEvidence })),
-      advice: writingAdvice(hypotheses, outcomes, standingRules, topic),
+      advice,
       cohorts,
       hypotheses,
       aiSuggestions: buildAiSuggestions(hypotheses),
@@ -2365,6 +2420,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
       archivedPredictions,
       predictionSummary: buildPredictionSummary(predictions, archivedPredictions, first),
       decisions,
+      decisionCenter:center,
       updatedAt: {
         publishedRecent: published?.liveRefreshedAt ?? published?.syncedAt ?? diskPublished?.syncedAt ?? null,
         standingRules: fileMtimeIso(rulesPath()),
@@ -2401,7 +2457,27 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
     }
     if (decision.action === 'auto_active') updateStandingRule(rule.id, { status: 'disabled' }, actor);
     else deleteStandingRule(rule.id, actor);
-    return { id: decisionId, overridden: true, memory: getMemory() };
+    return { id: decisionId, overridden: true, memory: getMemory({},undefined,{trigger:'override'}) };
+  }
+
+  function actOnDecision(decisionId, input = {}) {
+    const before = getMemory({},undefined,{trigger:'recheck'}).decisionCenter.items;
+    const choices = validateChoices([{...input,decisionId}],before,'human');
+    let rule;
+    if (choices[0].action === 'propose') {
+      const item = before.find(i => i.id === decisionId);
+      rule = addStandingRule({ text:item.proposal, source:'repeated', propose:true, sourceNote:`作者提交系统建议。${choices[0].reason}`,
+        hypothesisId:item.hypothesisId, topic:item.topic, days:item.days, basis:item.basis },true);
+    }
+    const memory = getMemory({},undefined,{ trigger:'reviewDecision', actor:'human', choices, ruleId:rule?.id });
+    notifyChange('decisions');
+    return { memory,rule };
+  }
+
+  function syncDecisions(trigger) {
+    const center = getMemory({},undefined,{trigger}).decisionCenter;
+    if (center.generated) notifyChange('decisions');
+    return center;
   }
 
   function persistPublished(existing, items, preserved, options) {
@@ -2467,12 +2543,9 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
     const existing = readPublished(preserved)?.items ?? [];
     const stats = {};
     const items = attachNotes(liveCards({ days: windowDays }, stats), existing);
-    if (!items.length) {
-      if (readPredictions().active.some(p => p.targetArticleId)) getMemory();
-      return null;
-    }
+    if (!items.length) { syncDecisions('collection'); return null; }
     const payload = persistPublished(existing, items, preserved, { days: windowDays, limitReached: stats.limitReached, truncated: stats.limitReached || stats.incomplete, source: 'live:after-collect' });
-    if (readPredictions().active.some(p => p.targetArticleId)) getMemory();
+    getMemory({},undefined,{trigger:'collection'});
     return payload;
   }
 
@@ -2569,7 +2642,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
     return rows;
   }
 
-  function saveAnalysisBundle({ latestAnalysis, logEntry, points, apply, hypotheses, days, basis, topic } = {}) {
+  function saveAnalysisBundle({ latestAnalysis, logEntry, points, apply, hypotheses, days, basis, topic, decisionFeedback = [] } = {}) {
     validateAnalysis(latestAnalysis, points, apply, days, basis);
     if (!textFields(logEntry, topic)) throw evolutionError('复盘日志和题材需要文本');
     const analysisText = clipText(latestAnalysis, MAX_ANALYSIS).trim();
@@ -2580,6 +2653,8 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
     const reviewed = reviewedHypotheses(hypotheses);
     const options = { days, basis, topic };
     const sample = collectSample(options);
+    const before = points != null || decisionFeedback?.length ? getMemory(options,sample,decisionFeedback?.length ? {trigger:'recheck'} : null) : null;
+    const choices = validateChoices(decisionFeedback,before?.decisionCenter.items || [],'agent');
     const { cohorts, sampleRows } = sample;
     const selectedIds = new Set(cohorts.samples.map(s => s.id));
     const baseline = { basis: cohorts.basis, windowDays: cohorts.days, publishedCount: cohorts.basisCount,
@@ -2587,7 +2662,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
       medianLikes: median(sampleRows.filter(row => selectedIds.has(row.item.id)).map(row => row.item.likes)) };
     let entry, normalized = [];
     if (points != null) {
-      const rules = getMemory(options, sample).standingRules.filter(r => r.applicable && (r.kind === 'preference' || r.topic === topic));
+      const rules = before.standingRules.filter(r => r.applicable && (r.kind === 'preference' || r.topic === topic));
       normalized = normalizePoints(points, rules);
       if (!normalized) throw evolutionError('points 需要 0 到 3 条措辞观察', 'INVALID_EVOLUTION');
       const action = String(apply ?? '').replace(/\s+/g, ' ').trim();
@@ -2606,7 +2681,8 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
     const savedHypotheses = hypotheses == null ? null : saveHypotheses(reviewed);
     const analysis = saveLatestAnalysis(analysisText, { points: normalized, apply, days, basis, newReview: true }, sample);
     const log = appendEvolutionLog(entry);
-    return { analysis, log, hypotheses: savedHypotheses, memory: getMemory(options, sample) };
+    const reviewId = choices.length ? history.reviews()[0]?.id : undefined;
+    return { analysis, log, hypotheses: savedHypotheses, memory: getMemory(options, sample, { trigger:'review', actor:'agent', choices, reviewId }) };
   }
 
   // HTTP 接口还要回传整份记忆。把读取和可能发生的成绩冻结放在提交前，
@@ -2620,7 +2696,7 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
     writes[name] = coordinated(save);
     withMemory[name] = coordinated((...args) => {
       const result = save(...args);
-      return { result, memory: getMemory() };
+      return { result, memory: getMemory({},undefined,{trigger:name}) };
     });
   }
 
@@ -2644,15 +2720,31 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
       return getMemory(options);
     },
     submissionContext,
+    syncDecisions: coordinated(syncDecisions),
+    actOnDecision: coordinated(actOnDecision),
+    decisionHistory: id => history.decisionRows(id).filter(validDecisionRow).map(row => decisionView(row.record)),
     // 每日整理要核对所有曾经冻结的绑定，包括改绑、归档前的记录。无需触发一次完整的记忆复核。
     frozenObservations: () => [...history.results().values()].filter(row => row.reliable),
     articleProfile,
     review: history.review,
     predictionChanges: id => history.changes('prediction', id),
-    savePublishedRecent: coordinated(savePublishedRecent),
+    savePublishedRecent: coordinated((input,refresh = false) => {
+      const result = savePublishedRecent(input);
+      if (refresh) getMemory({},undefined,{trigger:'published'});
+      return result;
+    }),
     refreshPublishedFromLive: coordinated(refreshPublishedFromLive),
-    saveLatestAnalysis: coordinated(saveLatestAnalysis),
-    appendEvolutionLog,
+    saveLatestAnalysis: coordinated((markdown,options = {}) => {
+      const sample = collectSample(options);
+      const result = saveLatestAnalysis(markdown,options,sample);
+      getMemory(options,sample,{trigger:'review'});
+      return result;
+    }),
+    appendEvolutionLog: coordinated(markdown => {
+      const result = appendEvolutionLog(markdown);
+      getMemory({},undefined,{trigger:'log'});
+      return result;
+    }),
     saveAnalysisBundle: coordinated(saveAnalysisBundle),
     ...writes,
     withMemory,

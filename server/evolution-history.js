@@ -140,6 +140,8 @@ export function createEvolutionHistory(root, now) {
       CREATE TABLE IF NOT EXISTS results (prediction TEXT, article TEXT, data TEXT, PRIMARY KEY(prediction,article));
       CREATE TABLE IF NOT EXISTS changes (created TEXT, kind TEXT, target TEXT, data TEXT);
       CREATE INDEX IF NOT EXISTS changes_target ON changes(kind,target);
+      CREATE TABLE IF NOT EXISTS decision_events (seq INTEGER PRIMARY KEY, target TEXT NOT NULL, data TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS decision_target ON decision_events(target,seq);
       BEGIN IMMEDIATE;`);
       active = db;
       const value = fn(db);
@@ -180,11 +182,28 @@ export function createEvolutionHistory(root, now) {
           changes: ['created kind target data', ''],
         };
         const columns = db.prepare('SELECT name, pk FROM pragma_table_info(?) ORDER BY cid');
+        if (columns.all('decision_events').length) schema.decision_events = ['seq target data', 'seq'];
         for (const [table, [names, key]] of Object.entries(schema)) {
           const rows = columns.all(table);
           const primary = rows.filter(r => r.pk).sort((a, b) => a.pk - b.pk).map(r => r.name).join(' ');
           if (primary !== key || rows.map(r => r.name).join(' ') !== names) throw new Error(`history.sqlite 中的 ${table} 表结构不兼容`);
         }
+      });
+    },
+    // 老版迁移包没有决策表。平时只读每项的最新版本，按需回看某项的完整变更。
+    decisionRows(id) {
+      return read([], db => {
+        if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='decision_events'").get()) return [];
+        const entries = id ? db.prepare('SELECT target,data FROM decision_events WHERE target=? ORDER BY seq DESC').all(id)
+          : db.prepare('SELECT target,data FROM decision_events WHERE seq IN (SELECT MAX(seq) FROM decision_events GROUP BY target)').all();
+        return entries.map(r => ({ target:r.target, record:parse(r.data) }));
+      });
+    },
+    recordDecisions(items) {
+      if (!items.length) return;
+      write(db => {
+        const insert = db.prepare('INSERT INTO decision_events(target,data) VALUES (?,?)');
+        for (const item of items) insert.run(item.id, JSON.stringify(item));
       });
     },
     saveArticles(rows) {

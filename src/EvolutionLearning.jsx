@@ -112,6 +112,12 @@ export function Brief({ memory, navigate }) {
     {cohorts.incompleteList && <p className="learn-warning">所选 {cohorts.requestedDays} 天的文章列表不完整，暂不推荐数据策略。请核对近作或缩小范围。</p>}
     <div className="learn-tasks">{[['predictions',`待关联 ${predictionSummary.unlinkedCount} 条`], ['hypotheses',`待复核假设 ${memory.aiSuggestions.pendingCount} 条`], ['rules',`适用规则 ${memory.standingRules.filter(r=>r.applicable).length} 条`]].map(([id, text]) =>
       <button key={id} type="button" onClick={() => navigate(id)}>{text}<ArrowUpRight size={15}/></button>)}</div>
+    {advice.decisions && <>
+      <div className="learn-tasks"><button type="button" onClick={()=>navigate('decisions')}>查看决策 · 可执行 {advice.decisions.actions.length} 项<ArrowUpRight size={15}/></button></div>
+      {advice.decisions.actions.slice(0,3).map(i=><div key={i.id} className="learn-item"><strong>{i.title}</strong> {i.topic} {i.basis}
+        <p>{i.next}</p></div>)}
+      {advice.decisions.gaps.map(g=><p key={g}>{g}</p>)}
+    </>}
     <h4><CheckCircle2 size={16}/> 有独立样本支持</h4>
     {suggestions.length ? <div className="learn-list">{suggestions.map(card)}</div> : <p>暂无可重复验证的策略。优先在相同选题下试验一个变化，写前登记目标，发表后核对。</p>}
     {revisit.length > 0 && <><h4><History size={16}/> 反例与待验证判断</h4><div className="learn-list">{revisit.map(card)}</div></>}

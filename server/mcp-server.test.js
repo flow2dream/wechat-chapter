@@ -348,9 +348,30 @@ test('复盘允许零条观察，规则提议保留假设范围并始终待确�
   await call('wechat_propose_standing_rule', proposal);
   assert.deepEqual(calls, [
     { method:'PUT', path:'/api/wechat/evolution/analysis', body:review },
-    { method:'POST', path:'/api/wechat/evolution/standing-rules', body:{ ...proposal, source:'repeated', propose:true } },
+    { method:'POST', path:'/api/wechat/evolution/standing-rules', body:{ ...proposal, source:'repeated', propose:true, actor:'agent' } },
   ]);
   const schema = mcpTools.find(tool => tool.name === 'wechat_save_evolution_analysis').inputSchema;
   assert.deepEqual(schema.required, ['latestAnalysis','points']);
   assert.deepEqual(schema.properties.hypotheses.items.anyOf.map(option => option.required), [['id','status'],['dimension','claim']]);
+});
+
+test('Agent 复核、历史查询和两种投稿工具分别传递决策版本、意向与实际采用', async () => {
+  const server = createMcpServer({tools:mcpTools});
+  const calls = [];
+  const request = async (method,path,body) => { calls.push({method,path,body}); return {status:'pending',submissionId:'one'}; };
+  const call = async (name,args) => {
+    const result = await server.handle({jsonrpc:'2.0',id:55,method:'tools/call',params:{name,arguments:args}},{request});
+    assert.equal(result.result.isError,false);
+  };
+  const base = {decisionId:'decision',version:'revision',reason:'第一段已核对单位'};
+  const decisionFeedback = [{...base,action:'try'}];
+  const decisionLinks = [{...base,choice:'adopt'}];
+  await call('wechat_get_evolution_memory',{decisionId:base.decisionId});
+  assert.equal(calls[0].path,'/api/wechat/evolution/decisions/decision/history');
+  await call('wechat_save_evolution_analysis',{latestAnalysis:'计划核实',points:[],decisionFeedback});
+  assert.deepEqual(calls[1].body.decisionFeedback,decisionFeedback);
+  for (const name of ['wechat_submit_draft','wechat_upload_draft']) {
+    await call(name,{title:'文稿',content:'计量对象',cover:'cover',decisionLinks});
+    assert.deepEqual(calls.at(-1).body.decisionLinks,decisionLinks);
+  }
 });

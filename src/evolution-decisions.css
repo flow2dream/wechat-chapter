@@ -1,0 +1,30 @@
+.decision-center { width:100%; min-width:0; color:var(--ink); font-size:14px; line-height:1.65; overflow-wrap:anywhere; }
+.decision-center :is(p,h3,h4,blockquote) { margin:6px 0; line-height:1.65; }
+.decision-center :is(header p,small,footer,.dc-meta) { color:var(--muted); font-size:13px; }
+.decision-center h3 { font-size:16px; font-weight:600; }
+.decision-center > header { padding-bottom:10px; }
+.decision-center .dc-row { margin:0; padding:16px 0; border-top:1px solid var(--line); }
+.dc-meta, .dc-tools { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; }
+.dc-meta small { margin-inline-start:auto; }
+.dc-meta b { color:var(--ink); font-weight:600; }
+.dc-meta .dc-active, .decision-center summary { color:var(--accent); }
+.decision-center .dc-tools { padding-top:6px; gap:8px; }
+.decision-center .dc-filters { padding:0 0 12px; }
+.decision-center :is(select,button,textarea) { max-width:100%; font:inherit; font-size:13px; border:1px solid var(--line); color:var(--ink); background:var(--card,var(--paper)); padding:6px 10px; border-radius:4px; cursor:pointer; }
+.decision-center button:hover, .decision-center select:focus { border-color:var(--accent); color:var(--accent); }
+.decision-center summary { padding:4px 0; font-size:13px; cursor:pointer; }
+.decision-center :is(blockquote,details[open] > details,.dc-evidence) { border-inline-start:2px solid var(--line); padding-inline-start:12px; margin:8px 0; }
+.decision-center :is(.dc-next,form,pre) { padding:8px 12px; background:color-mix(in srgb,var(--accent) 5%,transparent); }
+.decision-center form { margin-top:10px; }
+.decision-center textarea { display:block; width:100%; margin:8px 0; resize:vertical; cursor:text; }
+.decision-center pre { max-height:40vh; white-space:pre-wrap; overflow:auto; font:inherit; }
+.decision-center [role=alert] { color:var(--accent); }
+.dc-execution { border-block-start:1px solid var(--line); padding:10px 0; }
+.app-root .decision-center h3 { font-family:var(--serif); font-size:17px; }
+.app-root .decision-center :is(button,select,summary) { min-height:42px; padding-block:9px; font-size:14px; }
+@media(max-width:540px) {
+  .dc-meta { gap:4px 12px; }
+  .dc-meta small { flex-basis:100%; }
+  .decision-center .dc-filters select { flex:1 1 100px; min-width:0; }
+  .decision-center .dc-evidence { padding-inline-start:8px; }
+}

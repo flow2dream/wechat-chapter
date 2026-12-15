@@ -4,7 +4,14 @@
 import { analyzeWording } from './article-evolution.js';
 
 const okText = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }], isError: false });
+const decisionFields = {
+  decisionId:{ type:'string',description:'advice.decisions 中的 id' }, version:{ type:'string',description:'最新版本标识' },
+  reason:{ type:'string',minLength:1,maxLength:300,description:'采用位置、跳过或复核的具体理由' },
+};
 const taskFields = {
+  decisionLinks:{ type:'array',maxItems:12,description:'声明本稿实际采用或跳过的可执行决策。采用选题或写法试验时附题材与写前预测，有假设时同时填写 predictionLinks。检查项无需预测。',
+    items:{ type:'object',additionalProperties:false,required:['decisionId','version','choice','reason'], properties:{ ...decisionFields,
+      choice:{ type:'string',enum:['adopt','skip'] }, topic:{ type:'string' }, predictionIds:{ type:'array',maxItems:2,items:{ type:'string' } } } } },
   predictionIds: { type: 'array', items: { type: 'string' }, description: '本稿的写前预测 ID，可同时登记 24h 和 72h' },
   hypothesisIds: { type: 'array', items: { type: 'string' }, description: '本次投稿实际采用的假设 ID' },
   predictionLinks: { type: 'array', maxItems: 20, description: '每条预测只关联一个维度、写法和时点相符的假设。同稿同假设每个时点最多一条。无需重复填写两组 ID。',
@@ -51,6 +58,7 @@ async function submitDraftForReview(args, { request }) {
     predictionIds: args.predictionIds,
     hypothesisIds: args.hypothesisIds,
     predictionLinks: args.predictionLinks,
+    decisionLinks: args.decisionLinks,
     cover,
   });
   return okText({
@@ -551,14 +559,16 @@ export const mcpTools = [
   },
   {
     name: 'wechat_get_evolution_memory',
-    description: '写稿前带 topic 读取建议。仅遵守 applicable=true 的作者偏好，同题材数据策略仅供参考。advice.outcomes 是投稿与实测同时出现的结果。features 提供 8 维标签，cohorts.samples 与 articleIds 对照。hypotheses[].track.topics 分题材列独立轮次和反例。预测比较首次冻结 originalResult 与当前 evaluation。简报中 bindingIssues 为关联异常，observationIssues 为观测冲突，conditionIssues 为条件无法核验。异常和暂定观测不计入当前成绩。可传 predictionId 单查更正记录。',
+    description: '写稿前带 topic 读取建议。advice.decisions 提供 actions、holds 和 gaps，decisionCenter.items 含依据和执行稿。传 decisionId 可回看版本。仅遵守 applicable=true 的作者偏好，同题材数据策略仅供参考。advice.outcomes 是投稿与实测同时出现的结果。features 提供 8 维标签，cohorts.samples 与 articleIds 对照。hypotheses[].track.topics 分题材列独立轮次和反例。预测比较首次冻结 originalResult 与当前 evaluation。简报中 bindingIssues 为关联异常，observationIssues 为观测冲突，conditionIssues 为条件无法核验。异常和暂定观测不计入当前成绩。可传 predictionId 单查更正记录。',
     inputSchema: { type: 'object', properties: {
       view: { type: 'string', enum: ['brief', 'full'], description: 'brief 为写稿建议、反例、待办和有效规则' },
       topic: { type: 'string', description: '按当前选题筛选策略' }, days: { type: 'integer', enum: [7,30,90] },
       basis: { type: 'string', enum: ['24h','72h'] }, reviewId: { type: 'string' }, articleId: { type: 'string' }, predictionId: { type: 'string' },
+      decisionId: { type:'string', description:'按 ID 取该决策的版本、执行稿与反馈' },
     }, additionalProperties: false },
     handler: async (args, { request }) => {
       const base = '/api/wechat/evolution';
+      if (args.decisionId) return okText(await request('GET',`${base}/decisions/${encodeURIComponent(args.decisionId)}/history`));
       if (args.reviewId) return okText(await request('GET', `${base}/reviews/${encodeURIComponent(args.reviewId)}`));
       if (args.articleId) return okText(await request('GET', `${base}/articles/${encodeURIComponent(args.articleId)}`));
       if (args.predictionId) return okText(await request('GET', `${base}/predictions/${encodeURIComponent(args.predictionId)}/changes`));
@@ -617,6 +627,9 @@ export const mcpTools = [
       type: 'object',
       properties: {
         latestAnalysis: { type: 'string', description: '完整的本轮复盘 Markdown（覆盖写入，原因和对照写在这里）' },
+        decisionFeedback:{ type:'array',maxItems:12,description:'写稿 Agent 对现有决策的复核意见。仅记录意向，实际采用在投稿时声明。',
+          items:{ type:'object',additionalProperties:false,required:['decisionId','version','action','reason'],
+            properties:{ ...decisionFields,action:{ type:'string',enum:['try','skip','recheck'] } } } },
         days: { type: 'integer', enum: [7,30,90] }, basis: { type: 'string', enum: ['24h','72h'] }, topic: { type: 'string' },
         points: {
           type: 'array',
@@ -652,6 +665,7 @@ export const mcpTools = [
     },
     handler: async (args, { request }) => okText(await request('PUT', '/api/wechat/evolution/analysis', {
       latestAnalysis: args.latestAnalysis,
+      decisionFeedback: args.decisionFeedback,
       days: args.days, basis: args.basis, topic: args.topic,
       points: args.points,
       apply: args.apply,
@@ -661,7 +675,7 @@ export const mcpTools = [
   },
   {
     name: 'wechat_propose_standing_rule',
-    description: '提议长期写作规则，附拒稿或假设 ID 供核实。AI 提议均待人工确认，评分不改变状态。',
+    description: '提议长期写作规则，附拒稿或假设 ID 供核实。核对已有偏好，数据策略至少需要两轮独立支持。AI 提议均待人工确认，评分不改变状态。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -682,6 +696,7 @@ export const mcpTools = [
       sourceNote: args.sourceNote,
       confidence: args.confidence,
       rejectionId: args.rejectionId, hypothesisId: args.hypothesisId, topic: args.topic,
+      actor: 'agent',
       days: args.days, basis: args.basis,
       propose: true,
     })),

@@ -661,6 +661,12 @@ app.put('/api/wechat/covers/default', (request, response) => {
   }
 });
 
+// 投稿和迁移已在各自的存储中完成。决策同步失败不能让客户端重复投稿，下次采集或重启会重试。
+function refreshDecisions(trigger) {
+  try { articleEvolution.syncDecisions(trigger); }
+  catch (error) { logger.warn('wechat','决策更新未完成，下一轮重新核对',error.message || String(error)); }
+}
+
 // 写稿近作记忆：落在 DATA_DIR/article-evolution，供 MCP / 换机复用。
 app.get('/api/wechat/evolution/events', (request, response) => {
   response.status(200);
@@ -735,7 +741,7 @@ app.get('/api/wechat/evolution/predictions/:id/changes', (request, response) => 
 
 app.put('/api/wechat/evolution/published-recent', (request, response) => {
   try {
-    const publishedRecent = articleEvolution.savePublishedRecent(request.body ?? {});
+    const publishedRecent = articleEvolution.savePublishedRecent(request.body ?? {},true);
     return response.json({ ok: true, publishedRecent });
   } catch (error) {
     return response.status(400).json({ error: error.message, code: error.code ?? '' });
@@ -771,6 +777,7 @@ app.put('/api/wechat/evolution/analysis', (request, response) => {
       points: request.body?.points,
       apply: request.body?.apply ?? '',
       hypotheses: request.body?.hypotheses,
+      decisionFeedback: request.body?.decisionFeedback,
     });
     return response.json({ ok: true, ...result });
   } catch (error) {
@@ -807,7 +814,19 @@ app.delete('/api/wechat/evolution/standing-rules/:id', (request, response) => {
   }
 });
 
-// 从「AI 决策」页一键撤回某条 AI 自主决策（停用自动生效的规则等），并把原决策标为已覆盖。
+app.get('/api/wechat/evolution/decisions/:id/history', (request,response) => {
+  return response.json({ versions:articleEvolution.decisionHistory(request.params.id) });
+});
+app.post('/api/wechat/evolution/decisions/:id/review', (request,response) => {
+  try {
+    const result = articleEvolution.actOnDecision(request.params.id,request.body ?? {});
+    return response.json({ ok:true, ...result });
+  } catch (error) {
+    return response.status(error.code === 'DECISION_CHANGED' ? 409 : 400).json({ error:error.message,code:error.code ?? '' });
+  }
+});
+
+// 撤回旧规则提议，保留历史和已经由人确认的规则。
 app.post('/api/wechat/evolution/decisions/:id/override', (request, response) => {
   try {
     const result = articleEvolution.overrideDecision(request.params.id, request.body?.actor ?? 'human');
@@ -920,6 +939,7 @@ app.post('/api/wechat/submissions', (request, response) => {
       source: String(request.body?.source ?? 'mcp') === 'page' ? 'page' : 'mcp',
       actor: 'agent',
     });
+    if (submission.evolution) refreshDecisions('submission');
     logger.info('wechat', '公众号文章已提交待审核', `${submission.article.title} · ${submission.id}`);
     return response.status(201).json({
       submissionId: submission.id,
@@ -938,6 +958,7 @@ app.patch('/api/wechat/submissions/:id', (request, response) => {
   try {
     const actor = String(request.body?.source ?? '') === 'mcp' ? 'agent' : 'workspace-owner';
     const submission = updateWechatSubmission({ store, id: request.params.id, input: request.body ?? {}, actor });
+    if (submission.evolution) refreshDecisions('edit');
     logger.info('wechat', '待审核文章已修改', `${submission.article.title} · ${submission.id}`);
     return response.json({ submission });
   } catch (error) {
@@ -953,6 +974,7 @@ app.delete('/api/wechat/submissions/:id', async (request, response) => {
   try {
     const actor = String(request.query.source ?? '') === 'mcp' ? 'agent' : 'workspace-owner';
     const result = await deleteWechatSubmission({ store, publisher: wechatPublisher, id: request.params.id, actor });
+    refreshDecisions('delete');
     logger.info('wechat', '待审核文章已删除', `${result.title} · ${result.id}${result.draftDeleted ? ' · 已删微信草稿' : ''}`);
     return response.json(result);
   } catch (error) {
@@ -966,6 +988,7 @@ app.delete('/api/wechat/submissions/:id', async (request, response) => {
 app.post('/api/wechat/submissions/:id/approve', async (request, response) => {
   try {
     const result = await approveWechatSubmission({ store, publisher: wechatPublisher, id: request.params.id, expectedUpdatedAt: request.body?.expectedUpdatedAt, actor: 'workspace-owner' });
+    refreshDecisions('approve');
     logger.info('wechat', result.alreadyUploaded ? '待审核文章已在草稿箱' : '待审核文章已通过并入草稿箱', `${result.submission.article.title} · ${result.submission.mediaId}`);
     return response.json(result);
   } catch (error) {
@@ -980,6 +1003,7 @@ app.post('/api/wechat/submissions/:id/approve', async (request, response) => {
 app.post('/api/wechat/submissions/:id/reopen', async (request, response) => {
   try {
     const result = await reopenWechatSubmission({ store, publisher: wechatPublisher, id: request.params.id, actor: 'workspace-owner' });
+    refreshDecisions('reopen');
     logger.info('wechat', '投稿已退回待审核', `${result.submission.article.title} · ${result.submission.id}`);
     return response.json(result);
   } catch (error) {
@@ -991,6 +1015,7 @@ app.post('/api/wechat/submissions/:id/reopen', async (request, response) => {
 app.post('/api/wechat/submissions/:id/reject', (request, response) => {
   try {
     const submission = rejectWechatSubmission({ store, id: request.params.id, note: request.body?.note ?? '', actor: 'workspace-owner' });
+    refreshDecisions('reject');
     logger.info('wechat', '待审核文章已拒绝', submission.article.title);
     return response.json({ submission });
   } catch (error) {
@@ -1242,6 +1267,7 @@ app.post('/api/migration/import', express.raw({
   try {
     await wechatBrowser.close().catch(() => {});
     const result = importMigrationPackage({ store, dataDir, buffer: request.body });
+    refreshDecisions('import');
     store.addAudit({
       id: randomUUID(),
       action: 'wechat.migration_imported',
@@ -1378,7 +1404,7 @@ app.get('/api/mcp', (_request, response) => {
     authRequired,
     name: 'wechat-data',
     version: serviceVersion,
-    instructions: '读取已采集的微信公众号文章数据，并可把文章提交到网页待审核队列。用户通过后才写入公众号草稿箱，不发布、不群发。写稿前必须先 wechat_get_skill 拉取最新约定（失败则停写），再 wechat_list_rejected_feedback / wechat_get_evolution_memory。按当前选题查询，只遵守 applicable=true 的作者偏好，数据策略仅供同题材参考。提议用 wechat_propose_standing_rule，不能直接生效。可用 wechat_update_submission / wechat_delete_submission 修改或删除 pending 投稿。',
+    instructions: '读取已采集的微信公众号文章数据，并可把文章提交到网页待审核队列。用户通过后才写入公众号草稿箱，不发布、不群发。写稿前必须先 wechat_get_skill 拉取最新约定（失败则停写），再 wechat_list_rejected_feedback / wechat_get_evolution_memory。按当前选题查询，核对 advice.decisions 的暂停项、缺口和试验，复盘用 decisionFeedback 说明意向，投稿用 decisionLinks 声明实际采用或跳过。只遵守 applicable=true 的作者偏好，数据策略仅供同题材参考。提议用 wechat_propose_standing_rule，不能直接生效。可用 wechat_update_submission / wechat_delete_submission 修改或删除 pending 投稿。',
     recommended: 'http',
     transports: {
       http: { url: httpUrl, type: 'streamable-http' },
@@ -1510,6 +1536,7 @@ app.use((error, _request, response, _next) => {
   response.status(500).json({ error: '服务器内部错误' });
 });
 
+refreshDecisions('startup');
 const server = app.listen(port, host, () => {
   console.log(`WeChat data API listening on http://${host}:${port} · MCP http://${host}:${port}/mcp`);
   collectScheduler.start();

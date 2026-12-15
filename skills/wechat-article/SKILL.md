@@ -120,6 +120,7 @@ description: >-
 | `article-evolution/hypotheses.json` | 选题/框架假设台账，跨轮保留，不跟 12 轮丢掉 | `wechat_save_hypotheses` |
 | `article-evolution/predictions.json` | 写前预测台账（预期 lift → 发布后 verdict） | `wechat_save_predictions` |
 | `article-evolution/decisions.json` | 记录 AI 提议和人工确认、撤回 | 服务端写入 |
+| `article-evolution/history.sqlite` | 决策版本、证据和作者处理结果 | 查 `decisionCenter.items`，传 `decisionId` 回看历史 |
 | （读取） | 一次拿回全局记忆、本轮复盘、最近 12 轮措辞观察、`features`、`cohorts`（含 `featureCoverage`）、`hypotheses`（含 `cohortEvidence`）、`predictions`（含 `evaluation`）、`aiSuggestions`、`predictionSummary`、`decisions` | `wechat_get_evolution_memory` |
 
 不要写到本机 workspace 冒充已完成；**必须以 MCP 写入线上**为准。
@@ -133,6 +134,8 @@ description: >-
 | 3 | 调用 `wechat_top_articles`：`limit=5`（高阅读对照） |
 | 4 | 必要时对低表现篇调用 `wechat_get_article` |
 | 5 | 调用 `wechat_save_published_memory`，`fromLive=true`，`days=7`。`items` 只带 `id`/`title`/`note`。服务端覆盖阅读量，并重算中位数，同时按 `note` 生成 `features` 与 `cohorts`。不要传 `baseline` |
+
+复盘前读 `advice.decisions`。先核对 `holds` 和 `gaps`，再看同题材的 `actions`。用 `decisionFeedback` 在复盘里记录计划试用、跳过或复核的具体理由。历史回溯只说明现在能从旧资料看出什么。没有可执行项时写清缺什么、下次何时核对，不补造历史预测。拒稿已有对应作者偏好时先检查执行，避免重复提议。详见 `references/evolution.md`。
 
 `wechat_save_published_memory` 的 `items[]` 最小字段：
 
@@ -518,6 +521,7 @@ high detail, natural or soft studio light
 | **封面** | **优先** `wechat_upload_cover` 后填 `cover`（ID）；也可用 `coverImageUrl` / `coverImageBase64`（三选一必填）。**勿把大图 base64 与长正文塞进同一次 `wechat_submit_draft`** |
 | `predictionLinks` | `[{predictionId, hypothesisId}]`。每条预测只关联一条实际采用的假设。发表后核对是否保留该写法，命中与采用之间的关联不能证明因果。 |
 | `predictionIds` | 其余未关联假设的单篇预测 ID，已在 `predictionLinks` 里填写的无需重复 |
+| `decisionLinks` | 投稿前重新读取当前 `advice.decisions.actions`。对本稿考虑过的条目填写 `decisionId`、`version`、`choice`（`adopt` 或 `skip`）和 `reason`。采用试验还需 `topic` 和本稿的 `predictionIds`。只有实际检查或落实的条目可以声明采用。 |
 | `hypothesisIds` | 其余已采用但无单篇预测的假设 ID，无采用可留空 |
 | `rationale` | 含拒稿复盘、近作表现复盘、时间戳自检、来源和配图 |
 
@@ -579,6 +583,7 @@ high detail, natural or soft studio light
 - [ ] `author` = BANG  
 - [ ] 时间戳自检完整；P0 或（用户已点选的）P1  
 - [ ] 题在 BANG 边界内，与近文不重复，遵守当前适用的规则，投稿时已用 `predictionLinks` 关联对应的预测和假设。
+- [ ] 已复核决策的适用范围、反例和原文，采用说明写清落实位置。计划试用与实际采用分别登记，暂停和过期的建议不再沿用。
 - [ ] 六段式 + 1800–2400 字；标题/摘要合规  
 - [ ] `rationale` 含时间戳、来源、配图、账号依据  
 - [ ] 封面已具备（cover / coverImageUrl / coverImageBase64）  
