@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { shanghaiDay } from '../src/wechat-range.js';
+import { shanghaiDay, uploadMinuteOverlap } from '../src/wechat-range.js';
 import { basisInClaim, claimSubject, forecastIssue, groupConditionIssue, readsOnly } from './evolution-evidence.js';
 
 const unique = values => [...new Set(values.filter(Boolean))];
@@ -83,10 +83,11 @@ export function describeSubmission(s, items, prediction) {
   if (!s) return null;
   const normalized = value => String(value || '').replace(/\s/g, '').toLowerCase();
   const candidates = s.status === 'uploaded' && !prediction.targetArticleId ? items.filter(item =>
-    normalized(item.title) === normalized(s.article?.title) && Date.parse(item.publishedAt) >= Date.parse(s.uploadedAt)
+    [s.article?.title, s.evolution.originalTitle].some(title => title && normalized(item.title) === normalized(title))
+    && (Date.parse(item.publishedAt) >= Date.parse(s.uploadedAt) || uploadMinuteOverlap(item.publishedAt,s.uploadedAt))
     && Date.parse(item.publishedAt) >= Date.parse(prediction.createdAt)) : [];
   const links = list(s.evolution.predictionLinks).filter(l => l?.predictionId === prediction.id);
-  return { id: s.id, taskId: s.evolution.taskId, title: s.article?.title, status: s.status,
+  return { id: s.id, taskId: s.evolution.taskId, title: s.article?.title, originalTitle:s.evolution.originalTitle, status: s.status,
     titleChanged: s.article?.title !== s.evolution.originalTitle, edited: Boolean(s.evolution.editedAt),
     uploadedAt: s.uploadedAt, hypothesisIds: list(s.evolution.hypothesisIds),
     hypothesisId: links.length === 1 ? links[0].hypothesisId : null,
@@ -225,7 +226,7 @@ export function writingAdvice(hypotheses, outcomes, rules, topic, holdFor = () =
       : track.verdict === 'supported' && below ? '主组符合偏低的假设，复核差异，暂不扩大使用。'
       : track.verdict === 'supported' ? '在同类选题中复试，写前登记一个可测目标。'
       : track.topic && ev.matchedTopics?.some(p => p.topic === track.topic && p.usable) ? '本题材未达到比较门槛，继续观察。' : ev.reason || '等待可比样本。';
-    return { id: h.id, claim: h.claim, level: track.level, action, due: track.due,
+    return { id: h.id, dimension:h.dimension, claim: h.claim, level: track.level, action, due: track.due,
       support: track.activeSupport, against: track.activeAgainst, overlappingCounters: track.activeCounters.length,
       topic: track.topic, reference: ev.reference, basis: ev.basis, recommend: !stop && !below && !disabled && track.repeated && h.status !== 'rejected' };
   })).filter(r => !topic || !r.topic || r.topic === topic);

@@ -2,11 +2,12 @@
 // published-recent 的指标和对照基准以本机最近 N 天已采集文章为准。
 // 作者偏好由人工维护，数据策略还要在原题材和时点持续复核。
 // 进化日志只保留最近 MAX_LOG_ENTRIES 轮措辞观察；结构类复述会被拒绝。
+import { attachEditorial, editorialHistory, readerInterests } from './editorial-memory.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { publicationCutoff } from '../src/wechat-range.js';
+import { publicationCutoff, uploadMinuteOverlap } from '../src/wechat-range.js';
 import { assessGroup, assessPrediction, basisInClaim, cohortSnapshot, comparisonOperator, explicitBaseline, forecastIssue, forecastTerms, groupConditionIssue, hasObservationConflict, matchSnapshot, needsThresholdConfirmation, reviewComparison, sampleFingerprint, snapshotWindows, targetReads } from './evolution-evidence.js';
 import { analysisDigest, createEvolutionHistory, validSnapshotHeader } from './evolution-history.js';
 import { articleStats, describeSubmission, forecastMetrics, overlaps, submissionIndex, submissionOutcomes, taskForSubmission, taskPredictions, writingAdvice } from './evolution-learning.js';
@@ -123,6 +124,7 @@ function canonicalTitleStyle(value) {
   if (!text) return '';
   if (text === '待定') return '待定';
   if (TITLE_STYLES.includes(text)) return text;
+  if (text === '问句' || text === '数字') return text + '式';
   if (/[?？]|吗$|如何|为什么|怎么|是什么/.test(text)) return '问句式';
   if (/\d/.test(text)) return '数字式';
   if (/对比|还是|vs|VS|与|比较|相比|取舍/.test(text)) return '对比式';
@@ -996,7 +998,7 @@ function normalizeHypothesis(raw = {}) {
 }
 
 const managedPredictionFields = ['createdAt','updatedAt','resolvedAt','boundAt','hadBinding','baselineSamples','baselineSource',
-  'taskId','ruleVersion','targetReads','archivedAt','archiveReason'];
+  'taskId','ruleVersion','targetReads','archivedAt','archiveReason','verifiedUpload'];
 
 function normalizePrediction(raw = {}, registering = false) {
   const { claim, dimension, status, evidence } = claimFields(raw, true);
@@ -1062,6 +1064,7 @@ function normalizePrediction(raw = {}, registering = false) {
     baselineSource: source,
     expectedLift: Math.min(5, Math.max(0, lift)), operator, ruleVersion,
     targetReads: !registering && ruleVersion === 2 ? finiteNumber(raw.targetReads) : null,
+    ...(typeof raw.verifiedUpload === 'string' && !registering && { verifiedUpload:raw.verifiedUpload }),
     boundAt: registering ? null : raw.boundAt || null, hadBinding: !registering && Boolean(raw.hadBinding || raw.targetArticleId),
     evidenceArticleIds: evidence,
     note: clipText(raw.note, 200),
@@ -1078,6 +1081,7 @@ function normalizePrediction(raw = {}, registering = false) {
  *   listSnapshots?: (id: string, opts?: { limit?: number }) => object[],
  *   listSnapshotsBatch?: (ids: string[], opts?: { limit?: number, windows?: object[] }) => Map<string, object[]>,
  *   listSubmissions?: () => object[],
+ *   listCandidates?: () => object[],
  *   getSubmission?: (id: string) => object | null,
  *   now?: () => number,
  * }} [options]
@@ -1085,7 +1089,7 @@ function normalizePrediction(raw = {}, registering = false) {
  *   会再按 days 时间窗在客户端裁剪，listPublished 是否支持 days 不影响最终结果。
  *   listSnapshotsBatch 可选：一次取回多个文章的采集快照，避免逐篇查询的 N+1。
  */
-export function createArticleEvolutionStore(dataDir, { listPublished, listPublishedTitles, getPublished, listSnapshots, listSnapshotsBatch, listSubmissions = () => [], getSubmission, now } = {}) {
+export function createArticleEvolutionStore(dataDir, { listPublished, listPublishedTitles, getPublished, listSnapshots, listSnapshotsBatch, listSubmissions = () => [], getSubmission, listCandidates = () => [], now } = {}) {
   const nowMs = () => {
     try { return Number(now?.()) || Date.now(); }
     catch { return Date.now(); }
@@ -1093,9 +1097,16 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
   const root = () => ensureDir(join(dataDir, 'article-evolution'));
   const history = createEvolutionHistory(root, nowMs);
   function submissionContext(input) {
+    const task = submissionTask(input);
+    return attachEditorial(task, input ?? {}, input?.candidateId ? listCandidates() : [], nowMs());
+  }
+  function submissionTask(input) {
     if (!input?.predictionIds && !input?.predictionId && !input?.hypothesisIds && !input?.predictionLinks && input?.decisionLinks == null) return null;
     const predictions = readPredictions().active;
     const task = taskForSubmission(input, predictions, readHypotheses(), listSubmissions(), LABELS);
+    if (input.forecastPair && !predictions.some(p => p.id === input.forecastPair.predictionId && p.basis === '24h' && p.targetReads != null)) {
+      throw Object.assign(new Error('双份判断需要有明确目标的 24h 预测'), { code:'INVALID_DRAFT' });
+    }
     if (input.decisionLinks == null) return task;
     // 在投稿进入审核队列之前固化采用依据。两次采集之间刚到期的观测可能尚未产生持久版本。
     const links = coordinated(() => submissionDecisions(input.decisionLinks,
@@ -1919,7 +1930,9 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
     const published = Date.parse(card?.publishedAt);
     return card?.id === p.targetArticleId && published <= nowMs() && published >= Date.parse(p.createdAt)
       && (!p.boundAt || (Date.parse(p.boundAt) >= published && Date.parse(p.boundAt) <= nowMs()))
-      && (!submission || published >= Date.parse(submission.uploadedAt));
+      && (!submission || published >= Date.parse(submission.uploadedAt)
+        || (p.verifiedUpload === submission.uploadedAt && uploadMinuteOverlap(card.publishedAt,submission.uploadedAt)
+          && Date.parse(p.boundAt) >= Date.parse(submission.uploadedAt)));
   }
 
   // 同稿更正或解绑后不恢复旧关联。最后一条已绑定预测归档后仍保留投稿的发表归属，不再计入当前成绩。
@@ -2119,11 +2132,16 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
       if ((before && before.status !== 'pending') || p.status !== 'pending') throw evolutionError('请先单独退回待验证再更改关联');
       const s = index.get(p.id);
       const reason = reasons.get(p.id) || (s && !forecastIssue(p) && sharedReasons.get(s.id)) || '';
+      delete p.verifiedUpload;
       if (before?.hadBinding && !reason) throw evolutionError('请填写改绑或解除关联的原因');
       if (p.targetArticleId) {
         if (!before || !p.basis) throw evolutionError('请先登记单篇预测，再核对发表记录');
         if (s && s.status !== 'uploaded') throw evolutionError('投稿尚未入草稿或已拒绝，不能绑定发表记录');
         const card = getPublished ? liveItem(getPublished(p.targetArticleId)) : recentItems(readPublished()).find(row => row.id === p.targetArticleId);
+        if (s && uploadMinuteOverlap(card?.publishedAt,s.uploadedAt)) {
+          if (actor !== 'human' || !reason) throw evolutionError('发表时间仅精确到分钟，请作者在页面核实上传顺序并填写依据');
+          p.verifiedUpload = s.uploadedAt;
+        }
         if (!validPublication({ ...p, boundAt: stamp }, s, card)) throw evolutionError('请核对发表记录与预测登记、上传时间');
         if (s) changedTargets.add(p.targetArticleId);
       }
@@ -2399,6 +2417,12 @@ export function createArticleEvolutionStore(dataDir, { listPublished, listPublis
     const advice = writingAdvice(hypotheses, outcomes, standingRules, topic, (id,scope) => decisionHold(center,id,scope));
     advice.decisions = decisionBrief(center,topic);
     return {
+      ...(options.editorial && { editorial:{
+        ...editorialHistory(sample.tasks,predictions,observations),
+        interests:readerInterests(cohorts.samples,nowMs()),
+        samples:cohorts.samples.map(({id,title,publishedAt,reads,tags}) => ({id,title,publishedAt,reads,topic:tags.topic})),
+        incomplete:cohorts.truncated,
+      } }),
       skippedRecords: { predictions: sample.skipped, hypotheses: skipped.length, rules: skippedRules.length, archive: sample.skippedArchive,
         decisions: skippedDecisions.length + center.skipped, features: sample.skippedFeatures, published: sample.skippedPublished, context: context.skipped,
         results: [...frozen.values()].filter(r => r.invalidResult).length, reviews: reviews.filter(r => r.invalid || r.invalidEvidence).length },

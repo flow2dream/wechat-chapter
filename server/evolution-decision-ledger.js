@@ -104,7 +104,7 @@ export function decisionBrief(center, topic) {
   const summarize = ({id,version,type,title,reason,next,topic,basis,days,dimension,subject,reference,hypothesisId,status,paused,blocked,actionable,control,assessment,feedback}) =>
     ({id,version,type,title,reason,next:paused || blocked ? blocked || '作者已暂停，暂不采用。' : next,
       topic,basis,days,dimension,subject,reference,hypothesisId,status,paused,blocked,actionable,control,assessment,feedback});
-  return { days:center.days, basis:center.basis, gaps:center.gaps, actions:items.filter(i => i.actionable).map(summarize),
+  return { days:center.days, basis:center.basis, gaps:center.gaps, actions:items.filter(i => i.actionable && (!i.subject || ['topic','titleStyle'].includes(i.dimension))).map(summarize),
     holds:items.filter(i => i.paused || i.blocked || i.status === 'hold').map(summarize),
     observe:items.filter(i => !i.paused && !i.blocked && ['observe','propose'].includes(i.status)).slice(0,12).map(summarize) };
 }

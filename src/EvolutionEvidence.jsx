@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { uploadMinuteOverlap } from './wechat-range.js';
 import { formatDate } from './lib/format-date.js';
 import { HistorySearch } from './EvolutionLearning.jsx';
 import './evolution-evidence.css';
@@ -136,10 +137,11 @@ export function PredictionEvidence({ prediction, items, cohorts, busy, onLink, o
   const submission = prediction.submission;
   const eligible = item => item.id && Number.isFinite(Date.parse(item.publishedAt))
     && (!prediction.createdAt || Date.parse(item.publishedAt) >= Date.parse(prediction.createdAt))
-    && (!submission?.uploadedAt || Date.parse(item.publishedAt) >= Date.parse(submission.uploadedAt));
+    && (!submission?.uploadedAt || Date.parse(item.publishedAt) >= Date.parse(submission.uploadedAt) || uploadMinuteOverlap(item.publishedAt,submission.uploadedAt));
   const available = [...new Map([...items, ...extra].filter(eligible).map(item => [item.id, item])).values()];
   const selected = chosen ?? prediction.targetArticleId ?? '';
   const correcting = Boolean((prediction.hadBinding || prediction.targetArticleId) && selected !== prediction.targetArticleId);
+  const overlap = selected !== prediction.targetArticleId && uploadMinuteOverlap(available.find(i => i.id === selected)?.publishedAt, submission?.uploadedAt);
   const original = prediction.originalResult;
   const conditionIssue = ev.blocker === 'condition';
   const pending = !conditionIssue && !ev.submissionConflict && prediction.status === 'pending' && (!submission || submission.status === 'uploaded');
@@ -153,6 +155,7 @@ export function PredictionEvidence({ prediction, items, cohorts, busy, onLink, o
       {ev.threshold != null && ev.threshold >= 0 && <b>目标 {ev.direction < 0 ? '≤' : '≥'} {ev.threshold} 次</b>}
     </div>
     {submission && <div>投稿《{submission.title}》 · {submission.edited ? '已改稿' : '原稿'}{submission.titleChanged ? ' · 已改标题' : ''} · 声明采用 {submission.hypothesisIds?.length ?? 0} 条假设 · {submission.hypothesisId ? '本预测已指定假设' : '本预测未指定假设'}</div>}
+    {submission?.originalTitle && submission.titleChanged && <div>原投稿标题《{submission.originalTitle}》</div>}
     {pending && submission?.candidateIds?.length > 0 && <p>有 {submission.candidateIds.length} 篇同名候选。请核对发布时间，确认后同步同一投稿中可关联的预测。</p>}
     {ev.title && <div>《{ev.title}》</div>}
     {ev.binding && <small>{({ late: '到期后补绑', before: '到期前关联', unknown: '关联时间不明' })[ev.binding]}{ev.boundAt && ` · ${formatDate(ev.boundAt)}`}</small>}
@@ -169,8 +172,9 @@ export function PredictionEvidence({ prediction, items, cohorts, busy, onLink, o
           <option value={prediction.targetArticleId}>{ev.title || '已关联的历史文章'}</option>}
         {pending && available.map(item => <option key={item.id} value={item.id}>{submission?.candidateIds?.includes(item.id) ? '同名候选 · ' : ''}{formatDate(item.publishedAt)} · {item.title}</option>)}
       </select>
-      {correcting && <input aria-label="关联更正原因" disabled={busy} placeholder={conditionIssue || ev.submissionConflict ? '填写原因，仅解除本条关联' : '填写更正原因，同稿可关联的预测一并更新'} maxLength={240} value={reason} onChange={e => setReason(e.target.value)} />}
-      <button type="button" disabled={busy || (correcting && !reason.trim()) || selected === (prediction.targetArticleId || '') || (selected && (!pending || !available.some(row => row.id === selected)))}
+      {overlap && <p className="learn-warning">发表与上传在同一分钟。请确认上传先于发表，核对链接并填写依据。</p>}
+      {(correcting || overlap) && <input aria-label="关联更正原因" disabled={busy} placeholder={conditionIssue || ev.submissionConflict ? '填写原因，仅解除本条关联' : '填写更正原因，同稿可关联的预测一并更新'} maxLength={240} value={reason} onChange={e => setReason(e.target.value)} />}
+      <button type="button" disabled={busy || ((correcting || overlap) && !reason.trim()) || selected === (prediction.targetArticleId || '') || (selected && (!pending || !available.some(row => row.id === selected)))}
         onClick={async () => { if (await onLink(selected, reason.trim())) { setChosen(null); setReason(''); } }}>{selected ? '关联文章' : prediction.targetArticleId ? '解除关联' : '关联文章'}</button>
       {pending && selected === prediction.targetArticleId && ev.frozenAt && ev.reliable && ev.suggestedStatus !== 'pending' && <button type="button" disabled={busy} onClick={() => onAccept(ev.suggestedStatus)}>采纳建议</button>}
     </div>}

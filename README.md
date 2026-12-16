@@ -91,11 +91,17 @@ npm start
 
 ## 进化记忆
 
-「进化记忆」把写前的判断、投稿时采用的写法和发表后的实际读数放在一起。采集后，服务会刷新最近 7 天的近作指标，保留已有备注。复盘可按 **7、30 或 90 天**查看。
+打开「进化记忆 → 选题与标题」，查看本地写稿 Agent 最近 24 小时提交的候选事件、标题取舍和相似文章。**热点由本地 Agent 查证**，稿序只保存随选题提交的依据。没有热度数据也可以选题。资讯稿把标题中的事实讲清楚即可，无最低字数和固定建议条数。审核和发布权限保持不变。
+
+- **今日选题**　编辑试行权重为当日关注 30、新闻价值 25、读者兴趣 15、报道时机 5、首选标题 25。缺少热度、近作或时机依据时不计算总分。分数用于选稿，不能预测阅读次数。
+- **标题与复盘**　对照来源原题、备选标题、投稿版、审核修改和实际发表版。可在投稿时用 `forecastPair` 对同一个 24h 目标记录两种判断。只比较归属明确、标题未变且成绩已冻结的稿件。作者在「写前预测」中核对改题、同名和同分钟的候选，填写同分钟上传顺序的核实依据。未发表标题不附成绩。
+- **读者兴趣**　按上海自然日看近 7、14、30 天同题材文章在发表 24 小时的阅读中位数和高低样本。原有复盘仍可按 7、30 或 90 天查看，历史框架和写法对照留在详细分析里。
+
+本地 Agent 通过 [写稿 Skill](skills/wechat-article/SKILL.md) 获取工作流程和[参数示例](skills/wechat-article/references/examples.md)。候选保留最近一天最多 100 条供选稿，已采用的版本随投稿保留。原有投稿无需补填，历史热度缺失保持未知。
 
 | 阶段 | 在哪里看 | 可以回答的问题 |
 | --- | --- | --- |
-| 写前 | 写稿建议、全局记忆 | 这次选题有哪些作者偏好、拒稿提醒和可尝试的写法？ |
+| 写前 | 选题与标题、写稿建议、全局记忆 | 这次选题有哪些作者偏好、拒稿提醒和可尝试的写法？ |
 | 对照 | 近作快照、选题/框架、假设台账 | 同题材换一种开篇，发布满 24 小时的阅读中位数相差多少？哪些文章影响了结论？ |
 | 预测 | 写前预测 | 当时的基准和目标是多少？绑定的发表版有没有达到目标？ |
 | 复核 | AI 决策、本轮复盘、措辞观察 | 哪篇稿件采用了哪一版建议？后来出现了反例吗？ |
@@ -180,6 +186,8 @@ npm start
 | `wechat_trend`、`wechat_list_sync_runs` | 按天查询趋势和最近采集记录 |
 | `wechat_list_skills`、`wechat_get_skill` | 读取写稿约定、版本及参考文件 |
 | `wechat_list_rejected_feedback` | 查阅拒稿原文、选题说明和审核意见 |
+| `wechat_get_editorial` | 查看选题与 24h 读数，传 `view=history` 对照标题和两种写前判断 |
+| `wechat_save_candidates` | 保存本地核实的候选事件和标题。将返回的候选 ID 填入投稿的 `candidateId` |
 | `wechat_get_evolution_memory` | `view=brief` 获取写稿简报，`topic` 筛选题材，传 `decisionId`、`reviewId`、`articleId` 或 `predictionId` 查看相应记录 |
 | `wechat_save_published_memory`、`wechat_save_article_features` | 刷新近作、补备注、按维度修正标签 |
 | `wechat_save_evolution_analysis`、`wechat_save_hypotheses` | 保存复盘、措辞观察、决策反馈与可验证的假设 |
@@ -360,6 +368,8 @@ docker run -d --name wechat-data --restart unless-stopped \
 | --- | --- | --- |
 | GET | `/api/wechat/evolution` | 完整记忆，按 `days`、`basis`、`topic` 选择样本 |
 | GET | `/api/wechat/evolution?view=brief&days=30&basis=24h` | 写稿建议、适用规则、待办和证据缺口 |
+| GET | `/api/wechat/evolution/editorial` | 读取近期选题、标题修改、读者兴趣和预测对照 |
+| POST | `/api/wechat/evolution/editorial/candidates` | 登记候选事件、标题和可选的本地热度依据 |
 | GET | `/api/wechat/evolution/events` | 订阅记忆变更通知（SSE） |
 | GET | `/api/wechat/evolution/reviews/:id`、`/api/wechat/evolution/articles/:id` | 阅读历史复盘或单篇文章档案 |
 | PUT | `/api/wechat/evolution/published-recent` | 传 `fromLive=true` 刷新近作，`items` 可附备注 |

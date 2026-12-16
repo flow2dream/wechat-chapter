@@ -9,6 +9,7 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import './styles.css';
 import WechatAnalytics from './WechatAnalytics.jsx';
+import { EditorialBoard } from './EditorialBoard.jsx';
 import { DecisionCenter } from './EvolutionDecisions.jsx';
 import { confirmOverride, FeatureEditor, GroupEvidence, PredictionActions, RecordWarning, RuleEvidence, RuleOptions, PredictionEvidence, predictionStatus, PredictionTarget, ReviewContext, SampleList } from './EvolutionEvidence.jsx';
 import { ArticleRecord, Brief, ComparisonEditor, Coverage, ForecastScore, VersionList, useComparison } from './EvolutionLearning.jsx';
@@ -1646,7 +1647,7 @@ const PREDICTION_STATUS = { pending: '待验证', confirmed: '命中', missed: '
 
 function EvolutionMemoryPage({ notify, active = true }) {
   const [memory, setMemory] = useState(null);
-  const [tab, setTab] = useState('published');
+  const [tab, setTab] = useState('editorial');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [ruleText, setRuleText] = useState('');
@@ -1710,6 +1711,7 @@ function EvolutionMemoryPage({ notify, active = true }) {
   const emptyAll = !loading && !error && !published && !rules.length && !analysisMarkdown && !logMarkdown && !predictions.length && !memory?.archivedPredictions?.length && !hypotheses.length && !decisionCount;
   const activeAiDecisions = decisions.filter(d => d.canOverride).length;
   const tabs = [
+    { id: 'editorial', label: '选题与标题' },
     { id: 'published', label: '近作快照', count: items.length || null },
     { id: 'brief', label: '写稿建议' },
     { id: 'cohorts', label: '选题/框架' },
@@ -1913,7 +1915,7 @@ function EvolutionMemoryPage({ notify, active = true }) {
       setRuleBusy(false);
     }
   };
-  const canCopy = Boolean(copyPayload);
+  const canCopy = tab !== 'editorial' && Boolean(copyPayload);
   return <div className="wechat-page evolution-page">
     {error ? <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div> : null}
     {loading ? <div className="empty-small"><LoaderCircle size={17} className="spin" />正在读取进化记忆…</div> : null}
@@ -2011,7 +2013,8 @@ function EvolutionMemoryPage({ notify, active = true }) {
           {tab === 'brief' && <Brief memory={selected} navigate={setTab} />}
           {tab === 'predictions' && <ForecastScore archives={memory?.archivedPredictions} summary={predictionSummary} />}
           {tab === 'cohorts' && <Coverage cohorts={cohorts} />}
-          {emptyAll && tab !== 'rules' && tab !== 'decisions' ? (
+          {tab === 'editorial' && <EditorialBoard api={api} memory={memory} active={active} navigate={setTab} />}
+          {emptyAll && tab !== 'editorial' && tab !== 'rules' && tab !== 'decisions' ? (
             <div className="empty-state evolution-empty">
               <div className="empty-icon"><TrendingUp size={22} /></div>
               <strong>还没有进化记忆</strong>
@@ -2153,7 +2156,7 @@ function EvolutionMemoryPage({ notify, active = true }) {
                     );
                   })}
                 </>
-              ) : <div className="empty-small">还没有可统计的标签。先让近作的 note 带上「选题:…；框架:…」等结构化标签，或在「近作快照」覆盖 AI 打标。</div>}
+              ) : <div className="empty-small">还没有可统计的标签。先让近作的 note 带上「选题:…；标题句式:…」等结构化标签，或在「近作快照」覆盖 AI 打标。</div>}
             </section>
           ) : null}
           {!emptyAll && tab === 'hypotheses' ? (
@@ -2181,7 +2184,7 @@ function EvolutionMemoryPage({ notify, active = true }) {
                     </article>
                   ))}
                 </div>
-              ) : <div className="empty-small">还没有假设。写稿 Agent 会按选题/框架归因写入台账。</div>}
+              ) : <div className="empty-small">还没有假设。写稿 Agent 有可验证的选题或标题判断时再登记。</div>}
             </section>
           ) : null}
           {!emptyAll && tab === 'predictions' ? (

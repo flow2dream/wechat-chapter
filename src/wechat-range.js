@@ -46,3 +46,10 @@ export function readingRangeSummary(points, mode) {
   if (!points.length) return null;
   return mode === 'daily' ? points.reduce((sum, point) => sum + point.value, 0) : points.at(-1).value;
 }
+
+// 微信发表列表可能只到分钟。秒级明确倒序以及预测本身晚于发表仍不允许。
+export function uploadMinuteOverlap(publishedAt, uploadedAt) {
+  const published = Date.parse(publishedAt);
+  const uploaded = Date.parse(uploadedAt);
+  return published % 60000 === 0 && uploaded > published && uploaded < published + 60000;
+}
