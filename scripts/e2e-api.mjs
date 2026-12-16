@@ -224,6 +224,21 @@ try {
   const record = (await evolution('GET',`${endpoint}/history`)).versions;
   assert(record.length===4 && record[0].executions[0]?.id===second.submissionId,'投稿及人工操作应保留四个不同版本');
   assert(!JSON.stringify(record).includes(article.content),'决策记录不能含投稿正文');
+  // 本地 Agent 提交一条没有热度数据的短讯。选题记录随投稿保留，网页改题不覆盖原题。
+  const candidate = { event:'平台下月关闭免费版', sourceTitle:'停服公告', sourceUrl:'https://example.org/news',
+    disclosedAt:new Date(Date.now()-3600000).toISOString(), titles:['示例平台下月关闭免费版'],
+    reason:'公告明确了停服日期', scores:{news:21,timing:4,headline:20} };
+  await evolution('POST','/editorial/candidates',{items:[candidate,candidate]},400);
+  const {candidates} = await evolution('POST','/editorial/candidates',{items:[candidate]},201);
+  const board = await evolution('GET','/editorial');
+  assert(board.candidates[0].total===null && board.candidates[0].id===candidates[0].id,'缺热度仍可保存，不补零');
+  const news = await submit('',{title:candidate.titles[0],candidateId:candidates[0].id,content:'平台宣布下月关闭免费版。',cover:'local-cover'},201);
+  const edited = await fetch(base+'/api/wechat/submissions/'+news.submissionId,{
+    method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:'修订后的标题'}) });
+  assert(edited.ok, '应能在待审核页修改短讯标题');
+  const trace = (await evolution('GET','/editorial')).articles.find(a=>a.id===news.submissionId);
+  assert(trace.originalTitle===candidate.titles[0] && trace.edits[0]?.title==='修订后的标题' && trace.results.length===0,
+    '待审核稿必须保留原始标题与改题记录，不附加发表成绩');
   console.log('API e2e OK');
 } catch (error) {
   console.error(error.message || error);

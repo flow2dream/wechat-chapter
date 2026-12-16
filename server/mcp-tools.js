@@ -1,6 +1,7 @@
 // MCP 工具：把公众号数据 API 映射成 Agent 可调用的查询，并提供投稿审核入口。
 // 纯函数 + 注入 request，便于单测；实际 HTTP 由 createApiRequest 提供。
 // 写操作：提交 / 修改 / 删除待审核投稿；用户通过后才写公众号草稿箱，不发布、不触发采集。
+import { weights } from './editorial-memory.js';
 import { analyzeWording } from './article-evolution.js';
 
 const okText = value => ({ content: [{ type: 'text', text: JSON.stringify(value) }], isError: false });
@@ -9,6 +10,10 @@ const decisionFields = {
   reason:{ type:'string',minLength:1,maxLength:300,description:'采用位置、跳过或复核的具体理由' },
 };
 const taskFields = {
+  candidateId:{ type:'string', description:'本次采用的 wechat_save_candidates 事件 ID，标题须在备选中' },
+  forecastPair:{ type:'object', additionalProperties:false, required:['predictionId','history','withHeat'],
+    description:'对同稿同一 24h 目标，只看历史和加入热度时是否分别预计达标。需一并传 predictionIds 和 candidateId。',
+    properties:{ predictionId:{type:'string'}, history:{type:'boolean'}, withHeat:{type:'boolean'} } },
   decisionLinks:{ type:'array',maxItems:12,description:'声明本稿实际采用或跳过的可执行决策。采用选题或写法试验时附题材与写前预测，有假设时同时填写 predictionLinks。检查项无需预测。',
     items:{ type:'object',additionalProperties:false,required:['decisionId','version','choice','reason'], properties:{ ...decisionFields,
       choice:{ type:'string',enum:['adopt','skip'] }, topic:{ type:'string' }, predictionIds:{ type:'array',maxItems:2,items:{ type:'string' } } } } },
@@ -55,6 +60,7 @@ async function submitDraftForReview(args, { request }) {
     author: String(args.author ?? ''),
     digest: String(args.digest ?? ''),
     rationale: String(args.rationale ?? ''),
+    candidateId: args.candidateId, forecastPair: args.forecastPair,
     predictionIds: args.predictionIds,
     hypothesisIds: args.hypothesisIds,
     predictionLinks: args.predictionLinks,
@@ -267,13 +273,13 @@ export const mcpTools = [
   },
   {
     name: 'wechat_submit_draft',
-    description: '把生成好的文章提交到「待审核」队列，不会直接写入公众号草稿箱。正文使用 Markdown；外链图片会被跳过。封面必填：优先先 wechat_upload_cover 再填 cover（ID）；也可 coverImageUrl / coverImageBase64（提交时自动上传，但大图 base64 不要与长正文塞进同一次调用）。正文服务端上限 100000 字符，写稿目标 1800–2400 汉字完全够用。可附 rationale。用户在网页「待审核」通过后才会写入公众号草稿箱。返回 submissionId 和 reviewUrl，不要重复提交同一篇。',
+    description: '把生成好的文章提交到「待审核」队列，不会直接写入公众号草稿箱。正文使用 Markdown；外链图片会被跳过。封面必填：优先先 wechat_upload_cover 再填 cover（ID）；也可 coverImageUrl / coverImageBase64（提交时自动上传，但大图 base64 不要与长正文塞进同一次调用）。正文服务端上限 100000 字符，资讯讲清事实即可，无最低字数。可附 rationale。用户在网页「待审核」通过后才会写入公众号草稿箱。返回 submissionId 和 reviewUrl，不要重复提交同一篇。',
     inputSchema: {
       type: 'object',
       properties: {
         ...taskFields,
         title: { type: 'string', description: '文章标题，1-64 字' },
-        content: { type: 'string', description: 'Markdown 正文，不能为空；服务端上限 100000 字符（1800–2400 汉字无压力）；正文插图请先 wechat_upload_image' },
+        content: { type: 'string', description: 'Markdown 正文，不能为空；服务端上限 100000 字符；正文插图请先 wechat_upload_image' },
         author: { type: 'string', description: '作者名，可省略' },
         digest: { type: 'string', description: '摘要，最多 120 字' },
         rationale: { type: 'string', description: '可选：选题说明（Markdown），解释为什么选这个题、依据哪些热点和账号数据、来源链接；会显示在待审核页，不写入公众号正文' },
@@ -556,6 +562,33 @@ export const mcpTools = [
         throw error;
       }
     },
+  },
+  {
+    name:'wechat_get_editorial',
+    description:'读取本号近期选题、7/14/30 天读者兴趣及 24h 样本。传 view=history 看标题修改和两种预测对照。热搜由本地 Agent 自行查证。',
+    inputSchema:{ type:'object', additionalProperties:false, properties:{view:{type:'string',enum:['topics','history']}} },
+    handler:async (args,{request}) => {
+      const { articles, summary, ...board } = await request('GET','/api/wechat/evolution/editorial');
+      return okText(args.view === 'history' ? { articles, summary } : board);
+    },
+  },
+  {
+    name:'wechat_save_candidates',
+    description:'保存一轮候选事件。每项含一手来源、已知的披露时间、备选标题（首条为评分标题）、取舍和评分。可用 signals 附本地已核实的热度线索，历史引用使用 samples 中的 articleIds。无依据时对应评分留空。',
+    inputSchema:{ type:'object', additionalProperties:false, required:['items'], properties:{
+      items:{type:'array',minItems:1,maxItems:10,items:{type:'object',additionalProperties:false,
+        required:['event','sourceUrl','sourceTitle','titles','reason','scores'],properties:{
+          event:{type:'string'}, sourceUrl:{type:'string'}, sourceTitle:{type:'string'}, disclosedAt:{type:'string'},
+          titles:{type:'array',minItems:1,maxItems:5,items:{type:'string'}}, reason:{type:'string'},
+          signals:{type:'array',maxItems:8,items:{type:'object',additionalProperties:false,
+            required:['platform','title','url','observedAt'], properties:{platform:{type:'string'},title:{type:'string'},url:{type:'string'},
+              observedAt:{type:'string'},rank:{type:'integer',minimum:1},previousAt:{type:'string'},previousRank:{type:'integer',minimum:1}}}},
+          articleIds:{type:'array',items:{type:'string'}},
+          scores:{type:'object',additionalProperties:false,required:['news','headline'],
+            properties:Object.fromEntries(Object.entries(weights).map(([name,maximum])=>[name,{type:'number',minimum:0,maximum}]))},
+        } } },
+    } },
+    handler:async (args,{request}) => okText(await request('POST','/api/wechat/evolution/editorial/candidates',args)),
   },
   {
     name: 'wechat_get_evolution_memory',

@@ -97,7 +97,9 @@ export function updateWechatSubmission({ store, id, input = {}, actor = 'workspa
     ...submission,
     article: prepared.article,
     ...(submission.evolution && (prepared.article.title !== submission.article.title || prepared.article.content !== submission.article.content)
-      ? { evolution: { ...submission.evolution, editedAt: now } } : {}),
+      ? { evolution: { ...submission.evolution, editedAt: now,
+        ...(prepared.article.title !== submission.article.title && { titleEdits:[...(submission.evolution.titleEdits || []),
+          { at:now, title:prepared.article.title, actor }].slice(-30) }) } } : {}),
     rationale,
     warnings: prepared.warnings,
     strippedImageCount: prepared.strippedImageCount,

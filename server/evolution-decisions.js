@@ -102,7 +102,7 @@ function discovery(memory, results) {
   const topics = Map.groupBy(samples.filter(s => classified(s.tags.topic)), s => s.tags.topic);
   const seen = new Set();
   let gap;
-  for (const dimension of ['topic','framework','opening','angle','ending','titleStyle','visual','emphasis']) {
+  for (const dimension of ['topic','titleStyle','angle','framework','opening','ending','visual','emphasis']) {
     const type = dimension === 'topic' ? 'topic' : 'writing';
     if (cohorts.dimensions[dimension].insufficientCoverage) continue;
     const scopes = type === 'topic' ? [['', samples]] : topics;

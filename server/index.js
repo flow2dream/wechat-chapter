@@ -1,6 +1,7 @@
 // 公众号文章数据台 API：服务端浏览器采集、查询文章与指标、导出备份、创建公众号草稿和 MCP。
 // 写作、选题、发布链路已移除；草稿上传需要公众号 AppID 与 AppSecret。
 import express from 'express';
+import { shortlist, weights } from './editorial-memory.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -85,7 +86,10 @@ const apiBase = `http://127.0.0.1:${port}`;
 const publicBase = String(process.env.PUBLIC_BASE_URL || apiBase).replace(/\/$/, '');
 const dataDir = resolve(process.env.DATA_DIR ?? 'data');
 const appFrontend = createAppFrontendService({ dataDir, logger });
+const listCandidates = () => store.getSetting('editorial.candidates', [])
+  .filter(c => Date.now() - Date.parse(c.createdAt) < 86400000);
 const articleEvolution = createArticleEvolutionStore(dataDir, {
+  listCandidates,
   listSubmissions: () => store.evolutionSubmissions(),
   getSubmission: id => store.getWechatSubmission(id),
   listPublishedTitles: () => store.wechatContentRecords({ pageType: 'published' }),
@@ -708,6 +712,10 @@ app.get('/api/wechat/evolution', (request, response) => {
     if (error.code !== 'INVALID_EVOLUTION') throw error;
     return response.status(400).json({ error: error.message, code: error.code });
   }
+  // 历史结构试验仍可查阅，默认写稿建议只突出选题与标题。
+  const primary = s => ['topic','titleStyle'].includes(s.dimension);
+  memory.advice.suggestions = memory.advice.suggestions.filter(primary);
+  memory.advice.revisit = memory.advice.revisit.filter(primary);
   const scope = collectScheduler.status().days;
   if (scope && scope < 4) memory.cohorts.collectionWarning += `采集范围为最近 ${scope} 个自然日，可能覆盖不到 72 小时。`;
   if (request.query.view === 'brief') return response.json({ advice: memory.advice, predictionSummary: memory.predictionSummary,
@@ -726,6 +734,22 @@ app.get('/api/wechat/evolution', (request, response) => {
     tasks: memory.predictions.filter(isPendingPrediction)
       .map(p => ({ id: p.id, taskId: p.submission?.taskId ?? p.taskId, claim: p.claim, submission: p.submission, evaluation: p.evaluation })) });
   return response.json(memory);
+});
+// 热点由写稿 Agent 在本地核对，这里只接收本次选题依据。
+const editorialMemory = () => articleEvolution.getMemory({ days:30, basis:'24h', editorial:true }).editorial;
+app.get('/api/wechat/evolution/editorial', (_request,response) => {
+  return response.json({ weights, candidates:listCandidates(), ...editorialMemory() });
+});
+app.post('/api/wechat/evolution/editorial/candidates', (request,response) => {
+  try {
+    const candidates = shortlist(request.body, editorialMemory().samples);
+    const existing = listCandidates();
+    store.saveSetting('editorial.candidates', [...candidates,...existing].slice(0,100));
+    return response.status(201).json({ candidates, weights });
+  } catch(error) {
+    if (error.code !== 'INVALID_DRAFT') throw error;
+    return response.status(400).json({ error:error.message, code:error.code });
+  }
 });
 app.get('/api/wechat/evolution/reviews/:id', (request, response) => {
   const review = articleEvolution.review(request.params.id);
@@ -1404,7 +1428,7 @@ app.get('/api/mcp', (_request, response) => {
     authRequired,
     name: 'wechat-data',
     version: serviceVersion,
-    instructions: '读取已采集的微信公众号文章数据，并可把文章提交到网页待审核队列。用户通过后才写入公众号草稿箱，不发布、不群发。写稿前必须先 wechat_get_skill 拉取最新约定（失败则停写），再 wechat_list_rejected_feedback / wechat_get_evolution_memory。按当前选题查询，核对 advice.decisions 的暂停项、缺口和试验，复盘用 decisionFeedback 说明意向，投稿用 decisionLinks 声明实际采用或跳过。只遵守 applicable=true 的作者偏好，数据策略仅供同题材参考。提议用 wechat_propose_standing_rule，不能直接生效。可用 wechat_update_submission / wechat_delete_submission 修改或删除 pending 投稿。',
+    instructions: '读取已采集的微信公众号文章数据，并可把文章提交到网页待审核队列。用户通过后才写入公众号草稿箱，不发布、不群发。写稿前必须先 wechat_get_skill 拉取最新约定（失败则停写），再 wechat_list_rejected_feedback / wechat_get_evolution_memory。选题前由本地 Agent 自行查热榜与一手来源，用 wechat_get_editorial 核对同类近作，用 wechat_save_candidates 保存事件与备选标题。资讯写清事实即可。按当前选题查询，核对 advice.decisions 的暂停项、缺口和试验，复盘用 decisionFeedback 说明意向，投稿用 decisionLinks 声明实际采用或跳过。只遵守 applicable=true 的作者偏好，数据策略仅供同题材参考。提议用 wechat_propose_standing_rule，不能直接生效。可用 wechat_update_submission / wechat_delete_submission 修改或删除 pending 投稿。',
     recommended: 'http',
     transports: {
       http: { url: httpUrl, type: 'streamable-http' },

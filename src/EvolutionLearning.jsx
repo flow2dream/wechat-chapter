@@ -100,7 +100,10 @@ export function ForecastScore({ summary, archives = [] }) {
 export function Brief({ memory, navigate }) {
   if (!memory?.advice) return null;
   const { advice, cohorts, predictionSummary } = memory;
-  const { suggestions = [], revisit = [], outcomes = [] } = advice;
+  const { outcomes = [] } = advice;
+  const relevant = item => !item.dimension || ['topic','titleStyle'].includes(item.dimension);
+  const suggestions = (advice.suggestions || []).filter(relevant);
+  const revisit = (advice.revisit || []).filter(relevant);
   const card = row => <article key={`${row.id}/${row.topic}`} className="learn-item">
     <div><span>{row.level}</span>{row.due && <b>已到复核日</b>}</div><strong>{row.claim}</strong><p>{row.action}</p>
     <small>{row.topic || '尚无匹配题材'} · {dateLabel(row.basis)} · {row.overlappingCounters != null && '近 90 天'}支持 {row.support} 轮 · 反对 {row.against} 轮{row.overlappingCounters > 0 && ` · 重叠反例 ${row.overlappingCounters} 条`}</small>

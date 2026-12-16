@@ -206,6 +206,11 @@ async function openConsole(browser, mobile) {
       case 'wechat/sync-runs': return json(fixture?.runs ?? []);
       case 'wechat/covers': return json({ items: [{ mediaId: 'image-b', localId: 'b', localUrl: '/api/media/b/file', name: '夜读封面' }] });
       case 'wechat/evolution/events': return route.fulfill({ headers, contentType: 'text/event-stream', body: ': ok\n\n' });
+      case 'wechat/evolution/editorial': return json({ ...evolution.getMemory({days:30,basis:'24h',editorial:true}).editorial,
+        weights:{heat:30, news:25, interest:15, timing:5, headline:25},
+        candidates:[{id:'test',title:'测试事件',titles:['本地 Agent 测试选题','备选标题'],event:'示例服务调整价格',
+          scores:{heat:null,news:23,interest:null,timing:5,headline:20},total:null,reason:'核对价格变化',signals:[],similar:[],
+          createdAt:'2026-12-03T02:30:00Z',disclosedAt:'2026-12-03T01:30:00Z',sourceTitle:'原始公告',sourceUrl:'https://example.com'}] });
       case 'wechat/evolution': return json(evolution.getMemory(args));
       case 'wechat/submissions': return json({ items: args.status === 'pending' ? submissions : [], counts: { pending: 2 }, configured: true });
       case 'wechat/publisher': return json({ configured: true, covers: [] });
@@ -232,6 +237,18 @@ async function openConsole(browser, mobile) {
 
 const click = (within, name) => within.getByRole('button', { name, exact: true }).click();
 const check = (page, selector, hasText) => page.locator(selector).filter({ hasText }).first().waitFor({ state: 'visible' });
+
+async function editorialChecks(page) {
+  await check(page,'.ed-card','本地 Agent 测试选题');
+  await page.locator('.ed-card summary').first().click();
+  await check(page,'.ed-card','备选标题');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await click(page,'标题与复盘');
+  await check(page,'.ed-board','两种判断');
+  await click(page,'读者兴趣');
+  await page.getByLabel('观测范围').selectOption('14');
+  await page.getByRole('tab',{name:/^近作/}).click();
+}
 
 async function evolutionChecks(page, mobile, observations, legacyCondition, conflict) {
   const tab = name => page.getByRole('tab', { name }).click();
@@ -496,6 +513,7 @@ async function webChecks(browser) {
   await page.getByLabel('采集范围', { exact: true }).selectOption('all');
   assert.equal(await page.getByLabel('采集天数').count(), 0);
   await visit('进化记忆');
+  await editorialChecks(page);
   await evolutionChecks(page, false, observations, legacyCondition, conflict);
   for (const name of ['图片素材', '设置与 MCP', '运行日志', '扫码登录', '数据概览']) await visit(name);
   await page.setViewportSize({ width: 375, height: 812 });
@@ -645,6 +663,7 @@ async function mobileChecks(browser) {
   await mobileCollection(page, fixture);
   await page.setViewportSize({ width: 320, height: 640 });
   await tab('进化');
+  await editorialChecks(page);
   await check(page, '.app-evo-card-meta', '人数 80');
   assert.equal(fixture.memoryLoads, 1);
   fixture.failMemory = true;

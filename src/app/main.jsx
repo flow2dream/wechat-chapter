@@ -5,6 +5,7 @@ import frontendMeta from './version.json';
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { installApk } from '@bangnote/apk-install';
+import { EditorialBoard } from '../EditorialBoard.jsx';
 import { DecisionCenter } from '../EvolutionDecisions.jsx';
 import { confirmOverride, FeatureEditor, GroupEvidence, PredictionActions, RecordWarning, RuleEvidence, RuleOptions, PredictionEvidence, predictionStatus, PredictionTarget, ReviewContext, SampleList } from '../EvolutionEvidence.jsx';
 import { ArticleRecord, Brief, ComparisonEditor, Coverage, ForecastScore, VersionList, useComparison } from '../EvolutionLearning.jsx';
@@ -134,6 +135,7 @@ function UpdatePage({ onBack, onLogout }) {
 }
 
 const EVOLUTION_SECTIONS = [
+  { id: 'editorial', label: '选题与标题' },
   { id: 'published', label: '近作' },
   { id: 'brief', label: '写稿建议' },
   { id: 'cohorts', label: '归因' },
@@ -168,7 +170,7 @@ function evolutionRounds(markdown) {
 
 function EvolutionPage({ active, onOpenArticle, onImage }) {
   const [memory, setMemory] = useState(null);
-  const [section, setSection] = useState('published');
+  const [section, setSection] = useState('editorial');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -395,7 +397,8 @@ function EvolutionPage({ active, onOpenArticle, onImage }) {
   </div>}>
     {loading && !memory && <p className="app-empty"><LoaderCircle size={18} className="spin" /> 正在读取进化记忆…</p>}
     <RecordWarning skipped={selected?.skippedRecords ?? memory?.skippedRecords} />
-    {emptyAll && section !== 'rules' && section !== 'decisions' && <p className="app-empty">还没有进化记忆。完成一次写稿复盘后，可在这里查看近作和验证结果。</p>}
+    {section === 'editorial' && <EditorialBoard api={api} active={active} memory={memory} navigate={setSection} />}
+    {emptyAll && section !== 'editorial' && section !== 'rules' && section !== 'decisions' && <p className="app-empty">还没有进化记忆。完成一次写稿复盘后，可在这里查看近作和验证结果。</p>}
     {comparing && comparison.controls}
     {selected && section === 'brief' && <Brief memory={selected} navigate={setSection} />}
     {section === 'cohorts' && <Coverage cohorts={cohorts} />}
