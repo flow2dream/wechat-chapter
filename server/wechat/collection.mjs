@@ -1,4 +1,5 @@
 import { publicationCutoff, shanghaiDay } from '../../src/wechat-range.js';
+import { isCount, isCumulative, mergeShareSample, shareMetricField } from '../../src/wechat-metrics.js';
 
 const MAX_COLLECTION_DAYS = 3650;
 const MAX_COLLECTION_LIMIT = 1000;
@@ -82,9 +83,13 @@ export function filterWechatItemsByDays(items, days, capturedAt = new Date().toI
 export function uniqueWechatMetrics(metrics = []) {
   const byNameAndPeriod = new Map();
   for (const metric of metrics) {
-    const key = `${metric.name}\n${metric.period ?? ''}`;
+    const shareField = shareMetricField(metric);
+    const period = shareField && isCumulative(metric.period) ? '' : metric.period ?? '';
+    const key = `${shareField || metric.name}\n${period}`;
     const previous = byNameAndPeriod.get(key);
-    if (!previous || (Date.parse(metric.measuredAt) || 0) >= (Date.parse(previous.measuredAt) || 0)) {
+    if (shareField) {
+      if (metric.conflict || isCount(metric)) byNameAndPeriod.set(key, mergeShareSample(previous, metric));
+    } else if (!previous || (Date.parse(metric.measuredAt) || 0) >= (Date.parse(previous.measuredAt) || 0)) {
       byNameAndPeriod.set(key, metric);
     }
   }
@@ -92,7 +97,8 @@ export function uniqueWechatMetrics(metrics = []) {
 }
 
 // A publication date does not turn cumulative list counters into daily metrics.
-export function wechatMetricPeriod(pageType, publishedAt) {
-  const day = pageType === 'analytics' && publishedAt && shanghaiDay(publishedAt);
-  return day ? `day:${day}` : null;
+export function wechatMetricPeriod(pageType, statisticAt) {
+  if (pageType !== 'analytics') return null;
+  const day = statisticAt && shanghaiDay(statisticAt);
+  return day ? `day:${day}` : 'unknown';
 }

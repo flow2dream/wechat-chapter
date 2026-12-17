@@ -53,6 +53,20 @@ test('WeChat metric names are inferred only from explicit semantic labels', () =
   assert.equal(inferWechatMetricName('4'), '');
 });
 
+test('分享人数、次数、未标单位的图标和在看互不替代', () => {
+  for (const name of ['分享转发次数', '分享（次）', '转发次数', 'share_count', 'weui-icon-share-pv']) {
+    assert.equal(inferWechatMetricName(name), '分享次数', name);
+  }
+  for (const name of ['分享人数', '分享/转发人数', '转发（人）', 'share_user', 'weui-icon-share-uv']) {
+    assert.equal(inferWechatMetricName(name), '分享人数', name);
+  }
+  for (const name of ['分享', '转发', 'weui-icon-share']) assert.equal(inferWechatMetricName(name), '分享');
+  assert.equal(inferWechatMetricName('weui-icon-inread'), '在看人数');
+  for (const name of ['分享率', '分享后阅读人数', '分享到朋友圈次数', '群聊转发人数', '分享人数占比', 'share_count_rate', 'preview']) {
+    assert.equal(inferWechatMetricName(name), '', name);
+  }
+});
+
 test('WeChat logged-in evidence prioritizes account/dashboard markers over login copy', () => {
   assert.equal(isWechatAuthenticatedEvidence({ tokenPresent: true, dashboardMarker: true }), true);
   assert.equal(isWechatAuthenticatedEvidence({ tokenPresent: true, accountMarker: true }), true);

@@ -10,16 +10,19 @@ import { chromium } from 'playwright';
 import appMeta from '../src/app/version.json' with { type: 'json' };
 import { toArticleCard, listWechatArticles, wechatOverview, wechatArticleDetail } from '../server/wechat-data.js';
 import { aggregateWechatDays } from '../server/wechat-daily.js';
+import { WechatBrowserCollector } from '../server/wechat-browser.js';
+import { validateWechatSyncPayload } from '../server/wechat-sync.js';
 
 const origin = 'http://127.0.0.1:32001';
 const samples = Array.from({ length: 23 }, (_, i) => ({
   id: `a${i}`, pageType: 'published', title: `示例文章第${i + 1}篇`, author: '编辑部',
   publishedAt: `2026-12-03T02:${String(30 - i).padStart(2, '0')}:00Z`,
-  metrics: i === 0 ? [{ name: '阅读次数', value: 130 }] : i === 1 ? [{ name: '阅读人数', value: 80 }] : [],
+  metrics: i === 0 ? [{ name: '阅读次数', value: 130 }, { name: '分享次数', value: 9 }, { name: '分享人数', value: 4 }]
+    : i === 1 ? [{ name: '阅读人数', value: 80 }, { name: '分享人数', value: 2 }, { name: '分享', value: 7 }] : [],
 }));
 const snapshots = [100, 120, 130].map((value, i) => ({
   ...samples[0], contentId: 'a0', capturedAt: `2026-12-0${i + 1}T03:00:00Z`,
-  metrics: [{ name: '阅读次数', value }, { name: '阅读人数', value: 70 + i }],
+  metrics: [{ name: '阅读次数', value }, { name: '阅读人数', value: 70 + i }, { name: '分享次数', value: 7 + i }, { name: '分享人数', value: 2 + i }],
 }));
 const store = {
   wechatContentRecords: ({ query } = {}) => samples.filter(row => !query || row.title.includes(query)),
@@ -461,6 +464,55 @@ async function evolutionChecks(page, mobile, observations, legacyCondition, conf
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 }
 
+async function collectorChecks(browser) {
+  const page = await browser.newPage();
+  await page.route('**/*', route => route.abort());
+  const collector = new WechatBrowserCollector({ dataDir: tmpdir() });
+  collector.page = page;
+  const counters = [
+    '<span aria-label="分享次数" class="icon-share">9</span>',
+    '<span title="分享人数"><i class="icon-share"></i>4</span>',
+    '<span class="weui-icon-inread">99</span>',
+    '<span title="分享到朋友圈次数" class="icon-share-count">8</span>',
+    '<span data-metric="share_rate">0.3</span>',
+    '<span data-stat-name="share_count" hidden>27</span>',
+  ];
+  for (const fields of [counters, [...counters].reverse()]) {
+    await page.setContent(`<title>发表记录</title><div class="published-item">
+      <a href="https://mp.weixin.qq.com/s/example">示例文章</a><div>今天 13:47</div>${fields.join(' ')}
+      </div><article><a href="https://mp.weixin.qq.com/s/unknown">另一篇文章</a><span class="icon-share">7</span></article>`);
+    const payload = await collector.extractArticles('published', null);
+    const { items } = validateWechatSyncPayload({ ...payload, sourceUrl: 'https://mp.weixin.qq.com/' });
+    assert.equal(items.length, 2);
+    const [article, unknown] = items.map(toArticleCard);
+    assert.deepEqual([article.shares, article.sharers, article.shareUnknown, article.reads], [9, 4, null, null]);
+    assert.deepEqual([unknown.shares, unknown.sharers, unknown.shareUnknown], [null, null, 7]);
+  }
+  await page.setContent(`<title>发表记录</title><li>
+    <article><a href="https://mp.weixin.qq.com/s/first">甲文章</a>
+      <div><span title="分享次数">9</span><span title="分享人数">4</span></div>
+      <div><span>分享到朋友圈</span><span class="icon-share-count">8</span></div>
+      <div><span>分享率</span><span class="icon-share-count">3</span>%</div>
+    </article>
+    <article><a href="https://mp.weixin.qq.com/s/second">乙文章</a>
+      <div><span>分享次数</span><span>7</span></div><span>分享人数 2</span>
+    </article>
+    <article><a href="https://mp.weixin.qq.com/s/third">丙文章</a>
+      <span aria-label="分享：5次" class="icon-share">5</span><span aria-label="分享：3人" class="icon-share">3</span>
+    </article></li>`);
+  const nested = await collector.extractArticles('published', null);
+  assert.deepEqual(nested.items.map(toArticleCard).map(card => [card.title, card.shares, card.sharers, card.shareUnknown]), [
+    ['甲文章', 9, 4, null], ['乙文章', 7, 2, null], ['丙文章', 5, 3, null],
+  ]);
+  await page.setContent(`<title>图文分析</title><article><a href="https://mp.weixin.qq.com/s/example">示例文章</a>
+    <span title="累计分享次数">9</span><span title="分享次数">2</span></article>`);
+  const analytics = await collector.extractArticles('analytics', null);
+  assert.equal(toArticleCard(analytics.items[0]).shares, 9);
+  assert.equal(analytics.items[0].metrics.find(metric => metric.period === 'unknown').value, 2);
+  await page.close();
+  console.log('WeChat collector OK');
+}
+
 async function webChecks(browser) {
   const { page, errors, listLoads, observations, legacyCondition, conflict } = await openConsole(browser, false);
   const visit = async name => {
@@ -483,6 +535,11 @@ async function webChecks(browser) {
 
   await visit('文章列表');
   await check(page, '.data-article-row', '示例文章第1篇');
+  await check(page, '.articles-summary-bar', '分享次数 9');
+  await check(page, '.articles-summary-bar', '各篇分享人数合计 6');
+  await check(page, '.data-article-row:first-child [data-label="分享次数"]', '9');
+  await check(page, '.data-article-row:first-child [data-label="分享人数"]', '4');
+  await check(page, '.data-article-row:nth-child(2) [data-label="分享次数"]', '—');
   assert.equal(listLoads(), 1);
   await page.getByLabel('文章排序').selectOption('readers');
   await check(page, '.data-article-row:first-child', '示例文章第2篇');
@@ -490,6 +547,11 @@ async function webChecks(browser) {
   await check(page, '.data-article-row:first-child', '示例文章第1篇');
   await page.locator('.data-article-row').first().click();
   await check(page, '.article-detail-stats', '阅读人数');
+  await check(page, '.article-detail-stats', '分享次数9');
+  await check(page, '.article-detail-stats', '分享人数4');
+  await click(page.locator('.article-history-head'), '分享次数');
+  await check(page, '.snapshot-table-row:first-child', '分享次数 9');
+  assert.equal(await page.locator('.mini-trend circle').count(), 3);
   await page.keyboard.press('Escape');
   await click(page, '下一页');
   await check(page, '.content-pagination', '第 2 / 2 页');
@@ -624,6 +686,8 @@ async function mobileChecks(browser) {
   const tab = name => click(page.locator('.app-tabs'), name);
   const rows = '.app-page:not(.is-off) .app-row';
   await check(page, '.app-hero-value', '130');
+  await check(page, '.app-hero .app-metric', '9分享次数');
+  await check(page, '.app-hero .app-readers', '各篇分享人数合计 6');
   await check(page, '.app-chart', '含估算');
   await click(page, '7 天');
   await page.getByRole('slider', { name: '近 7 天新增阅读折线' }).press('ArrowLeft');
@@ -658,6 +722,9 @@ async function mobileChecks(browser) {
   await check(page, `${rows}:first-child`, '示例文章第2篇');
   await page.locator(rows).first().click();
   await check(page, '.app-page:not(.is-off) .app-metric', '—阅读次数');
+  await check(page, '.app-detail-numbers .app-metric', '—分享次数');
+  await check(page, '.app-detail-numbers .app-metric', '2分享人数');
+  await check(page, '.app-detail-numbers .app-note', '分享待核 7');
   await click(page, '返回');
   await tab('采集');
   await mobileCollection(page, fixture);
@@ -694,6 +761,7 @@ async function mobileChecks(browser) {
 
 const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_BROWSER_CHANNEL || undefined });
 try {
+  await collectorChecks(browser);
   await webChecks(browser);
   await mobileChecks(browser);
 } finally {

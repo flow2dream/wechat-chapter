@@ -1,21 +1,38 @@
-export const metricDefinitions = [
-  { id: 'reads', label: '阅读量', names: ['阅读次数', '阅读量', '浏览量', '图文阅读次数', '图文页阅读次数', '阅读', 'read_count', 'reads'] },
-  { id: 'likes', label: '点赞', names: ['点赞次数', '点赞数', '点赞', 'like_count', 'likes'] },
-  { id: 'shares', label: '分享次数', names: ['分享次数', '分享数', '分享', '分享转发次数', 'share_count', 'shares'] },
-  { id: 'readers', label: '阅读人数', names: ['阅读人数', '图文阅读人数', '图文页阅读人数', 'readers', 'read_user'] },
-  { id: 'sharers', label: '分享人数', names: ['分享人数', '转发人数'] },
-  { id: 'likers', label: '点赞人数', names: ['点赞人数'] },
-  { id: 'favoriters', label: '收藏人数', names: ['收藏人数'] },
-  { id: 'favorites', label: '收藏', names: ['收藏次数', '收藏数', '收藏', 'favorite_count', 'favorites'] },
-];
+import { inferWechatMetricName, metricDefinitions } from './wechat-metric-names.js';
 
+export { metricDefinitions };
 export const metricFields = Object.fromEntries(metricDefinitions.map(({ id, names }) => [id, names]));
+export const metricLabels = Object.fromEntries(metricDefinitions.map(({ id, label }) => [id, label]));
+const peopleFields = new Set(['readers', 'likers', 'sharers', 'favoriters']);
+const fieldByName = new Map(metricDefinitions.flatMap(({ id, names }) => names.map(name => [name, id])));
 const cumulativePeriods = new Set(['total', '累计', '全部', 'lifetime', 'all']);
 const metricUnits = new Set(['count', '次', '个', '人', 'views']);
+const shareFields = new Set(['shares', 'sharers', 'shareUnknown']);
+
+export const isLegacyShare = metric => metric?.name === '分享人数' && metric.unit === 'count';
+
+export function shareMetricField(metric) {
+  if (!metric?.name) return null;
+  if (isLegacyShare(metric)) return 'shareUnknown';
+  let field = fieldByName.get(metric.name);
+  if (!field && /分享|转发|share|forward/i.test(metric.name)) field = fieldByName.get(inferWechatMetricName(metric.name));
+  if (!shareFields.has(field)) return null;
+  if (field === 'shareUnknown') {
+    if (metric.unit === '人') return 'sharers';
+    if (metric.unit === '次') return 'shares';
+  }
+  return field;
+}
 
 export const isCumulative = period => !period || cumulativePeriods.has(period);
-export const isCount = metric => Number.isFinite(metric?.value) && metric.value >= 0
-  && (!metric.unit || metricUnits.has(metric.unit));
+export function isCount(metric) {
+  if (!Number.isFinite(metric?.value) || metric.value < 0 || metric.conflict) return false;
+  const field = shareMetricField(metric) || fieldByName.get(metric.name);
+  if (shareFields.has(field) && !Number.isSafeInteger(metric.value)) return false;
+  if (metric.unit === '人') return peopleFields.has(field);
+  if (metric.unit === '次' || metric.unit === 'views') return !peopleFields.has(field);
+  return !metric.unit || metricUnits.has(metric.unit);
+}
 
 // 同一时刻有多个同义列时，使用定义中的优先次序。压缩后的快照仍按原测量时间取值。
 export function preferMetric(metric, previous, names) {
@@ -25,10 +42,46 @@ export function preferMetric(metric, previous, names) {
   return time === prior ? names.indexOf(metric.name) < names.indexOf(previous.name) : time > prior;
 }
 
+export function mergeShareSample(previous, incoming) {
+  if (!previous) return incoming;
+  const time = Date.parse(incoming.measuredAt) || 0;
+  const prior = Date.parse(previous.measuredAt) || 0;
+  if (time !== prior) return time > prior ? incoming : previous;
+  if (!previous.conflict && !incoming.conflict && previous.value === incoming.value) return previous;
+  const values = new Set([...(previous.candidates ?? [previous.value]), ...(incoming.candidates ?? [incoming.value])]);
+  return { ...previous, value: null, conflict: true, candidates: [...values].sort((left, right) => left - right) };
+}
+
+function shareSample(metrics, id) {
+  let latest;
+  for (const metric of metrics) {
+    if (shareMetricField(metric) !== id || !isCumulative(metric.period) || (!metric.conflict && !isCount(metric))) continue;
+    latest = mergeShareSample(latest, metric);
+  }
+  return latest;
+}
+
+export function shareConflict(metrics, id) {
+  if (!shareFields.has(id) || !Array.isArray(metrics)) return null;
+  const sample = shareSample(metrics, id);
+  return sample?.conflict ? sample.candidates : null;
+}
+
 // Never combine people, rates, daily values, or duplicate aliases with cumulative counts.
 export function metricSample(metrics, id) {
   const names = metricFields[id];
   if (!Array.isArray(names) || !Array.isArray(metrics)) return null;
+  if (shareFields.has(id)) {
+    const sample = shareSample(metrics, id);
+    if (!sample || sample.conflict) return null;
+    if (id === 'shareUnknown' && sample.measuredAt) {
+      for (const field of ['shares', 'sharers']) {
+        const confirmed = shareSample(metrics, field);
+        if (!confirmed?.conflict && Date.parse(confirmed?.measuredAt) > Date.parse(sample.measuredAt)) return null;
+      }
+    }
+    return sample;
+  }
   let latest;
   for (const metric of metrics) {
     if (names.includes(metric?.name) && isCumulative(metric.period) && isCount(metric)
@@ -43,25 +96,30 @@ export function metricValue(metrics, id) {
 
 export function metricSummary(items, id) {
   const values = items.filter(item => item.pageType !== 'drafts').map(item => metricValue(item.metrics, id)).filter(value => value !== null);
-  return { value: values.length ? values.reduce((a, b) => a + b, 0) : null, coverage: values.length };
+  return { value: id !== 'shareUnknown' && values.length ? values.reduce((sum, value) => sum + value, 0) : null, coverage: values.length };
 }
 
 export function metricTrend(snapshots, id, days = 0, now = Date.now()) {
   const byTime = new Map();
+  const share = shareFields.has(id);
   for (const snapshot of snapshots) {
-    const time = Date.parse(snapshot.capturedAt);
-    const value = metricValue(snapshot.metrics, id);
-    if (!Number.isFinite(time) || value === null || (days && time < now - days * 86400000)) continue;
-    byTime.set(time, { time, value });
+    const sample = share ? shareSample(snapshot.metrics ?? [], id) : metricSample(snapshot.metrics, id);
+    if (!sample) continue;
+    const time = Date.parse(sample.measuredAt || snapshot.capturedAt);
+    if (!Number.isFinite(time) || (days && time < now - days * 86400000)) continue;
+    const conflict = share && (sample.conflict || byTime.has(time) && byTime.get(time)?.value !== sample.value);
+    byTime.set(time, conflict ? null : { time, value: sample.value });
   }
-  return [...byTime.values()].sort((a, b) => a.time - b.time);
+  return [...byTime.values()].filter(Boolean).sort((left, right) => left.time - right.time);
 }
 
-// The card and its ordering must use the same preferred/fallback metric.
-export function displayedMetric(metrics, preferred, fallback) {
-  const primary = metricValue(metrics, preferred);
-  const id = primary === null && fallback && metricValue(metrics, fallback) !== null ? fallback : preferred;
-  return { id, label: metricDefinitions.find(item => item.id === id)?.label || id, value: metricValue(metrics, id) };
+export function displayedMetric(metrics, id) {
+  return { id, label: metricLabels[id] || id, value: metricValue(metrics, id) };
+}
+
+export function metricColumn(summary, count, people) {
+  const field = !summary?.[count]?.coverage && summary?.[people]?.coverage ? people : count;
+  return { field, label: metricLabels[field], ...summary?.[field] };
 }
 
 export function sortWechatContent(items, order) {

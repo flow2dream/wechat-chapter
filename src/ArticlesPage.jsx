@@ -3,6 +3,16 @@ import { ArrowUpRightFromSquare, BookOpenText, ChevronRight, CircleHelp, Downloa
 import { api } from './lib/web-api.js';
 import { formatDate } from './lib/format-date.js';
 import { useReadRequest } from './lib/read-request.js';
+import { isLegacyShare, metricColumn, metricLabels, metricTrend, shareMetricField } from './wechat-metrics.js';
+
+const number = value => value?.toLocaleString('zh-CN') ?? '—';
+const shareNote = '仅统计明确标注次数或人数的累计值，人数按篇相加，未跨文章去重。';
+const metricKey = item => [item.name, item.unit, item.period].join('|');
+
+function collectedLabel(item) {
+  if (isLegacyShare(item)) return '旧版分享（待核）';
+  return metricLabels[shareMetricField(item)] ?? item.name;
+}
 
 export function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, onOpenArticle, onNavigate, onRefreshApp, notify, active = true }) {
   const PAGE_SIZE = 20;
@@ -78,6 +88,7 @@ export function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, o
   const summary = result.summary;
   const byReaders = sort === 'readers';
   const column = byReaders ? '阅读人数' : '阅读次数';
+  const likes = metricColumn(summary, 'likes', 'likers');
   const refresh = async () => {
     if (!await loadArticles()) return;
     try { await onRefreshApp?.(); notify?.('文章列表已刷新'); }
@@ -85,7 +96,14 @@ export function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, o
   };
 
   return <div className="wechat-page articles-page">
-    {summary && summary.articles > 0 && <div className="article-summary-inline articles-summary-bar" aria-label="本筛选汇总"><span>{summary.articles} 篇</span><span>阅读次数 {summary.reads?.value?.toLocaleString('zh-CN') ?? '—'}</span><span title="按篇相加，未跨文章去重">各篇人数合计 {summary.readers?.value?.toLocaleString('zh-CN') ?? '—'}</span><span>赞 {summary.likes?.value?.toLocaleString('zh-CN') ?? '—'}</span><span>分享 {summary.shares?.value?.toLocaleString('zh-CN') ?? '—'}</span></div>}
+    {summary && summary.articles > 0 && <div className="article-summary-inline articles-summary-bar" aria-label="本筛选汇总">
+      <span>{summary.articles} 篇</span><span>阅读次数 {number(summary.reads?.value)}</span>
+      <span title="按篇相加，未跨文章去重">各篇阅读人数合计 {number(summary.readers?.value)}</span>
+      <span>{likes.label} {number(likes.value)}</span>
+      <span title={shareNote}>分享次数 {number(summary.shares?.value)}</span>
+      <span title={shareNote}>各篇分享人数合计 {number(summary.sharers?.value)}</span>
+      {summary.shareUnknown?.coverage > 0 && <span title="原字段未区分人数和次数，不计入合计">分享待核 {summary.shareUnknown.coverage} 篇</span>}
+    </div>}
     <section className="wechat-content-section">
       <div className="article-toolbar"><label className="inline-search"><Search size={15} /><input id="article-search" aria-label="搜索已采集文章" placeholder="搜索标题、摘要或作者" value={keyword} onChange={event => setKeyword(event.target.value)} /></label><select className="sort-select" aria-label="文章排序" value={sort} onChange={event => { setPage(1); setSort(event.target.value); }}><option value="published">按时间排序</option><option value="reads">按阅读次数排序</option><option value="readers">按阅读人数排序</option></select><div className="wechat-toolbar-actions collection-toolbar"><button className="button secondary-button" onClick={refresh} disabled={busy || loading}><RefreshCw size={14} />刷新</button><button className="button secondary-button" onClick={() => onNavigate?.('sync')}><Download size={14} />去采集</button></div></div>
       {loadError && <p className="article-page-note" role="alert">文章加载失败：{loadError}</p>}
@@ -94,17 +112,19 @@ export function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, o
           <div className="data-article-head" role="row">
             <span role="columnheader">文章</span>
             <span role="columnheader">{column}</span>
-            <span role="columnheader">点赞</span>
-            <span role="columnheader">分享</span>
+            <span role="columnheader">{likes.label}</span>
+            <span role="columnheader">分享次数</span>
+            <span role="columnheader">分享人数</span>
             <span role="columnheader">发布时间</span>
             <span aria-hidden="true" />
           </div>
           <div className="data-article-body" role="rowgroup">
             {result.items.map(item => <button className="data-article-row" role="row" key={item.id} onClick={() => onOpenArticle(item.id)}>
-              <span className="data-article-title"><strong>{item.title || '无标题'}</strong><small>{item.author || '公众号'} · 采集于 {formatDate(item.lastSeenAt)}</small></span>
+              <span className="data-article-title"><strong>{item.title || '无标题'}</strong><small>{item.author || '公众号'} · 采集于 {formatDate(item.lastSeenAt)}{item.shareUnknown != null && ` · 分享待核 ${number(item.shareUnknown)}`}</small></span>
               <span className="data-article-number" data-label={column}>{(byReaders ? item.readers : item.reads)?.toLocaleString('zh-CN') ?? '—'}</span>
-              <span className="data-article-number" data-label="点赞">{item.likes?.toLocaleString('zh-CN') ?? '—'}</span>
-              <span className="data-article-number" data-label="分享">{item.shares?.toLocaleString('zh-CN') ?? '—'}</span>
+              <span className="data-article-number" data-label={likes.label}>{number(item[likes.field])}</span>
+              <span className="data-article-number" data-label="分享次数">{number(item.shares)}</span>
+              <span className="data-article-number" data-label="分享人数">{number(item.sharers)}</span>
               <span className="data-article-date" data-label="发布">{item.publishedAt ? formatDate(item.publishedAt) : '未知'}</span>
               <ChevronRight size={15} aria-hidden="true" />
             </button>)}
@@ -156,8 +176,11 @@ export function ArticleDetailDrawer({ articleId, refreshKey, onClose, onOpenArti
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
   const article = detail?.article;
-  const metrics = [...new Map((detail?.metrics ?? []).map(item => [`${item.name}|${item.period ?? ''}`, item])).values()];
+  const metrics = detail?.metrics ?? [];
   const history = detail?.history ?? [];
+  const fields = ['reads', 'readers', 'shares', 'sharers', 'likes', 'likers', 'favorites', 'favoriters']
+    .filter(field => ['reads', 'readers', 'shares', 'sharers'].includes(field) || article?.[field] != null || history.some(point => point[field] != null));
+  const label = field => field === 'reads' ? '阅读次数' : metricLabels[field];
   const articleUrl = article?.url && (() => { try { const url = new URL(article.url); return url.pathname === '/' ? '' : article.url; } catch { return ''; } })();
   return <div className="drawer-scrim" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}><aside className="workflow-drawer article-detail-drawer">
     <div className="drawer-heading"><div><h2>{article?.title || '文章详情'}</h2></div><button className="icon-button" aria-label="关闭" onClick={onClose}><X size={17} /></button></div>
@@ -165,19 +188,36 @@ export function ArticleDetailDrawer({ articleId, refreshKey, onClose, onOpenArti
       <div className="article-detail-meta"><span>{article.author || '公众号'}</span><i />{article.publishedAt ? <span>发布于 {formatDate(article.publishedAt)}</span> : <span>发布时间未知</span>}<i /><span>采集于 {formatDate(article.lastSeenAt)}</span></div>
       {article.summary && <p className="article-detail-summary">{article.summary}</p>}
       <div className="article-detail-actions">{articleUrl && <button className="button secondary-button" onClick={() => onOpenArticle ? onOpenArticle(articleUrl) : window.open(articleUrl, '_blank', 'noopener')}><ArrowUpRightFromSquare size={14} />查看原文</button>}</div>
-      <div className="article-detail-stats">{[['reads', '阅读次数'], ['readers', '阅读人数'], ['likes', '点赞'], ['shares', '分享'], ['favorites', '收藏']].map(([field, label]) => <div key={field}><span>{label}</span><strong>{article[field]?.toLocaleString('zh-CN') ?? '—'}</strong></div>)}</div>
-      {history.length > 1 && <section className="article-history-chart"><div className="article-history-head"><strong>指标历史</strong><div className="segmented small">{[['reads', '阅读次数'], ['readers', '阅读人数'], ['likes', '点赞'], ['shares', '分享']].map(([value, label]) => <button key={value} className={metric === value ? 'selected' : ''} onClick={() => setMetric(value)}>{label}</button>)}</div></div><MiniTrend points={history} metric={metric} /></section>}
-      <section className="article-detail-section"><div className="section-heading"><div><h2>全部采集指标</h2></div><span className="count-label">{metrics.length} 项</span></div>{metrics.length ? <div className="wechat-metrics-grid">{metrics.map((item, index) => <div className="wechat-metric-cell" key={`${item.name}-${item.period ?? 'total'}-${index}`}><span>{item.name}{item.period ? ` · ${item.period}` : ''}</span><strong>{Number(item.value).toLocaleString('zh-CN')}{item.unit && item.unit !== 'count' ? ` ${item.unit}` : ''}</strong></div>)}</div> : <p className="content-sort-note">这次采集没有读取到统计指标。</p>}</section>
-      <section className="article-detail-section"><div className="section-heading"><div><h2>采集快照</h2></div><span className="count-label">{detail.snapshots?.length ?? 0} 次</span></div>{detail.snapshots?.length ? <div className="snapshot-table">{detail.snapshots.map((snapshot, index) => { const values = history.at(-1 - index) ?? {}; return <div className="snapshot-table-row" key={`${snapshot.capturedAt}-${snapshot.createdAt}-${index}`}><time>{formatDate(snapshot.capturedAt)}</time><span>阅读次数 {values.reads?.toLocaleString('zh-CN') ?? '—'}</span><span>阅读人数 {values.readers?.toLocaleString('zh-CN') ?? '—'}</span><span>点赞 {values.likes?.toLocaleString('zh-CN') ?? '—'}</span><span>分享 {values.shares?.toLocaleString('zh-CN') ?? '—'}</span></div>; })}</div> : <p className="content-sort-note">暂无快照。</p>}</section>
+      <div className="article-detail-stats">{fields.map(field => <div key={field}><span>{label(field)}</span><strong>{number(article[field])}</strong></div>)}</div>
+      {article.shareUnknown != null && <p className="article-detail-meta">分享待核 {number(article.shareUnknown)} · 无法确认是次数还是人数，未计入合计。可导入微信后台标明口径的表格核对。</p>}
+      {history.length > 1 && <section className="article-history-chart">
+        <div className="article-history-head"><strong>指标历史</strong><div className="segmented small">
+          {fields.map(field => <button key={field} className={metric === field ? 'selected' : ''} onClick={() => setMetric(field)}>{label(field)}</button>)}
+        </div></div>
+        <MiniTrend snapshots={detail.snapshots} metric={metric} />
+      </section>}
+      <section className="article-detail-section">
+        <div className="section-heading"><div><h2>全部采集指标</h2></div><span className="count-label">{metrics.length} 项</span></div>
+        {metrics.length ? <div className="wechat-metrics-grid">{metrics.map(item => <div className="wechat-metric-cell" key={metricKey(item)}>
+          <span title={item.name}>{collectedLabel(item)}{item.period === 'unknown' ? ' · 周期未明' : item.period ? ` · ${item.period}` : ''}</span>
+          <strong>{item.conflict ? `冲突：${item.candidates.join(' / ')}` : number(item.value)}{item.unit && item.unit !== 'count' ? ` ${item.unit}` : ''}</strong>
+          {item.measuredAt && <span>{formatDate(item.measuredAt)}</span>}
+        </div>)}</div> : <p className="content-sort-note">这次采集没有读取到统计指标。</p>}
+      </section>
+      <section className="article-detail-section">
+        <div className="section-heading"><div><h2>采集快照</h2></div><span className="count-label">{history.length} 次</span></div>
+        {history.length ? <div className="snapshot-table">{[...history].reverse().map((values, index) => <div className="snapshot-table-row" key={`${values.capturedAt}-${index}`}>
+          <time>{formatDate(values.capturedAt)}</time>
+          {fields.map(field => <span key={field}>{label(field)} {number(values[field])}</span>)}
+          {values.shareUnknown != null && <span>分享待核 {number(values.shareUnknown)}</span>}
+        </div>)}</div> : <p className="content-sort-note">暂无快照。</p>}
+      </section>
     </>}
   </aside></div>;
 }
 
-function MiniTrend({ points, metric }) {
-  const values = points.map(point => ({
-    time: Date.parse(point.capturedAt),
-    value: point[metric],
-  })).filter(point => Number.isFinite(point.time) && point.value !== null && point.value !== undefined);
+function MiniTrend({ snapshots, metric }) {
+  const values = metricTrend(snapshots ?? [], metric);
   if (values.length < 2) return <p className="content-sort-note">至少需要两次采集才能画出趋势。</p>;
   const width = 560; const height = 160; const left = 46; const right = 12; const top = 16; const bottom = 26;
   const max = Math.max(1, ...values.map(point => point.value)) * 1.1;

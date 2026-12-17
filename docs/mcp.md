@@ -59,7 +59,9 @@ npm start        # http://127.0.0.1:3001
 | --- | --- | --- | --- |
 | `days` | integer | 30 | 最近 N 天发布的文章，用于 `recent` 统计 |
 
-返回要点：`totalArticles`、`publishedArticles`、`draftArticles`、`metrics.{reads,readers,likes,shares,favorites}`（`value` 汇总 + `coverage` 有值篇数）、`recent`、`latestCapturedAt`、`snapshots`、`accounts`、`sync.lastRun`、`trendSummary`。
+返回要点：`totalArticles`、`publishedArticles`、`draftArticles`、`metrics.{reads,readers,likes,likers,shares,sharers,shareUnknown,favorites,favoriters}`（`value` 汇总 + `coverage` 有值篇数）、`recent`、`latestCapturedAt`、`snapshots`、`accounts`、`sync.lastRun`、`trendSummary`。
+
+`shares` 是累计分享次数，`sharers` 是单篇分享人数。概览和列表按篇相加，人数没有跨文章去重。只有“分享”或“转发”而无单位时，原值保留在单篇 `shareUnknown`，汇总只给覆盖篇数，`value` 为 `null`。不要把这三项相加或互相补值。点赞、收藏也区分次数（`likes`、`favorites`）和人数（`likers`、`favoriters`）。
 
 ### `wechat_list_articles`
 
@@ -70,7 +72,7 @@ npm start        # http://127.0.0.1:3001
 | `query` | string | — | 标题、摘要或作者关键词 |
 | `pageType` | enum | 全部 | `published` / `drafts` / `analytics` |
 | `sort` | enum | `captured` | `reads` / `published` / `captured` / `title` |
-| `minReads` | integer | 0 | 阅读次数（无次数时用阅读人数）下限 |
+| `minReads` | integer | 0 | 阅读次数下限，人数不替代次数 |
 | `limit` | integer | 20 | 1–200 |
 | `offset` | integer | 0 | 偏移量 |
 
@@ -86,8 +88,12 @@ npm start        # http://127.0.0.1:3001
   "reads": 1200,
   "readers": 900,
   "likes": 30,
+  "likers": null,
   "shares": 12,
+  "sharers": 8,
+  "shareUnknown": null,
   "favorites": 8,
+  "favoriters": null,
   "lastSeenAt": "2026-11-30T02:00:00.000Z",
   "metricCount": 12
 }
@@ -103,8 +109,12 @@ npm start        # http://127.0.0.1:3001
 
 - `article`：与列表同结构的单篇卡片
 - `metrics`：全部原始指标，含 `name`、`value`、`unit`、`period`、`measuredAt`
-- `history`：按时间正序的 `{ capturedAt, reads, readers, likes, shares, favorites }`
+- `history`：按时间正序返回 `capturedAt` 和列表同口径的指标，快照缺项不从别的采样补齐
 - `snapshots`：最近 N 次原始采集快照
+
+`period` 为 `day:YYYY-MM-DD` 或 `unknown`（周期不明）的值不进入累计。相同测量时间、同一口径的分享值冲突时，保留 `conflict: true` 和 `candidates`，该值不参与合计。统计日期和发表时间分开读取，同一行明确标为“累计”的列仍按累计处理。
+
+旧采集器曾把分享图标统一记为“分享人数”并使用通用单位 `count`。除能确认来自同一批 CSV / Excel 导入的记录外，这类值按待核处理。新采集到的明确累计值会解除更早的待核提示，但不会反推或覆盖历史快照。核对时请选择同一篇文章、同一统计周期，重新采集或导入含“分享次数”“分享人数”的微信导出表。
 
 ### `wechat_top_articles`
 

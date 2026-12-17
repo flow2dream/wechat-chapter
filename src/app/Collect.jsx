@@ -221,7 +221,11 @@ function RunList({ runs, onOpenArticle }) {
           </button>
           {open ? <div className="app-run-changes">
             {changes.length ? changes.map((change, index) => {
-              const line = `${change.action === 'inserted' ? '新增' : '更新'}${(change.metrics || []).map(metric => ` · ${metric.label} ${metric.from == null ? '' : `${formatCount(metric.from)} → `}${formatCount(metric.to)}`).join('')}`;
+              const line = [change.action === 'inserted' ? '新增' : '更新', ...(change.metrics || []).map(metric => {
+                if (metric.conflict) return metric.label + '冲突：' + metric.candidates.join(' / ') + '，未计入合计';
+                const from = metric.from == null ? '' : formatCount(metric.from) + ' → ';
+                return metric.label + ' ' + from + formatCount(metric.to);
+              })].join(' · ');
               const title = change.title || '未命名文章';
               return change.contentId ? <button key={`${run.id}-${change.contentId}`} className="app-run-change" type="button" onClick={() => onOpenArticle?.({ id: change.contentId, title })}>
                 <strong>{title}</strong>

@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WechatBrowserCollector } from './wechat-browser.js';
+import { validateWechatSyncPayload } from './wechat-sync.js';
+import { toArticleCard } from './wechat-data.js';
 
 function fakePage() {
   const page = {
@@ -119,6 +121,49 @@ test('同一篇文章重复出现在卡片和表格时保留互补指标并区�
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }
+});
+
+test('卡片与表格有不同分享值时保留冲突，不能靠字段顺序覆盖', async () => {
+  const page = fakePage();
+  const evaluate = page.evaluate.bind(page);
+  page.evaluate = async script => {
+    const result = await evaluate(script);
+    if (!result.tables) return result;
+    const table = result.tables[0];
+    const row = table.rows[0];
+    table.headers.push('转发次数', '分享人数', '分享后阅读人数', '分享比例');
+    row.cells.push('8', '4', '27', '0.25');
+    row.metricHints = [{ name: 'share_count', value: 9 }, { name: '分享人数', value: 4 }, { name: '分享', value: 6 }];
+    return result;
+  };
+  const collector = new WechatBrowserCollector({ dataDir: tmpdir() });
+  collector.page = page;
+  const [item] = validateWechatSyncPayload(await collector.extractArticles('published', null)).items;
+  const card = toArticleCard(item);
+  assert.deepEqual([card.reads, card.shares, card.sharers, card.shareUnknown], [1234, null, 4, 6]);
+  assert.deepEqual(item.metrics.find(metric => metric.conflict).candidates, [8, 9]);
+});
+
+test('分析页单独读取统计日期，不能按发布日期虚构日数据', async () => {
+  const page = fakePage();
+  const evaluate = page.evaluate.bind(page);
+  page.evaluate = async script => {
+    const result = await evaluate(script);
+    if (!result.tables) return result;
+    result.title = '图文分析';
+    result.headings = ['图文分析'];
+    result.tables = [{ headers: ['文章标题', '统计日期', '发表时间', '分享次数', '累计分享人数'], rows: [
+      { links: [], cells: ['文章甲', '2026-12-16', '2026-12-15 13:47', '9', '4'] },
+      { links: [], cells: ['文章乙', '', '2026-12-15 13:47', '3', '2'] },
+    ] }];
+    return result;
+  };
+  const collector = new WechatBrowserCollector({ dataDir: tmpdir() });
+  collector.page = page;
+  const { items } = await collector.extractArticles('analytics', null);
+  assert.equal(items[0].publishedAt, '2026-12-15T05:47:00.000Z');
+  assert.deepEqual(items.map(item => item.metrics.map(metric => metric.period)), [['day:2026-12-16', null], ['unknown', null]]);
+  assert.deepEqual(items.map(item => toArticleCard(item).shares), [null, null]);
 });
 
 test('限采两篇时，首篇的临时卡片不占第二篇的额度，采集结果按实际入库篇数显示', async () => {

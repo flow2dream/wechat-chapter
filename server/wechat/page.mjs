@@ -1,4 +1,5 @@
 import { isWechatArticleTitle } from '../wechat-content-filter.js';
+export { inferWechatMetricName } from '../../src/wechat-metric-names.js';
 
 // 公众号后台按中国时区展示「今天 / 昨天 / 09月23日」；容器可能是 UTC，解析相对日期时固定用上海时区。
 const WECHAT_TIME_ZONE = 'Asia/Shanghai';
@@ -123,21 +124,6 @@ export function extractWechatArticleTitle(lines = []) {
     if (/^发表了\s*\d+\s*次文章$/.test(title)) continue;
     return title;
   }
-  return '';
-}
-
-export function inferWechatMetricName(value) {
-  const label = String(value ?? '').toLowerCase();
-  if (/阅读原文/.test(label)) return '阅读原文人数';
-  if (/阅读人数|浏览人数|read_user|readers/.test(label)) return '阅读人数';
-  // 发表记录列表的阅读图标对应阅读量（次数口径），不是阅读人数。
-  if (/阅读|浏览|read|view|eye/.test(label)) return '阅读量';
-  if (/点赞|like|thumb/.test(label)) return '点赞人数';
-  if (/分享|转发|share|forward/.test(label)) return '分享人数';
-  if (/收藏|favorite|collect/.test(label)) return '收藏人数';
-  if (/在看|wow|inread/.test(label)) return '在看人数';
-  if (/评论|留言|comment/.test(label)) return '留言人数';
-  if (/送达|send/.test(label)) return '送达人数';
   return '';
 }
 

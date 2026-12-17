@@ -1,22 +1,13 @@
 import { createHash } from 'node:crypto';
 import { parse } from 'csv-parse/sync';
 import * as XLSX from '@e965/xlsx';
-import { filterWechatItemsByDays, takeLatestWechatItems } from './collection.mjs';
-import { parseWechatArticleDate } from './page.mjs';
+import { filterWechatItemsByDays, takeLatestWechatItems, uniqueWechatMetrics } from './collection.mjs';
+import { inferWechatMetricName, parseWechatArticleDate } from './page.mjs';
+import { parseWechatMetric } from '../../src/wechat-metric-names.js';
 import { shanghaiDay } from '../../src/wechat-range.js';
-
-const metricHeader = /阅读|分享|收藏|点赞|在看|送达|打开/;
 
 function normalizeHeader(value) {
   return String(value ?? '').replace(/[\s\uFEFF]/g, '').toLowerCase();
-}
-
-function numericValue(value) {
-  const normalized = String(value ?? '').replace(/,/g, '').trim();
-  const match = normalized.match(/-?\d+(?:\.\d+)?/);
-  if (!match) return null;
-  const result = Number(match[0]) * (/万/.test(normalized) ? 10000 : 1);
-  return Number.isFinite(result) && result >= 0 ? result : null;
 }
 
 function parseDate(value) {
@@ -67,7 +58,7 @@ export function parseWechatCsv(csvText, { fileName = '公众号导出.csv', capt
   const metricDateIndex = findColumn(headers, /^(统计日期|统计时间|数据日期|日期)$/);
   const authorIndex = findColumn(headers, /^作者$/);
   const summaryIndex = findColumn(headers, /^(摘要|文章摘要)$/);
-  const metricIndexes = headers.map((header, index) => metricHeader.test(rawHeaders[index]) ? index : -1).filter(index => index >= 0);
+  const metricIndexes = rawHeaders.flatMap((header, index) => inferWechatMetricName(header) ? [index] : []);
   const inferredPageType = /草稿/.test(`${fileName} ${rawHeaders.join(' ')}`) ? 'drafts' : metricIndexes.length ? 'analytics' : 'published';
   const pageType = forcedPageType || inferredPageType;
   if (!['published', 'drafts', 'analytics'].includes(pageType)) throw new Error('导入类型必须是已发表文章、草稿箱或数据分析');
@@ -80,17 +71,11 @@ export function parseWechatCsv(csvText, { fileName = '公众号导出.csv', capt
     const metricDate = statisticDay(metricDateIndex >= 0 ? row[metricDateIndex] : '', capturedAt);
     const candidateUrl = safeArticleUrl(urlIndex >= 0 ? row[urlIndex] : '');
     const url = candidateUrl;
-    const metrics = metricIndexes.flatMap(index => {
-      const value = numericValue(row[index]);
-      if (value === null) return [];
-      return [{
-        name: rawHeaders[index].slice(0, 80),
-        value,
-        unit: 'count',
-        period: metricDate ? `day:${metricDate}` : null,
-        measuredAt: capturedAt,
-      }];
-    });
+    const period = metricDate ? `day:${metricDate}` : metricDateIndex >= 0 ? 'unknown' : null;
+    const metrics = uniqueWechatMetrics(metricIndexes.flatMap(index => {
+      const metric = parseWechatMetric(rawHeaders[index], row[index], true);
+      return metric ? [{ period, ...metric, measuredAt: capturedAt }] : [];
+    }));
     const identitySource = `${title}\n${candidateUrl}\n${publishedAt ?? ''}`;
     items.push({
       externalId: candidateUrl && candidateUrl.length <= 256

@@ -1,5 +1,5 @@
 // 公众号文章数据查询：网页、MCP 和导出共用同一套读取与统计口径。
-import { metricSample, metricValue as latestMetricValue } from '../src/wechat-metrics.js';
+import { metricDefinitions, metricSample, metricValue as latestMetricValue, shareConflict } from '../src/wechat-metrics.js';
 import { publicationCutoff, readingPoints, readingRange, readingRangeSummary } from '../src/wechat-range.js';
 export { metricFields, metricValue as latestMetricValue } from '../src/wechat-metrics.js';
 
@@ -14,34 +14,27 @@ export function toEvolutionSnapshot(snapshot) {
   };
 }
 
-const CHANGE_METRIC_FIELDS = [
-  ['reads', '阅读量'],
-  ['readers', '阅读人数'],
-  ['likes', '点赞'],
-  ['shares', '分享'],
-  ['favorites', '收藏'],
-];
+function articleMetrics(metrics) {
+  return Object.fromEntries(metricDefinitions.map(({ id }) => [id, latestMetricValue(metrics, id)]));
+}
 
 /** 对比两次采集的展示指标，生成可读的增减明细。 */
 export function collectMetricChanges(previousMetrics = [], nextMetrics = []) {
   const changes = [];
-  for (const [field, label] of CHANGE_METRIC_FIELDS) {
-    const from = latestDisplayMetricValue(previousMetrics, field);
-    const to = latestDisplayMetricValue(nextMetrics, field);
-    if (to === null) continue;
+  for (const { id: field, label } of metricDefinitions) {
+    const from = latestMetricValue(previousMetrics, field);
+    const to = latestMetricValue(nextMetrics, field);
+    if (to === null) {
+      const candidates = shareConflict(nextMetrics, field);
+      if (candidates && candidates.join() !== shareConflict(previousMetrics, field)?.join()) {
+        changes.push({ field, label, from, to, conflict: true, candidates });
+      }
+      continue;
+    }
     if (from === to) continue;
     changes.push({ field, label, from, to });
   }
   return changes;
-}
-
-const metricFallbacks = { likes: 'likers', shares: 'sharers', favorites: 'favoriters' };
-
-function latestDisplayMetricValue(metrics, field) {
-  const direct = latestMetricValue(metrics, field);
-  if (direct !== null) return direct;
-  const fallback = metricFallbacks[field];
-  return fallback ? latestMetricValue(metrics, fallback) : null;
 }
 
 function sum(values) {
@@ -62,20 +55,16 @@ export function toArticleCard(record) {
     capturedAt: record.capturedAt ?? record.lastSeenAt ?? null,
     firstSeenAt: record.firstSeenAt ?? null,
     lastSeenAt: record.lastSeenAt ?? record.capturedAt ?? null,
-    reads: latestMetricValue(metrics, 'reads'),
-    readers: latestMetricValue(metrics, 'readers'),
-    likes: latestDisplayMetricValue(metrics, 'likes'),
-    shares: latestDisplayMetricValue(metrics, 'shares'),
-    favorites: latestDisplayMetricValue(metrics, 'favorites'),
+    ...articleMetrics(metrics),
     metricCount: metrics.length,
   };
 }
 
 // 复用已经解析过的卡片，列表与概览都按同一组字段统计。
 function summarizeCards(cards) {
-  return Object.fromEntries(CHANGE_METRIC_FIELDS.map(([field, label]) => {
+  return Object.fromEntries(metricDefinitions.map(({ id: field, label }) => {
     const values = cards.map(card => card[field]).filter(Number.isFinite);
-    return [field, { field, label, value: sum(values), coverage: values.length }];
+    return [field, { field, label, value: field === 'shareUnknown' ? null : sum(values), coverage: values.length }];
   }));
 }
 
@@ -183,7 +172,7 @@ export function wechatOverview(store, { days = 30, includeTrend = true } = {}) {
     },
     ...(trend && { trendPoints: trend.points, trendSummary: { days: trend.points.length, ...trend.totals } }),
     generatedAt: new Date().toISOString(),
-    note: '阅读量为各篇文章累计阅读之和；数据来自本机已采集快照，微信后台统计存在更新延迟。',
+    note: '按篇汇总最新累计指标，人数未跨文章去重。分享次数与分享人数分开统计，未注明口径的分享只计覆盖篇数。微信后台统计可能延迟。',
   };
 }
 
@@ -227,11 +216,7 @@ export function wechatArticleDetail(store, id, { snapshotLimit = 60 } = {}) {
   const snapshots = store.wechatContentSnapshots(id, { limit: snapshotLimit });
   const history = snapshots.map(snapshot => ({
     capturedAt: snapshot.capturedAt,
-    reads: latestMetricValue(snapshot.metrics, 'reads'),
-    readers: latestMetricValue(snapshot.metrics, 'readers'),
-    likes: latestDisplayMetricValue(snapshot.metrics, 'likes'),
-    shares: latestDisplayMetricValue(snapshot.metrics, 'shares'),
-    favorites: latestDisplayMetricValue(snapshot.metrics, 'favorites'),
+    ...articleMetrics(snapshot.metrics),
   })).reverse();
   return {
     article: card,
