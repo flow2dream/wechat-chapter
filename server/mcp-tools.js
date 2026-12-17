@@ -82,7 +82,7 @@ async function submitDraftForReview(args, { request }) {
 export const mcpTools = [
   {
     name: 'wechat_overview',
-    description: '读取公众号数据总览：已采集文章数、阅读/点赞/分享/收藏汇总与覆盖率、最近采集时间、账号列表和最近同步记录。shares 是分享次数，sharers 是各篇分享人数之和，未跨篇去重。shareUnknown 只计待核篇数。',
+    description: '读取公众号数据总览：已采集文章数、阅读/点赞/分享/收藏汇总与覆盖率、最近采集时间、账号列表和最近同步记录。shares 按篇汇总分享，每篇只取一个值。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -94,7 +94,7 @@ export const mcpTools = [
   },
   {
     name: 'wechat_list_articles',
-    description: '分页查询公众号文章的标题、发布时间和最新累计指标。shares 是分享次数，sharers 是分享人数，shareUnknown 是未标口径的原值，三者不可相加或互补。可按关键词、内容类型、阅读量筛选，并按阅读量、发布时间或采集时间排序。',
+    description: '分页查询公众号文章的标题、发布时间和最新累计指标。shares 是分享，对应发表记录中分享箭头旁的数字。可按关键词、内容类型、阅读量筛选，并按阅读量、发布时间或采集时间排序。',
     inputSchema: {
       type: 'object',
       properties: {

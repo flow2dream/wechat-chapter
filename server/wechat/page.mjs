@@ -8,7 +8,7 @@ const relativeDatePattern = /^(今天|昨天)(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))
 const dateValuePattern = /(?:(20\d{2})[-/.年])?(\d{1,2})[-/.月](\d{1,2})日?(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/;
 const statusPattern = /^(?:已发表|已群发|已发送|已发布|发布成功|群发成功|草稿|发布失败|审核中|待发布)$/;
 const genericLinePattern = /^(?:全部|文章|图文|置顶|搜索|编辑|预览|数据统计|内容管理|文章管理|账号设置|公众号内容|公众号后台|关于腾讯|规则中心|腾讯客服|收起|展开|关闭|删除|复制|更多|查看|发表了\s*\d+\s*次文章)$/;
-const countLinePattern = /^(?:[0-9][0-9,.]*\s*万?|阅读(?:人数|次数)|分享(?:人数|次数)|转发(?:人数|次数)|点赞(?:人数|次数)|收藏(?:人数|次数)|在看人数|评论人数|留言人数|送达人数)$/;
+const countLinePattern = /^(?:[0-9][0-9,.]*\s*万?|阅读(?:人数|次数)|(?:分享|转发)(?:人数|次数)?|点赞(?:人数|次数)|收藏(?:人数|次数)|在看人数|评论人数|留言人数|送达人数)$/;
 const timeLinePattern = /^(?:[0-2]?[0-9]):[0-5][0-9](?::[0-5][0-9])?$/;
 
 function shanghaiParts(date) {
@@ -156,8 +156,8 @@ export function inferWechatPageType({ url = '', title = '', headings = [], table
   const labels = [title, ...headings].filter(Boolean).join(' ');
   if (/草稿箱|草稿列表|草稿管理/.test(labels) || /draft/i.test(pathname)) return 'drafts';
   if (/图文分析|内容分析|数据分析|统计详情/.test(labels) || /analysis|datacube|statistic/i.test(pathname)) return 'analytics';
-  if (/已发表|已群发|群发记录|发表记录|已发送|已发表内容/.test(labels)) return 'published';
-  if (/阅读人数|阅读次数|分享人数|分享次数|在看人数|收藏人数/.test(tableHeaders.join(' '))) return 'analytics';
+  if (/已发表|已群发|群发记录|发表记录|已发送|已发表内容/.test(labels) || /\/appmsgpublish\/?$/i.test(pathname)) return 'published';
+  if (/阅读人数|阅读次数|分享人数|分享次数|在看人数|收藏人数/.test(tableHeaders.join(' ')) || tableHeaders.includes('分享')) return 'analytics';
   if (/appmsg|masssend|publish/i.test(pathname)) return 'published';
   return '';
 }

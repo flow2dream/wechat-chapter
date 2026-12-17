@@ -123,7 +123,7 @@ test('同一篇文章重复出现在卡片和表格时保留互补指标并区�
   }
 });
 
-test('卡片与表格有不同分享值时保留冲突，不能靠字段顺序覆盖', async () => {
+test('同轮卡片与表格有多列分享时只取一个分享箭头读数', async () => {
   const page = fakePage();
   const evaluate = page.evaluate.bind(page);
   page.evaluate = async script => {
@@ -140,8 +140,29 @@ test('卡片与表格有不同分享值时保留冲突，不能靠字段顺序�
   collector.page = page;
   const [item] = validateWechatSyncPayload(await collector.extractArticles('published', null)).items;
   const card = toArticleCard(item);
-  assert.deepEqual([card.reads, card.shares, card.sharers, card.shareUnknown], [1234, null, 4, 6]);
-  assert.deepEqual(item.metrics.find(metric => metric.conflict).candidates, [8, 9]);
+  assert.deepEqual([card.reads, card.shares], [1234, 6]);
+  assert.deepEqual(item.metrics.map(metric => metric.name), ['分享', '阅读次数']);
+});
+
+test('发表记录的分享稍后加载时重读，有效零值立即返回，持续缺失也能保留阅读', async () => {
+  for (const [sequence, expected, attempts] of [[[null, 2], 2, 2], [[0], 0, 1], [[null, null, null], null, 3]]) {
+    const page = fakePage();
+    const evaluate = page.evaluate.bind(page);
+    let seen = 0;
+    page.evaluate = async script => {
+      const result = await evaluate(script);
+      if (!result.tables) return result;
+      const value = sequence[seen++];
+      result.pendingShares = value == null;
+      if (value != null) result.tables[0].rows[0].metricHints = [{ name: '分享', value }];
+      return result;
+    };
+    const collector = new WechatBrowserCollector({ dataDir: tmpdir() });
+    collector.page = page;
+    const result = await collector.extractArticles('published', null);
+    const card = toArticleCard(result.items[0]);
+    assert.deepEqual([seen, card.shares, card.reads], [attempts, expected, 1234]);
+  }
 });
 
 test('分析页单独读取统计日期，不能按发布日期虚构日数据', async () => {
@@ -163,7 +184,7 @@ test('分析页单独读取统计日期，不能按发布日期虚构日数据',
   const { items } = await collector.extractArticles('analytics', null);
   assert.equal(items[0].publishedAt, '2026-12-15T05:47:00.000Z');
   assert.deepEqual(items.map(item => item.metrics.map(metric => metric.period)), [['day:2026-12-16', null], ['unknown', null]]);
-  assert.deepEqual(items.map(item => toArticleCard(item).shares), [null, null]);
+  assert.deepEqual(items.map(item => toArticleCard(item).shares), [4, 2]);
 });
 
 test('限采两篇时，首篇的临时卡片不占第二篇的额度，采集结果按实际入库篇数显示', async () => {

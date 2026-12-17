@@ -3,7 +3,7 @@
 
 import { createWechatMetricParser, metricDefinitions } from '../../src/wechat-metric-names.js';
 
-function extractWechatPage({ inferWechatMetricName, parseWechatCardMetric }) {
+function extractWechatPage({ inferWechatMetricName, parseWechatCardMetric, isShareArrow }) {
   const visible = element => {
     if (element.closest?.('nav,header,footer,aside,[role="navigation"],[role="menu"],[role="menubar"],[role="contentinfo"],.weui-desktop-menu')) return false;
     const rect = element.getBoundingClientRect();
@@ -34,19 +34,54 @@ function extractWechatPage({ inferWechatMetricName, parseWechatCardMetric }) {
     }).filter(row => row.cells.some(Boolean));
     return { headers, rows };
   }).filter(grid => grid.rows.length);
+  let pendingShares = false;
   const readMetricHints = card => {
-    const nodes = [card, ...card.querySelectorAll('span,div,p,strong,em,[aria-label],[title],[data-stat-name],[data-metric],[data-name],[data-type],[class],use')].filter(visible);
+    const nodes = [card, ...card.querySelectorAll('span,div,p,strong,em,[aria-label],[title],[data-stat-name],[data-metric],[data-name],[data-type],[class],svg')].filter(visible);
     const readCounter = element => {
-      const text = clean(element.innerText);
+      const text = clean(element.nodeType === Node.TEXT_NODE ? element.textContent : element.innerText);
       if (!text || text.length > 70) return null;
-      if (element.childElementCount > 1 && [...element.children].filter(child => /\d/.test(child.innerText)).length > 1) return null;
+      if (element.childNodes.length > 1 && [...element.childNodes].filter(child =>
+        /\d/.test(child.nodeType === Node.TEXT_NODE ? child.textContent : child.innerText)).length > 1) return null;
       return /^([^0-9]*?)[：:\s]*(\d[\d,，.]*(?:\s*[万亿])?\s*[人次个]?)$/.exec(text);
     };
+    const readHints = node => {
+      const attributes = ['aria-label', 'title', 'data-stat-name', 'data-metric', 'data-name', 'data-type']
+        .map(key => node.getAttribute(key)).filter(Boolean);
+      const icons = [...node.classList];
+      if (node.localName === 'svg') {
+        const symbol = node.querySelector('use');
+        if (symbol) icons.push((symbol.getAttribute('href') || symbol.getAttribute('xlink:href') || '').split('#').at(-1));
+      }
+      return { attributes, icons };
+    };
+    const adjacentCounter = node => {
+      let next = node.nextSibling;
+      while (next && (next.nodeType === Node.COMMENT_NODE || (next.nodeType === Node.TEXT_NODE && !next.textContent.trim()))) next = next.nextSibling;
+      if (!next) return node;
+      if (next.nodeType === Node.ELEMENT_NODE) {
+        const { attributes, icons } = readHints(next);
+        if (!visible(next) || [...attributes, ...icons].some(inferWechatMetricName) || next.matches('i,svg') || next.querySelector('i,svg,[title],[aria-label]')) return null;
+      }
+      const parts = readCounter(next);
+      if (/^\s*[%％]/.test(next.nextSibling?.textContent ?? '')) return null;
+      return parts && !parts[1] ? next : node;
+    };
     const counters = new Map();
+    let hasShareArrow = false;
     for (const node of nodes) {
-      if (node.closest('a[href],h1,h2,h3,h4')) continue;
-      let current = node;
-      for (let depth = 0; current && depth < 4 && card.contains(current); depth += 1, current = current.parentElement) {
+      if (node.closest('h1,h2,h3,h4')) continue;
+      const link = node.closest('a[href]');
+      if (link && /^https:\/\/mp\.weixin\.qq\.com\/s[/?]/.test(link.href)) continue;
+      const { attributes, icons } = readHints(node);
+      const hints = [...attributes, ...icons];
+      hasShareArrow ||= hints.some(isShareArrow);
+      const standalone = node !== card && !clean(node.innerText) && hints.some(inferWechatMetricName);
+      let current = standalone ? adjacentCounter(node) : node;
+      if (standalone && current !== node) {
+        const preceding = node.previousElementSibling;
+        if (preceding && visible(preceding) && /分享|转发/.test(preceding.innerText) && !/\d/.test(preceding.innerText)) attributes.push(clean(preceding.innerText));
+      }
+      for (let depth = 0; current && depth < 6 && card.contains(current); depth += 1, current = current.parentElement) {
         let parts = readCounter(current);
         if (!parts) continue;
         while (current !== card && current.parentElement !== card) {
@@ -61,23 +96,24 @@ function extractWechatPage({ inferWechatMetricName, parseWechatCardMetric }) {
         if (surrounding && /^[^0-9]*[0-9.,，]+\s*[%％]$/.test(surrounding)) break;
         const counter = counters.get(current) || { attributes: [], icons: [], input: parts[2] };
         if (parts[1]) counter.attributes.push(parts[1]);
-        for (const key of ['aria-label', 'title', 'data-stat-name', 'data-metric', 'data-name', 'data-type']) {
-          const hint = node.getAttribute(key);
-          if (hint) counter.attributes.push(hint);
-        }
-        const className = typeof node.className === 'string' ? node.className : node.className?.baseVal || '';
-        counter.icons.push(...className.split(/\s+/).filter(Boolean));
-        if (node.localName === 'use') counter.icons.push(node.getAttribute('href') || node.getAttribute('xlink:href') || '');
+        counter.attributes.push(...attributes);
+        counter.icons.push(...icons);
         counters.set(current, counter);
         break;
       }
     }
     const found = new Map();
+    const arrowPeriods = new Set();
     for (const { attributes, icons, input } of counters.values()) {
-      const metric = parseWechatCardMetric(attributes, icons, input);
-      if (metric) found.set(JSON.stringify(metric), metric);
+      const metric = parseWechatCardMetric(attributes, icons, input, hasShareArrow);
+      if (!metric) continue;
+      if (metric.arrow) arrowPeriods.add(metric.period);
+      found.set(JSON.stringify(metric), metric);
     }
-    return [...found.values()];
+    const metrics = [...found.values()].filter(metric => metric.arrow || !metric.name.startsWith('分享') || !arrowPeriods.has(metric.period))
+      .map(({ arrow, ...metric }) => metric);
+    if (hasShareArrow && !metrics.some(metric => metric.name.startsWith('分享'))) pendingShares = true;
+    return metrics;
   };
   const cards = [...document.querySelectorAll('article,li,[role="listitem"],[class*="list-item"],[class*="item-row"],[class*="content-item"],[class*="published-item"],[class*="draft-item"]')]
     .filter(card => visible(card) && !card.closest('table,[role="grid"],[role="table"]')).slice(0, 500).map(card => {
@@ -151,7 +187,9 @@ function extractWechatPage({ inferWechatMetricName, parseWechatCardMetric }) {
   });
   const headings = [...document.querySelectorAll('h1,h2,[role="heading"]')].filter(visible).map(node => clean(node.innerText)).filter(Boolean).slice(0, 30);
   const bodyText = clean(document.body?.innerText).slice(0, 5000);
-  return { title: clean(document.title), headings, url: location.href, capturedAt: new Date().toISOString(), tables: [...tables, ...grids, ...cards, ...genericCards, ...roleRows].slice(0, 500), bodyText };
+  const articleRows = [...cards, ...genericCards, ...roleRows];
+  if (articleRows.length && !articleRows.some(group => group.rows[0].metricHints.some(metric => metric.name.startsWith('分享')))) pendingShares = true;
+  return { title: clean(document.title), headings, url: location.href, capturedAt: new Date().toISOString(), tables: [...tables, ...grids, ...articleRows].slice(0, 500), bodyText, pendingShares };
 }
 
 export const WECHAT_EXTRACTOR_SCRIPT = `(${extractWechatPage.toString()})((${createWechatMetricParser.toString()})(${JSON.stringify(metricDefinitions)}))`;

@@ -3,16 +3,10 @@ import { ArrowUpRightFromSquare, BookOpenText, ChevronRight, CircleHelp, Downloa
 import { api } from './lib/web-api.js';
 import { formatDate } from './lib/format-date.js';
 import { useReadRequest } from './lib/read-request.js';
-import { isLegacyShare, metricColumn, metricLabels, metricTrend, shareMetricField } from './wechat-metrics.js';
+import { metricColumn, metricLabels, metricTrend } from './wechat-metrics.js';
 
 const number = value => value?.toLocaleString('zh-CN') ?? '—';
-const shareNote = '仅统计明确标注次数或人数的累计值，人数按篇相加，未跨文章去重。';
 const metricKey = item => [item.name, item.unit, item.period].join('|');
-
-function collectedLabel(item) {
-  if (isLegacyShare(item)) return '旧版分享（待核）';
-  return metricLabels[shareMetricField(item)] ?? item.name;
-}
 
 export function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, onOpenArticle, onNavigate, onRefreshApp, notify, active = true }) {
   const PAGE_SIZE = 20;
@@ -100,9 +94,7 @@ export function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, o
       <span>{summary.articles} 篇</span><span>阅读次数 {number(summary.reads?.value)}</span>
       <span title="按篇相加，未跨文章去重">各篇阅读人数合计 {number(summary.readers?.value)}</span>
       <span>{likes.label} {number(likes.value)}</span>
-      <span title={shareNote}>分享次数 {number(summary.shares?.value)}</span>
-      <span title={shareNote}>各篇分享人数合计 {number(summary.sharers?.value)}</span>
-      {summary.shareUnknown?.coverage > 0 && <span title="原字段未区分人数和次数，不计入合计">分享待核 {summary.shareUnknown.coverage} 篇</span>}
+      <span title="按篇合计分享箭头旁的数字">分享 {number(summary.shares?.value)}</span>
     </div>}
     <section className="wechat-content-section">
       <div className="article-toolbar"><label className="inline-search"><Search size={15} /><input id="article-search" aria-label="搜索已采集文章" placeholder="搜索标题、摘要或作者" value={keyword} onChange={event => setKeyword(event.target.value)} /></label><select className="sort-select" aria-label="文章排序" value={sort} onChange={event => { setPage(1); setSort(event.target.value); }}><option value="published">按时间排序</option><option value="reads">按阅读次数排序</option><option value="readers">按阅读人数排序</option></select><div className="wechat-toolbar-actions collection-toolbar"><button className="button secondary-button" onClick={refresh} disabled={busy || loading}><RefreshCw size={14} />刷新</button><button className="button secondary-button" onClick={() => onNavigate?.('sync')}><Download size={14} />去采集</button></div></div>
@@ -113,18 +105,16 @@ export function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, o
             <span role="columnheader">文章</span>
             <span role="columnheader">{column}</span>
             <span role="columnheader">{likes.label}</span>
-            <span role="columnheader">分享次数</span>
-            <span role="columnheader">分享人数</span>
+            <span role="columnheader">分享</span>
             <span role="columnheader">发布时间</span>
             <span aria-hidden="true" />
           </div>
           <div className="data-article-body" role="rowgroup">
             {result.items.map(item => <button className="data-article-row" role="row" key={item.id} onClick={() => onOpenArticle(item.id)}>
-              <span className="data-article-title"><strong>{item.title || '无标题'}</strong><small>{item.author || '公众号'} · 采集于 {formatDate(item.lastSeenAt)}{item.shareUnknown != null && ` · 分享待核 ${number(item.shareUnknown)}`}</small></span>
+              <span className="data-article-title"><strong>{item.title || '无标题'}</strong><small>{item.author || '公众号'} · 采集于 {formatDate(item.lastSeenAt)}</small></span>
               <span className="data-article-number" data-label={column}>{(byReaders ? item.readers : item.reads)?.toLocaleString('zh-CN') ?? '—'}</span>
               <span className="data-article-number" data-label={likes.label}>{number(item[likes.field])}</span>
-              <span className="data-article-number" data-label="分享次数">{number(item.shares)}</span>
-              <span className="data-article-number" data-label="分享人数">{number(item.sharers)}</span>
+              <span className="data-article-number" data-label="分享">{number(item.shares)}</span>
               <span className="data-article-date" data-label="发布">{item.publishedAt ? formatDate(item.publishedAt) : '未知'}</span>
               <ChevronRight size={15} aria-hidden="true" />
             </button>)}
@@ -178,8 +168,8 @@ export function ArticleDetailDrawer({ articleId, refreshKey, onClose, onOpenArti
   const article = detail?.article;
   const metrics = detail?.metrics ?? [];
   const history = detail?.history ?? [];
-  const fields = ['reads', 'readers', 'shares', 'sharers', 'likes', 'likers', 'favorites', 'favoriters']
-    .filter(field => ['reads', 'readers', 'shares', 'sharers'].includes(field) || article?.[field] != null || history.some(point => point[field] != null));
+  const fields = ['reads', 'readers', 'shares', 'likes', 'likers', 'favorites', 'favoriters']
+    .filter(field => ['reads', 'readers', 'shares'].includes(field) || article?.[field] != null || history.some(point => point[field] != null));
   const label = field => field === 'reads' ? '阅读次数' : metricLabels[field];
   const articleUrl = article?.url && (() => { try { const url = new URL(article.url); return url.pathname === '/' ? '' : article.url; } catch { return ''; } })();
   return <div className="drawer-scrim" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}><aside className="workflow-drawer article-detail-drawer">
@@ -189,7 +179,6 @@ export function ArticleDetailDrawer({ articleId, refreshKey, onClose, onOpenArti
       {article.summary && <p className="article-detail-summary">{article.summary}</p>}
       <div className="article-detail-actions">{articleUrl && <button className="button secondary-button" onClick={() => onOpenArticle ? onOpenArticle(articleUrl) : window.open(articleUrl, '_blank', 'noopener')}><ArrowUpRightFromSquare size={14} />查看原文</button>}</div>
       <div className="article-detail-stats">{fields.map(field => <div key={field}><span>{label(field)}</span><strong>{number(article[field])}</strong></div>)}</div>
-      {article.shareUnknown != null && <p className="article-detail-meta">分享待核 {number(article.shareUnknown)} · 无法确认是次数还是人数，未计入合计。可导入微信后台标明口径的表格核对。</p>}
       {history.length > 1 && <section className="article-history-chart">
         <div className="article-history-head"><strong>指标历史</strong><div className="segmented small">
           {fields.map(field => <button key={field} className={metric === field ? 'selected' : ''} onClick={() => setMetric(field)}>{label(field)}</button>)}
@@ -199,7 +188,7 @@ export function ArticleDetailDrawer({ articleId, refreshKey, onClose, onOpenArti
       <section className="article-detail-section">
         <div className="section-heading"><div><h2>全部采集指标</h2></div><span className="count-label">{metrics.length} 项</span></div>
         {metrics.length ? <div className="wechat-metrics-grid">{metrics.map(item => <div className="wechat-metric-cell" key={metricKey(item)}>
-          <span title={item.name}>{collectedLabel(item)}{item.period === 'unknown' ? ' · 周期未明' : item.period ? ` · ${item.period}` : ''}</span>
+          <span title={item.name}>{item.name}{item.period === 'unknown' ? ' · 周期未明' : item.period ? ` · ${item.period}` : ''}</span>
           <strong>{item.conflict ? `冲突：${item.candidates.join(' / ')}` : number(item.value)}{item.unit && item.unit !== 'count' ? ` ${item.unit}` : ''}</strong>
           {item.measuredAt && <span>{formatDate(item.measuredAt)}</span>}
         </div>)}</div> : <p className="content-sort-note">这次采集没有读取到统计指标。</p>}
@@ -209,7 +198,6 @@ export function ArticleDetailDrawer({ articleId, refreshKey, onClose, onOpenArti
         {history.length ? <div className="snapshot-table">{[...history].reverse().map((values, index) => <div className="snapshot-table-row" key={`${values.capturedAt}-${index}`}>
           <time>{formatDate(values.capturedAt)}</time>
           {fields.map(field => <span key={field}>{label(field)} {number(values[field])}</span>)}
-          {values.shareUnknown != null && <span>分享待核 {number(values.shareUnknown)}</span>}
         </div>)}</div> : <p className="content-sort-note">暂无快照。</p>}
       </section>
     </>}

@@ -17,6 +17,7 @@ test('WeChat page detection ignores generic navigation text and uses page headin
   assert.equal(inferWechatPageType({ url: 'https://mp.weixin.qq.com/cgi-bin/frame', title: '公众号', headings: ['图文分析'] }), 'analytics');
   assert.equal(inferWechatPageType({ url: 'https://mp.weixin.qq.com/cgi-bin/frame', title: '公众号', tableHeaders: ['文章标题', '阅读人数'] }), 'analytics');
   assert.equal(inferWechatPageType({ url: 'https://mp.weixin.qq.com/cgi-bin/appmsg', title: '公众号' }), 'published');
+  assert.equal(inferWechatPageType({ url: 'https://mp.weixin.qq.com/cgi-bin/appmsgpublish?sub=list', title: '公众号', tableHeaders: ['文章标题', '阅读次数', '分享'] }), 'published');
   assert.equal(inferWechatPageType({ url: 'https://mp.weixin.qq.com/cgi-bin/appmsg', title: '公众号', headings: ['发表记录'], tableHeaders: ['文章标题', '阅读人数'] }), 'published');
 });
 
@@ -53,16 +54,16 @@ test('WeChat metric names are inferred only from explicit semantic labels', () =
   assert.equal(inferWechatMetricName('4'), '');
 });
 
-test('分享人数、次数、未标单位的图标和在看互不替代', () => {
+test('识别发表记录分享图标与旧表头，排除其他操作、分项和比例', () => {
   for (const name of ['分享转发次数', '分享（次）', '转发次数', 'share_count', 'weui-icon-share-pv']) {
     assert.equal(inferWechatMetricName(name), '分享次数', name);
   }
   for (const name of ['分享人数', '分享/转发人数', '转发（人）', 'share_user', 'weui-icon-share-uv']) {
     assert.equal(inferWechatMetricName(name), '分享人数', name);
   }
-  for (const name of ['分享', '转发', 'weui-icon-share']) assert.equal(inferWechatMetricName(name), '分享');
+  for (const name of ['分享', '转发', 'weui-icon-share', 'appmsg-share', '#appmsg-share', 'weui-desktop-icon__appmsg-share']) assert.equal(inferWechatMetricName(name), '分享', name);
   assert.equal(inferWechatMetricName('weui-icon-inread'), '在看人数');
-  for (const name of ['分享率', '分享后阅读人数', '分享到朋友圈次数', '群聊转发人数', '分享人数占比', 'share_count_rate', 'preview']) {
+  for (const name of ['分享率', '分享后阅读人数', '分享到朋友圈次数', '群聊转发人数', '分享人数占比', 'share_count_rate', 'preview', 'appmsg-forward', 'weui-desktop-icon_appmsg-forward', 'appmsg-underline']) {
     assert.equal(inferWechatMetricName(name), '', name);
   }
 });

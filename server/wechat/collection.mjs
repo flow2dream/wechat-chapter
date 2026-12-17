@@ -1,5 +1,5 @@
 import { publicationCutoff, shanghaiDay } from '../../src/wechat-range.js';
-import { isCount, isCumulative, mergeShareSample, shareMetricField } from '../../src/wechat-metrics.js';
+import { isCount, isCumulative, isShareMetric, mergeShareSample } from '../../src/wechat-metrics.js';
 
 const MAX_COLLECTION_DAYS = 3650;
 const MAX_COLLECTION_LIMIT = 1000;
@@ -83,11 +83,11 @@ export function filterWechatItemsByDays(items, days, capturedAt = new Date().toI
 export function uniqueWechatMetrics(metrics = []) {
   const byNameAndPeriod = new Map();
   for (const metric of metrics) {
-    const shareField = shareMetricField(metric);
-    const period = shareField && isCumulative(metric.period) ? '' : metric.period ?? '';
-    const key = `${shareField || metric.name}\n${period}`;
+    const share = isShareMetric(metric);
+    const period = share && isCumulative(metric.period) ? '' : metric.period ?? '';
+    const key = `${share ? 'shares' : metric.name}\n${period}`;
     const previous = byNameAndPeriod.get(key);
-    if (shareField) {
+    if (share) {
       if (metric.conflict || isCount(metric)) byNameAndPeriod.set(key, mergeShareSample(previous, metric));
     } else if (!previous || (Date.parse(metric.measuredAt) || 0) >= (Date.parse(previous.measuredAt) || 0)) {
       byNameAndPeriod.set(key, metric);

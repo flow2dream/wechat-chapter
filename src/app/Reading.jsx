@@ -90,7 +90,7 @@ const HOME_CACHE_KEY = `gaoxu_home_v1:${resolveApiUrl('/api/overview')}`;
 function readHomeCache() {
   try {
     const value = JSON.parse(localStorage.getItem(HOME_CACHE_KEY));
-    if (value?.data?.metrics?.sharers && Array.isArray(value.trend) && Array.isArray(value.recent)) return value;
+    if (value?.data?.metrics?.shares?.label === '分享' && Array.isArray(value.trend) && Array.isArray(value.recent)) return value;
   } catch { /* 缓存不可用时直接读取服务端 */ }
   return { trend: [], recent: [] };
 }
@@ -158,9 +158,7 @@ export function HomePage({ active, onOpen, onOpenArticle, onPending, pending }) 
       <section className="app-hero" aria-busy={refreshing}>
         <div className="app-between"><span>累计阅读次数</span><small>{data.latestCapturedAt ? `${formatWhen(data.latestCapturedAt)} 采集` : '暂无采集时间'}</small></div>
         <p className="app-hero-value" style={{ '--digits': totalReads.length }}>{totalReads}</p>
-        <Metrics items={[[ '已发文章', data.publishedArticles ], ['30 天发文', data.recent?.articles], [likes.label, likes.value], ['分享次数', data.metrics?.shares?.value]]} />
-        {data.metrics?.sharers?.value != null && <p className="app-readers">各篇分享人数合计 {formatCount(data.metrics.sharers.value)} · 跨文章未去重</p>}
-        {data.metrics?.shareUnknown?.coverage > 0 && <p className="app-readers">{data.metrics.shareUnknown.coverage} 篇分享待核，未计入合计</p>}
+        <Metrics items={[[ '已发文章', data.publishedArticles ], ['30 天发文', data.recent?.articles], [likes.label, likes.value], ['分享', data.metrics?.shares?.value]]} />
         {data.metrics?.readers?.value != null && <p className="app-readers">各篇阅读人数合计 {formatCount(data.metrics.readers.value)} · 跨文章未去重</p>}
       </section>
       <section className="app-trend">
@@ -297,10 +295,8 @@ export function ArticleDetail({ picked, onBack, onImage }) {
     <p className="app-note">{[article.author, article.publishedAt && formatWhen(article.publishedAt)].filter(Boolean).join(' · ')}</p>
     <div className="app-detail-numbers">
       <Metrics items={[[ '阅读次数', article.reads ], ['阅读人数', article.readers]]} />
-      <Metrics items={[[ '分享次数', article.shares ], ['分享人数', article.sharers]]} />
-      <Metrics items={[[ '点赞次数', article.likes ], ['收藏次数', article.favorites]]} />
+      <Metrics items={[[ '分享', article.shares ], ['点赞次数', article.likes ], ['收藏次数', article.favorites]]} />
       {(article.likers != null || article.favoriters != null) && <Metrics items={[[ '点赞人数', article.likers ], ['收藏人数', article.favoriters]]} />}
-      {article.shareUnknown != null && <p className="app-note">分享待核 {formatCount(article.shareUnknown)} · 无法确认是次数还是人数，未计入合计。</p>}
       {detail?.metrics?.filter(item => item.conflict).map(item => <p className="app-note" key={`${item.name}:${item.period}`}>{item.name}有冲突（{item.candidates.join(' / ')}），未计入合计。</p>)}
     </div>
     <Retry error={error} onRetry={() => setAttempt(n => n + 1)} />

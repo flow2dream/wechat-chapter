@@ -14,7 +14,7 @@ test('summary excludes drafts and preserves missing versus zero', () => {
   assert.deepEqual(metricSummary(items, 'likes'), { value: null, coverage: 0 });
 });
 
-test('分享仅汇总单位明确的累计指标，保留零值并拒绝同一时刻的别名冲突', () => {
+test('分享按篇仅统计一个累计值，优先用箭头数字，保留零值，排除冲突与分项', () => {
   const items = [
     [{ name: '分享次数', value: 9 }, { name: '分享人数', value: 4 }],
     [{ name: '分享', value: 7 }, { name: 'share_count', value: 20, period: 'day:2026-12-15' }],
@@ -22,25 +22,28 @@ test('分享仅汇总单位明确的累计指标，保留零值并拒绝同一�
     [{ name: '分享次数', value: 4, unit: '人' }, { name: '分享人数', value: 3, unit: '次' }],
     [{ name: '转发', value: 2, unit: '人' }, { name: '分享', value: 1, unit: '次' }],
     [{ name: '分享次数', value: 5 }, { name: 'share_count', value: 6 }],
+    [{ name: '分享人数', value: 7 }, { name: '分享次数', value: 9 }, { name: '分享', value: 2 }],
+    [{ name: '分享率', value: 5 }, { name: '分享后阅读人数', value: 6 }, { name: '在看人数', value: 1 }],
   ].map(metrics => ({ metrics }));
-  assert.deepEqual(metricSummary(items, 'shares'), { value: 10, coverage: 3 });
-  assert.deepEqual(metricSummary(items, 'sharers'), { value: 6, coverage: 3 });
-  assert.deepEqual(metricSummary(items, 'shareUnknown'), { value: null, coverage: 1 });
-  assert.equal(displayedMetric([{ name: '分享人数', value: 4 }], 'shares', 'sharers').value, null);
+  for (const reverse of [true, false]) {
+    const rows = items.map(({ metrics }) => ({ metrics: reverse ? [...metrics].reverse() : metrics }));
+    assert.deepEqual(rows.map(row => metricValue(row.metrics, 'shares')), [9, 7, 0, null, 1, null, 2, null]);
+    assert.deepEqual(metricSummary(rows, 'shares'), { value: 19, coverage: 5 });
+  }
+  assert.deepEqual(displayedMetric([{ name: '分享人数', value: 4 }], 'shares'), { id: 'shares', label: '分享', value: 4 });
 });
 
-test('旧版通用计数单位的分享人数待核，仅明确的新观测可解除提示', () => {
+test('历史分享别名直接可读，较新累计值优先于旧值和按日统计', () => {
   const legacy = { name: '分享人数', value: 12, unit: 'count', measuredAt: '2026-12-15' };
-  assert.equal(metricValue([legacy], 'shares'), null);
-  assert.equal(metricValue([legacy], 'sharers'), null);
-  assert.equal(metricValue([legacy], 'shareUnknown'), 12);
-  assert.equal(metricValue([{ ...legacy, name: '分享转发人数' }], 'sharers'), 12);
-  for (const correction of [{ name: '分享次数', value: 0, unit: '次' }, { name: '分享人数', value: 4, unit: '人' }]) {
+  for (const name of ['分享人数', '分享转发人数', '分享', '转发', 'shares', 'sharers', 'shareUnknown', 'share_count', 'share_user']) {
+    assert.equal(metricValue([{ ...legacy, name }], 'shares'), 12, name);
+  }
+  for (const correction of [{ name: '分享', value: 0 }, { name: '分享次数', value: 8, unit: '次' }, { name: '分享人数', value: 4, unit: '人' }]) {
     const newer = { ...correction, measuredAt: '2026-12-16' };
-    assert.equal(metricValue([legacy, newer], 'shareUnknown'), null);
-    assert.equal(metricValue([newer, legacy], 'shareUnknown'), null);
-    assert.equal(metricValue([legacy, { ...newer, period: 'day:2026-12-16' }], 'shareUnknown'), 12);
-    assert.equal(metricValue([legacy, { ...newer, measuredAt: '2026-12-14' }], 'shareUnknown'), 12);
+    assert.equal(metricValue([legacy, newer], 'shares'), newer.value);
+    assert.equal(metricValue([newer, legacy], 'shares'), newer.value);
+    assert.equal(metricValue([legacy, { ...newer, period: 'day:2026-12-16' }], 'shares'), 12);
+    assert.equal(metricValue([legacy, { ...newer, measuredAt: '2026-12-14' }], 'shares'), 12);
   }
 });
 

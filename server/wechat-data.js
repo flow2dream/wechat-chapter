@@ -1,5 +1,6 @@
 // 公众号文章数据查询：网页、MCP 和导出共用同一套读取与统计口径。
-import { metricDefinitions, metricSample, metricValue as latestMetricValue, shareConflict } from '../src/wechat-metrics.js';
+import { isShareMetric, metricDefinitions, metricSample, metricValue as latestMetricValue, shareConflict } from '../src/wechat-metrics.js';
+import { uniqueWechatMetrics } from './wechat/collection.mjs';
 import { publicationCutoff, readingPoints, readingRange, readingRangeSummary } from '../src/wechat-range.js';
 export { metricFields, metricValue as latestMetricValue } from '../src/wechat-metrics.js';
 
@@ -16,6 +17,15 @@ export function toEvolutionSnapshot(snapshot) {
 
 function articleMetrics(metrics) {
   return Object.fromEntries(metricDefinitions.map(({ id }) => [id, latestMetricValue(metrics, id)]));
+}
+
+const shareChangeFields = ['shareUnknown', 'shares', 'sharers'];
+
+export function normalizeMetricChanges(metrics) {
+  const share = shareChangeFields.map(field => metrics.find(metric => metric.field === field)).find(Boolean);
+  if (!share) return metrics;
+  return metrics.filter(metric => metric === share || !shareChangeFields.includes(metric.field))
+    .map(metric => metric === share ? { ...metric, field: 'shares', label: '分享' } : metric);
 }
 
 /** 对比两次采集的展示指标，生成可读的增减明细。 */
@@ -42,7 +52,7 @@ function sum(values) {
 }
 
 export function toArticleCard(record) {
-  const metrics = Array.isArray(record.metrics) ? record.metrics : [];
+  const metrics = Array.isArray(record.metrics) ? uniqueWechatMetrics(record.metrics) : [];
   return {
     id: record.id,
     accountId: record.accountId ?? '',
@@ -64,7 +74,7 @@ export function toArticleCard(record) {
 function summarizeCards(cards) {
   return Object.fromEntries(metricDefinitions.map(({ id: field, label }) => {
     const values = cards.map(card => card[field]).filter(Number.isFinite);
-    return [field, { field, label, value: field === 'shareUnknown' ? null : sum(values), coverage: values.length }];
+    return [field, { field, label, value: sum(values), coverage: values.length }];
   }));
 }
 
@@ -172,7 +182,7 @@ export function wechatOverview(store, { days = 30, includeTrend = true } = {}) {
     },
     ...(trend && { trendPoints: trend.points, trendSummary: { days: trend.points.length, ...trend.totals } }),
     generatedAt: new Date().toISOString(),
-    note: '按篇汇总最新累计指标，人数未跨文章去重。分享次数与分享人数分开统计，未注明口径的分享只计覆盖篇数。微信后台统计可能延迟。',
+    note: '按篇汇总最新累计指标，人数未跨文章去重。分享取发表记录中分享箭头旁的数字，每篇只计一次。微信后台统计可能延迟。',
   };
 }
 
@@ -220,7 +230,8 @@ export function wechatArticleDetail(store, id, { snapshotLimit = 60 } = {}) {
   })).reverse();
   return {
     article: card,
-    metrics: Array.isArray(record.metrics) ? record.metrics : [],
+    metrics: uniqueWechatMetrics(record.metrics ?? []).map(metric => isShareMetric(metric)
+      ? { ...metric, name: '分享', unit: 'count' } : metric),
     history,
     snapshots: snapshots.slice(0, snapshotLimit),
   };

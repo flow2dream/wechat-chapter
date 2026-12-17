@@ -205,7 +205,7 @@ test('同轮卡片和表格先后顺序不影响链接、快照、指标和变�
   `));
 });
 
-test('分享按口径独立合并，冲突不进汇总，新采样能更正为零且不改旧快照', () => {
+test('分享按篇合并，同源冲突不进汇总，新采样能更正为零且不改旧快照', () => {
   temporaryDatabase(dataDir => runInDatabase(dataDir, publication + `
     const initial = save(first, { ...partial, metrics: [{ name: '分享人数', value: 4 }, { name: '点赞人数', value: 3 }] },
       { ...linked, metrics: [{ name: '分享次数', value: 9 }, { name: '收藏人数', value: 2 }] });
@@ -213,26 +213,30 @@ test('分享按口径独立合并，冲突不进汇总，新采样能更正为�
     const list = () => listWechatArticles(store);
     const detail = () => wechatArticleDetail(store, id);
     const card = list().items[0];
-    assert.deepEqual([card.shares, card.sharers, card.likes, card.likers, card.favorites, card.favoriters], [9, 4, null, 3, null, 2]);
+    assert.deepEqual([initial.shareCoverage, initial.itemCount], [1, 1]);
+    assert.deepEqual([card.shares, card.likes, card.likers, card.favorites, card.favoriters], [9, null, 3, null, 2]);
     const next = save(second, { ...linked, metrics: [{ name: '分享人数', value: 5 }] });
-    assert.deepEqual(next.changes[0].metrics, [{ field: 'sharers', label: '分享人数', from: 4, to: 5 }]);
-    assert.deepEqual(detail().history.map(point => [point.shares, point.sharers]), [[9, 4], [null, 5]]);
-    assert.equal(list().items[0].shares, 9);
+    assert.deepEqual(next.changes[0].metrics, [{ field: 'shares', label: '分享', from: 9, to: 5 }]);
+    assert.deepEqual(detail().history.map(point => point.shares), [9, 5]);
+    assert.equal(list().items[0].shares, 5);
     const disputed = save('2026-12-15T06:28:03Z', { ...linked, metrics: [{ name: 'share_count', value: 10 }] },
       { ...partial, metrics: [{ name: '分享次数', value: 12 }] });
     assert.equal(disputed.updatedCount, 1);
+    assert.equal(disputed.shareCoverage, 0);
     assert.deepEqual(disputed.changes[0].metrics[0].candidates, [10, 12]);
     assert.equal(disputed.changes[0].metrics[0].to, null);
     assert.equal(list().summary.shares.value, null);
     assert.equal(wechatOverview(store).metrics.shares.coverage, 0);
     assert.deepEqual(detail().snapshots[0].metrics[0].candidates, [10, 12]);
-    save('2026-12-15T06:48:03Z', { ...linked, metrics: [{ name: '分享次数', value: 0 }] });
+    const zero = save('2026-12-15T06:48:03Z', { ...linked, metrics: [{ name: '分享', value: 0 }] });
+    assert.equal(zero.shareCoverage, 1);
     assert.equal(list().items[0].shares, 0);
-    assert.deepEqual(detail().history.map(point => point.shares), [9, null, null, 0]);
+    assert.deepEqual(detail().history.map(point => point.shares), [9, 5, null, 0]);
+    assert.deepEqual(list().summary.shares, { field:'shares', label:'分享', value:0, coverage:1 });
   `));
 });
 
-test('旧采集器的通用分享计数不参与人数汇总，重新采集不改写原始快照', () => {
+test('旧采集器的通用分享计数立即可读，重新采集和整理保留正确读数', () => {
   temporaryDatabase(dataDir => runInDatabase(dataDir, publication + `
     import { DatabaseSync } from 'node:sqlite';
     const initial = save(first, { ...linked, metrics: [{ name: '分享人数', value: 12 }] });
@@ -243,21 +247,21 @@ test('旧采集器的通用分享计数不参与人数汇总，重新采集不�
     legacy.close();
     const detail = () => wechatArticleDetail(store, id);
     const original = detail().snapshots[0];
-    assert.equal(wechatOverview(store).metrics.sharers.value, null);
-    assert.equal(listWechatArticles(store).summary.shareUnknown.coverage, 1);
-    assert.equal(detail().article.shareUnknown, 12);
+    assert.equal(wechatOverview(store).metrics.shares.value, 12);
+    assert.equal(listWechatArticles(store).summary.shares.coverage, 1);
+    assert.equal(detail().article.shares, 12);
+    assert.equal(detail().metrics[0].name, '分享');
     save(second, { ...linked, metrics: [{ name: '分享人数', value: 4 }, { name: '分享次数', value: 9 }] });
-    assert.equal(listWechatArticles(store).summary.shareUnknown.coverage, 0);
-    assert.equal(wechatOverview(store).metrics.sharers.value, 4);
-    assert.deepEqual(detail().history.map(point => [point.shares, point.sharers, point.shareUnknown]), [[null, null, 12], [9, 4, null]]);
+    assert.equal(listWechatArticles(store).summary.shares.coverage, 1);
+    assert.equal(wechatOverview(store).metrics.shares.value, 9);
+    assert.deepEqual(detail().history.map(point => point.shares), [12, 9]);
     assert.deepEqual(detail().snapshots[1], original);
     assert.equal(store.compactWechatSnapshots({before: '2026-12-17'}).deleted, 1);
-    assert.equal(detail().history[0].sharers, 4);
-    assert.equal(detail().history[0].shareUnknown, null);
+    assert.equal(detail().history[0].shares, 9);
   `));
 });
 
-test('旧导入的明确人数按原批次识别，不能借用后续文件的来源为旧图标定性', () => {
+test('旧导入、图标和采集日志统一显示分享，后续漏采不抹掉已有值或填充缺失快照', () => {
   temporaryDatabase(dataDir => runInDatabase(dataDir, publication + `
     import { DatabaseSync } from 'node:sqlite';
     const imported = { ...base, sourceUrl:'https://mp.weixin.qq.com/', sourcePageTitle:'统计.xlsx' };
@@ -267,19 +271,24 @@ test('旧导入的明确人数按原批次识别，不能借用后续文件的�
     legacy.exec("UPDATE wechat_contents SET data=json_set(data,'$.metrics[0].unit','count')");
     legacy.exec("UPDATE wechat_content_snapshots SET data=json_set(data,'$.metrics[0].unit','count')");
     const detail = () => wechatArticleDetail(store, id);
-    assert.equal(listWechatArticles(store).summary.sharers.value, 4);
-    assert.equal(wechatOverview(store).metrics.sharers.value, 4);
-    assert.equal(detail().history[0].sharers, 4);
-    assert.equal(store.wechatContentSnapshotsBatch([id]).get(id)[0].metrics[0].unit, '人');
+    assert.equal(listWechatArticles(store).summary.shares.value, 4);
+    assert.equal(wechatOverview(store).metrics.shares.value, 4);
+    assert.equal(detail().history[0].shares, 4);
+    assert.equal(store.wechatContentSnapshotsBatch([id]).get(id)[0].metrics[0].unit, 'count');
     assert.equal(legacy.prepare("SELECT json_extract(data,'$.metrics[0].unit') unit FROM wechat_content_snapshots").get().unit, 'count');
+    legacy.prepare("UPDATE wechat_sync_runs SET data=json_set(data,'$.changes[0].metrics',json(?))").run(JSON.stringify([
+      { field:'sharers',label:'分享人数',from:1,to:3 }, { field:'shareUnknown',label:'分享（待核）',from:2,to:4 }
+    ]));
+    assert.deepEqual(store.wechatSyncRuns()[0].changes[0].metrics, [{ field:'shares',label:'分享',from:2,to:4 }]);
     save(second, { ...linked, metrics: [{ name:'分享', value:8 }] });
-    assert.equal(detail().article.sharers, 4);
-    assert.deepEqual(detail().history.map(point => [point.sharers, point.shareUnknown]), [[4, null], [null, 8]]);
+    assert.equal(detail().article.shares, 8);
+    assert.deepEqual(detail().history.map(point => point.shares), [4, 8]);
     const third = '2026-12-15T07:00:00.000Z';
     save(third, { ...linked, metrics: [{ name:'分享人数', unit:'count', value:11 }] });
-    sync({ ...imported, capturedAt: '2026-12-15T08:00:00.000Z', items: [{ ...linked, metrics: reads(22) }] });
-    assert.equal(detail().article.shareUnknown, 11);
-    assert.equal(detail().article.sharers, 4);
+    const missing = sync({ ...imported, capturedAt: '2026-12-15T08:00:00.000Z', items: [{ ...linked, metrics: reads(22) }] });
+    assert.equal(missing.shareCoverage, 0);
+    assert.equal(detail().article.shares, 11);
+    assert.deepEqual(detail().history.map(point => point.shares), [4, 8, 11, null]);
     legacy.close();
   `));
 });
