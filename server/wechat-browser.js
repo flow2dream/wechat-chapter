@@ -5,7 +5,8 @@ import { publicationCutoff } from '../src/wechat-range.js';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { filterWechatItemsByDays, normalizeCollectionDays, normalizeCollectionLimit, takeLatestWechatItems, uniqueWechatMetrics, wechatMetricPeriod } from './wechat/collection.mjs';
-import { inferWechatMetricName, inferWechatPageType, isWechatAuthenticatedEvidence, parseWechatArticleDate, extractWechatArticleTitle, extractWechatDateLabel } from './wechat/page.mjs';
+import { inferWechatPageType, isWechatAuthenticatedEvidence, parseWechatArticleDate, extractWechatArticleTitle, extractWechatDateLabel } from './wechat/page.mjs';
+import { parseWechatMetric } from '../src/wechat-metric-names.js';
 import { safeWechatArticleUrl } from './wechat/link.mjs';
 import { publishedLinkMatches, wechatArticleIdentity } from './wechat-sync.js';
 import { WECHAT_COLLECTION_PAGE_STATE_SCRIPT, wechatCollectionNavigationScript, wechatPublishedPageUrl } from './wechat/navigation.mjs';
@@ -16,6 +17,30 @@ const WECHAT_HOSTS = new Set(['mp.weixin.qq.com', 'login.weixin.qq.com', 'open.w
 const SENSITIVE_QUERY_KEYS = ['token', 'access_token', 'pass_ticket', 'ticket', 'wxtoken', 'session', 'sessionid', 'key', 'exportkey'];
 const PAGE_TYPES = new Set(['published', 'drafts', 'analytics']);
 const PAGE_LABELS = { published: '已发表文章', drafts: '草稿箱', analytics: '数据分析' };
+
+function rowDates(headers, row, pageType, reference) {
+  const labels = headers.map(header => header.replace(/\s+/g, ''));
+  const statisticIndex = labels.findIndex(label => /^(统计日期|统计时间|数据日期|日期)$/.test(label));
+  const publicationIndex = labels.findIndex(label => /^(发布|发表|群发|发送|创建)(时间|日期)$/.test(label));
+  const dateLabel = publicationIndex >= 0 ? row.cells[publicationIndex]
+    : statisticIndex < 0 && pageType !== 'analytics' ? row.dateLabel || extractWechatDateLabel(row.cells) : '';
+  const publishedAt = parseWechatArticleDate(dateLabel, reference);
+  const statisticAt = parseWechatArticleDate(row.cells[statisticIndex], reference);
+  const period = wechatMetricPeriod(statisticIndex >= 0 ? 'analytics' : pageType, statisticAt);
+  return { dateLabel, publishedAt, period };
+}
+
+function rowMetrics(headers, row, period, measuredAt) {
+  const metrics = [];
+  const collect = (label, input, preserveName, defaultPeriod = period) => {
+    const metric = parseWechatMetric(label, input, preserveName);
+    if (!metric) return;
+    metrics.push({ period: defaultPeriod, ...metric, measuredAt });
+  };
+  for (const hint of row.metricHints ?? []) collect(hint.name, hint.value, false, hint.period);
+  if (headers.length === row.cells.length) headers.forEach((header, index) => collect(header, row.cells[index], true));
+  return uniqueWechatMetrics(metrics);
+}
 
 // “最近 N 篇”按篇限额。把同篇的候选行一起交给存储层，让它结合旧记录
 // 判断链接是否唯一，不能在这里提前丢掉无链接行的指标。
@@ -490,9 +515,10 @@ export class WechatBrowserCollector {
       const reference = new Date(extracted.capturedAt);
       for (const table of extracted.tables) {
         for (const row of table.rows) {
-          const link = row.links.find(item => /^https:\/\/(mp\.weixin\.qq\.com\/s\/|mp\.weixin\.qq\.com\/s\?)/.test(item.href));
+          const links = row.links.filter(item => /^https:\/\/mp\.weixin\.qq\.com\/s[/?]/.test(item.href));
+          if (links.length > 1 && new Set(links.map(item => wechatArticleIdentity(item.href))).size > 1) continue;
+          const [link] = links;
           const titleIndex = table.headers.findIndex(header => /标题|文章|内容名称/.test(header));
-          const dateIndex = table.headers.findIndex(header => /时间|日期/.test(header));
           let title = link?.text || row.title || extractWechatArticleTitle([row.cells[titleIndex], ...row.cells].filter(Boolean));
           // “原创 / 已修改 / 置顶”是列表里的独立状态标签，不要把标签拼进文章标题。
           const titleBadges = new Set(row.cells.map(cell => String(cell ?? '').replace(/\s+/g, '').trim()));
@@ -500,26 +526,10 @@ export class WechatBrowserCollector {
             title = title.replace(/(?:\s*(?:原创|已修改|置顶))+$/, '').trim();
           }
           if (!title) continue;
-          const dateLabel = row.dateLabel || extractWechatDateLabel([dateIndex >= 0 ? row.cells[dateIndex] : '', ...row.cells]);
-          const publishedAt = parseWechatArticleDate(dateIndex >= 0 ? row.cells[dateIndex] : '', reference) ?? parseWechatArticleDate(dateLabel, reference);
+          const { dateLabel, publishedAt, period } = rowDates(table.headers, row, pageTypeForView, reference);
           const articleUrl = link ? safeWechatArticleUrl(link.href) : '';
           if (!articleUrl && titleIndex < 0 && !(row.metricHints?.length) && !dateLabel && !(pageTypeForView === 'drafts' && row.rowId)) continue;
           const identity = articleUrl || pageType + '\n' + title + '\n' + (publishedAt ?? dateLabel);
-          const metrics = (row.metricHints ?? []).map(metric => ({
-            name: inferWechatMetricName(metric.name) || metric.name,
-            value: metric.value,
-            unit: 'count',
-            period: wechatMetricPeriod(pageTypeForView, publishedAt),
-            measuredAt: extracted.capturedAt,
-          }));
-          for (let index = 0; index < Math.min(table.headers.length, row.cells.length); index += 1) {
-            const name = table.headers[index].trim();
-            if (!/阅读|分享|收藏|点赞|在看|送达|阅读原文/.test(name)) continue;
-            const normalized = String(row.cells[index] ?? '').replace(/,/g, '').trim();
-            const match = normalized.match(/^([0-9]+(?:[.][0-9]+)?)(\s*万)?$/);
-            if (!match) continue;
-            metrics.push({ name, value: Number(match[1]) * (match[2] ? 10000 : 1), unit: 'count', period: wechatMetricPeriod(pageTypeForView, publishedAt), measuredAt: extracted.capturedAt });
-          }
           const item = {
             externalId: identity.length <= 256 ? identity : createHash('sha256').update(identity).digest('hex'),
             title: title.slice(0, 200),
@@ -528,7 +538,7 @@ export class WechatBrowserCollector {
             url: articleUrl || (pageType === 'drafts' && row.rowId ? 'https://mp.weixin.qq.com/cgi-bin/appmsg?t=media/appmsg_edit&action=edit&media_id=' + encodeURIComponent(row.rowId) : ''),
             publishedAt,
             dateLabel,
-            metrics: uniqueWechatMetrics(metrics),
+            metrics: rowMetrics(table.headers, row, period, extracted.capturedAt),
           };
           const key = articleUrl ? wechatArticleIdentity(articleUrl) : identity;
           const existing = gatheredCandidates.get(key);
@@ -556,9 +566,7 @@ export class WechatBrowserCollector {
         let allOlderThanWindow = true;
         for (const table of extracted.tables) {
           for (const row of table.rows) {
-            const dateIndex = table.headers.findIndex(header => /时间|日期/.test(header));
-            const dateLabel = row.dateLabel || extractWechatDateLabel([dateIndex >= 0 ? row.cells[dateIndex] : '', ...row.cells]);
-            const publishedAt = parseWechatArticleDate(dateIndex >= 0 ? row.cells[dateIndex] : '', reference) ?? parseWechatArticleDate(dateLabel, reference);
+            const { publishedAt } = rowDates(table.headers, row, pageTypeForView, reference);
             const publishedTime = Date.parse(publishedAt ?? '');
             if (!Number.isFinite(publishedTime)) continue;
             datedOnPage += 1;

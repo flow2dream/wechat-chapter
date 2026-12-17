@@ -1,4 +1,6 @@
 import { aggregateWechatDays } from './wechat-daily.js';
+import { uniqueWechatMetrics } from './wechat/collection.mjs';
+import { isLegacyShare } from '../src/wechat-metrics.js';
 import { shanghaiDay } from '../src/wechat-range.js';
 import { isWechatArticleTitle } from './wechat-content-filter.js';
 import { collectMetricChanges, toEvolutionSnapshot } from './wechat-data.js';
@@ -136,18 +138,24 @@ function articleSummary(article) {
 }
 
 function mergeWechatMetrics(previous = [], incoming = [], previousCapturedAt = '', capturedAt = '') {
-  const metrics = new Map();
-  for (const [items, fallback] of [[previous, previousCapturedAt], [incoming, capturedAt]]) {
-    for (const metric of items) {
-      const key = `${metric.name}\n${metric.period ?? ''}`;
-      const existing = metrics.get(key);
-      const measuredAt = metric.measuredAt || fallback;
-      if (!existing || Date.parse(measuredAt) >= Date.parse(existing.measuredAt || previousCapturedAt)) {
-        metrics.set(key, { ...metric, measuredAt });
-      }
-    }
+  const dated = (items, fallback) => items.map(metric => metric.measuredAt ? metric : { ...metric, measuredAt: fallback });
+  return uniqueWechatMetrics([...dated(previous, previousCapturedAt), ...dated(incoming, capturedAt)]);
+}
+
+const snapshotSource = db.prepare(`SELECT json_extract(data, '$.sourceUrl') AS sourceUrl,
+  json_extract(data, '$.sourcePageTitle') AS sourcePageTitle FROM wechat_sync_runs WHERE id=? AND json_valid(data)`);
+
+function readWechatData(row) {
+  const data = JSON.parse(row.data);
+  const capturedAt = row.captured_at ?? data.capturedAt;
+  if (!capturedAt || !Array.isArray(data.metrics)) return data;
+  const legacy = data.metrics.filter(metric => isLegacyShare(metric) && metric.measuredAt === capturedAt);
+  if (!legacy.length) return data;
+  const source = row.run_id ? snapshotSource.get(row.run_id) : data;
+  if (source?.sourceUrl === 'https://mp.weixin.qq.com/' && /\.(csv|xlsx?)$/i.test(source.sourcePageTitle ?? '')) {
+    for (const metric of legacy) metric.unit = '人';
   }
-  return [...metrics.values()];
+  return data;
 }
 
 // 快照整合以公众号后台同时区（Asia/Shanghai）的自然日为单位分桶。
@@ -178,7 +186,7 @@ function refreshPublicationPairs(accountId) {
     WHERE page_type='published' AND json_valid(data) ${accountId ? 'AND account_id=?' : ''}`);
   for (const row of rows.iterate(...(accountId ? [accountId] : []))) {
     if (!accounts.has(row.account_id)) accounts.set(row.account_id, []);
-    accounts.get(row.account_id).push({ ...row, data: JSON.parse(row.data) });
+    accounts.get(row.account_id).push({ ...row, data: readWechatData(row) });
   }
   if (accountId) db.prepare('DELETE FROM wechat_publication_pairs WHERE account_id=?').run(accountId);
   else db.exec('DELETE FROM wechat_publication_pairs');
@@ -236,7 +244,7 @@ function planSnapshotCompaction(contentId, byDay, cutoffDay, publishedAt, pinned
   for (const [day, rows] of byDay) {
     const bucket = eligible(day, rows) ? [] : null;
     for (const row of rows) {
-      const data = JSON.parse(row.data);
+      const data = readWechatData(row);
       const sample = snapshotReading(row, data);
       check(sample);
       const time = typeof data.publishedAt === 'string' ? Date.parse(data.publishedAt) : NaN;
@@ -502,7 +510,7 @@ export const store = {
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     return db.prepare(`SELECT id, data, first_seen_at, last_seen_at FROM wechat_articles ${where} ORDER BY last_seen_at DESC`)
       .all(...values)
-      .map(row => ({ ...JSON.parse(row.data), id: row.id, firstSeenAt: row.first_seen_at, lastSeenAt: row.last_seen_at }))
+      .map(row => ({ ...readWechatData(row), id: row.id, firstSeenAt: row.first_seen_at, lastSeenAt: row.last_seen_at }))
       .filter(item => isWechatArticleTitle(item.title)).slice(safeOffset, safeOffset + safeLimit);
   },
   // 数据台的一页文章：过滤条件与 wechatContents 一致，但不在这里截断，
@@ -519,7 +527,7 @@ export const store = {
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     return db.prepare(`SELECT id, data, first_seen_at, last_seen_at FROM wechat_articles ${where} ORDER BY last_seen_at DESC`)
       .all(...values)
-      .map(row => ({ ...JSON.parse(row.data), id: row.id, firstSeenAt: row.first_seen_at, lastSeenAt: row.last_seen_at }))
+      .map(row => ({ ...readWechatData(row), id: row.id, firstSeenAt: row.first_seen_at, lastSeenAt: row.last_seen_at }))
       .filter(item => isWechatArticleTitle(item.title));
   },
   wechatContentById(id) {
@@ -527,7 +535,7 @@ export const store = {
     const row = db.prepare(`SELECT data, first_seen_at, last_seen_at FROM wechat_articles
       WHERE id=coalesce((SELECT linked_id FROM wechat_publication_pairs WHERE partial_id=?),?)`).get(requested, requested);
     // 已绑定的历史预测仍按原始编号核验。
-    return row ? { ...JSON.parse(row.data), id: requested, firstSeenAt: row.first_seen_at, lastSeenAt: row.last_seen_at } : null;
+    return row ? { ...readWechatData(row), id: requested, firstSeenAt: row.first_seen_at, lastSeenAt: row.last_seen_at } : null;
   },
   wechatSnapshotCount() {
     return db.prepare('SELECT COUNT(*) AS count FROM wechat_content_snapshots').get()?.count ?? 0;
@@ -629,7 +637,7 @@ export const store = {
   compactWechatSnapshots({ before = null, timeZone = snapshotTimeZone, frozen = [] } = {}) {
     const cutoffDay = snapshotLocalDay(before ?? new Date(), timeZone);
     if (!cutoffDay) return { scanned: 0, kept: 0, deleted: 0, days: 0, cutoffDay: null };
-    const rows = db.prepare(`SELECT id, content_id, data, captured_at
+    const rows = db.prepare(`SELECT id, content_id, data, captured_at, run_id
       FROM wechat_content_snapshots ORDER BY content_id, captured_at, created_at`).all();
     const byContent = new Map();
     for (const row of rows) {
@@ -713,11 +721,11 @@ export const store = {
   },
   wechatContentSnapshots(contentId, { limit = 100 } = {}) {
     const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
-    return db.prepare(`SELECT data, captured_at, created_at FROM wechat_content_snapshots
+    return db.prepare(`SELECT data, captured_at, created_at, run_id FROM wechat_content_snapshots
       WHERE content_id IN (SELECT content_id FROM wechat_article_sources WHERE article_id = ?)
       ORDER BY captured_at DESC, created_at DESC, id DESC LIMIT ?`)
       .all(contentId, safeLimit)
-      .map(row => ({ ...JSON.parse(row.data), capturedAt: row.captured_at, createdAt: row.created_at }));
+      .map(row => ({ ...readWechatData(row), capturedAt: row.captured_at, createdAt: row.created_at }));
   },
   // 每篇只走一次 content_id 索引。批次时间可能在窗口外，必须按对应阅读指标的实测时间筛选。
   wechatEvolutionSnapshots(ids, windows) {
@@ -762,14 +770,14 @@ export const store = {
     if (!ids.length) return result;
     const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
     const placeholders = ids.map(() => '?').join(',');
-    const rows = db.prepare(`SELECT article_id AS content_id, data, captured_at, created_at FROM (
-      SELECT a.article_id, data, captured_at, created_at,
+    const rows = db.prepare(`SELECT article_id AS content_id, data, captured_at, created_at, run_id FROM (
+      SELECT a.article_id, data, captured_at, created_at, run_id,
         row_number() OVER (PARTITION BY a.article_id ORDER BY captured_at DESC, created_at DESC, id DESC) AS position
       FROM wechat_article_sources a JOIN wechat_content_snapshots USING (content_id) WHERE a.article_id IN (${placeholders})
     ) WHERE position <= ? ORDER BY article_id, position`).iterate(...ids, safeLimit);
     for (const row of rows) {
       const list = result.get(row.content_id);
-      list.push({ ...JSON.parse(row.data), capturedAt: row.captured_at, createdAt: row.created_at });
+      list.push({ ...readWechatData(row), capturedAt: row.captured_at, createdAt: row.created_at });
     }
     return result;
   },
@@ -805,7 +813,7 @@ export const store = {
       };
       const { accountId, pageType } = normalizedPayload;
       const records = db.prepare('SELECT id, identity_key, data, first_seen_at, last_seen_at FROM wechat_contents WHERE account_id = ?').all(accountId);
-      for (const record of records) record.data = JSON.parse(record.data);
+      for (const record of records) record.data = readWechatData(record);
       const matchesByItem = pageType === 'published' ? publishedLinkMatches(normalizedPayload.items,
         records.map(r => r.data).filter(data => data.pageType === 'published')) : new Map();
       // 若先见到无链接卡片，原编号也可被随后出现的原文键命中。

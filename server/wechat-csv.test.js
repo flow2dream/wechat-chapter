@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as XLSX from '@e965/xlsx';
 import { parseWechatCsv, parseWechatSpreadsheet } from './wechat/csv.mjs';
 import { validateWechatSyncPayload } from './wechat-sync.js';
+import { toArticleCard } from './wechat-data.js';
 
 test('WeChat export CSV converts visible article metrics to validated sync records', () => {
   const payload = parseWechatCsv([
@@ -39,6 +40,34 @@ test('WeChat CSV can limit imports to recent publication dates and keeps undated
   assert.deepEqual(payload.items.map(item => item.title), ['近期开文', '日期未导出']);
   assert.equal(payload.filteredOutCount, 1);
   assert.equal(payload.undatedCount, 1);
+});
+
+test('文件导入按表头或单元格的明确单位区分分享，不把分项或比例当次数', () => {
+  const payload = parseWechatCsv([
+    '文章标题,分享（次）,分享转发人数,分享率,朋友圈分享次数,分享后阅读人数,转发,share_count,share_user,在看人数',
+    '一篇文章,9,4,12%,6,55,,9,4,2',
+    '另一篇文章,,0,0.2,7,66,12次,,,',
+    '未注明单位,,,,,,0,,,',
+    '无效数字,20%,3次,,,,,"9,4",-1,',
+  ].join('\n'));
+  const rows = validateWechatSyncPayload(payload).items;
+  assert.deepEqual(rows.map(row => row.metrics.map(({ value, unit }) => [value, unit])), [
+    [[9, '次'], [4, '人'], [2, '人']], [[0, '人'], [12, '次']], [[0, 'count']], [],
+  ]);
+  assert.deepEqual(rows[0].metrics.map(metric => metric.name), ['分享次数', '分享转发人数', '在看人数']);
+});
+
+test('统计日列只约束日数据，不覆盖同一行明确标注的累计分享', () => {
+  const csv = [
+    '文章标题,统计日期,分享次数,累计分享次数,分享人数,累计分享人数',
+    '日分析,2026-12-15,2,9,1,4',
+    '周期不明,,8,10,6,7',
+  ].join('\n');
+  const { items } = validateWechatSyncPayload(parseWechatCsv(csv));
+  assert.deepEqual(items.map(item => item.metrics.map(metric => metric.period)), [
+    ['day:2026-12-15', null, 'day:2026-12-15', null], ['unknown', null, 'unknown', null],
+  ]);
+  assert.deepEqual(items.map(toArticleCard).map(card => [card.shares, card.sharers]), [[9, 4], [10, 7]]);
 });
 
 test('WeChat export CSV rejects files without an article title column or rows', () => {

@@ -45,7 +45,7 @@ export default function WechatAnalytics({ items = [], refreshKey, hideSummary = 
   const segments = useMemo(() => splitTrendSegments(points, activeMode), [points, activeMode]);
   const hasCoverageBreak = activeMode === 'cumulative' && segments.length > 1;
   const cards = hideSummary ? [] : ['reads', 'likes', 'shares'].map((id, index) => {
-    const fallback = [null, 'likers', 'sharers'][index];
+    const fallback = [null, 'likers', null][index];
     return metricDefinitions.find(item => item.id === (metricSummary(published, id).coverage ? id : fallback && metricSummary(published, fallback).coverage ? fallback : id));
   });
   const icons = [Eye, Heart, Share2];
@@ -146,7 +146,7 @@ export default function WechatAnalytics({ items = [], refreshKey, hideSummary = 
           return <div className={`insight-stat stat-${definition.id}`} key={definition.id}><span><Icon size={18} />{definition.label}</span><strong>{number(summary.value)}</strong></div>;
         })}
       </section>
-      <details className="metric-methodology"><summary>统计口径</summary><p>上方概览为全部已采集内容的最新累计阅读量，不限本月；下方趋势可独立选择日期范围。缺失指标不计为零。</p><p>{cards.map(definition => `${definition.label}：覆盖 ${metricSummary(published, definition.id).coverage} 篇`).join(' · ')}</p></details>
+      <details className="metric-methodology"><summary>统计口径</summary><p>概览按篇汇总最新累计值，分享人数不折算为次数，缺失指标不计为零。下方趋势可独立选择日期范围。</p><p>{cards.map(definition => `${definition.label}：覆盖 ${metricSummary(published, definition.id).coverage} 篇`).join(' · ')}</p></details>
     </>}
     {overview
       ? <div className="overview-trend-shell">{trendBody}</div>

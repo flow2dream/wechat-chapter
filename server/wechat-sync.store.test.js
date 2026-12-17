@@ -205,6 +205,85 @@ test('同轮卡片和表格先后顺序不影响链接、快照、指标和变�
   `));
 });
 
+test('分享按口径独立合并，冲突不进汇总，新采样能更正为零且不改旧快照', () => {
+  temporaryDatabase(dataDir => runInDatabase(dataDir, publication + `
+    const initial = save(first, { ...partial, metrics: [{ name: '分享人数', value: 4 }, { name: '点赞人数', value: 3 }] },
+      { ...linked, metrics: [{ name: '分享次数', value: 9 }, { name: '收藏人数', value: 2 }] });
+    const id = initial.changes[0].contentId;
+    const list = () => listWechatArticles(store);
+    const detail = () => wechatArticleDetail(store, id);
+    const card = list().items[0];
+    assert.deepEqual([card.shares, card.sharers, card.likes, card.likers, card.favorites, card.favoriters], [9, 4, null, 3, null, 2]);
+    const next = save(second, { ...linked, metrics: [{ name: '分享人数', value: 5 }] });
+    assert.deepEqual(next.changes[0].metrics, [{ field: 'sharers', label: '分享人数', from: 4, to: 5 }]);
+    assert.deepEqual(detail().history.map(point => [point.shares, point.sharers]), [[9, 4], [null, 5]]);
+    assert.equal(list().items[0].shares, 9);
+    const disputed = save('2026-12-15T06:28:03Z', { ...linked, metrics: [{ name: 'share_count', value: 10 }] },
+      { ...partial, metrics: [{ name: '分享次数', value: 12 }] });
+    assert.equal(disputed.updatedCount, 1);
+    assert.deepEqual(disputed.changes[0].metrics[0].candidates, [10, 12]);
+    assert.equal(disputed.changes[0].metrics[0].to, null);
+    assert.equal(list().summary.shares.value, null);
+    assert.equal(wechatOverview(store).metrics.shares.coverage, 0);
+    assert.deepEqual(detail().snapshots[0].metrics[0].candidates, [10, 12]);
+    save('2026-12-15T06:48:03Z', { ...linked, metrics: [{ name: '分享次数', value: 0 }] });
+    assert.equal(list().items[0].shares, 0);
+    assert.deepEqual(detail().history.map(point => point.shares), [9, null, null, 0]);
+  `));
+});
+
+test('旧采集器的通用分享计数不参与人数汇总，重新采集不改写原始快照', () => {
+  temporaryDatabase(dataDir => runInDatabase(dataDir, publication + `
+    import { DatabaseSync } from 'node:sqlite';
+    const initial = save(first, { ...linked, metrics: [{ name: '分享人数', value: 12 }] });
+    const id = initial.changes[0].contentId;
+    const legacy = new DatabaseSync(store.databaseFile);
+    legacy.exec("UPDATE wechat_contents SET data=json_set(data,'$.metrics[0].unit','count')");
+    legacy.exec("UPDATE wechat_content_snapshots SET data=json_set(data,'$.metrics[0].unit','count')");
+    legacy.close();
+    const detail = () => wechatArticleDetail(store, id);
+    const original = detail().snapshots[0];
+    assert.equal(wechatOverview(store).metrics.sharers.value, null);
+    assert.equal(listWechatArticles(store).summary.shareUnknown.coverage, 1);
+    assert.equal(detail().article.shareUnknown, 12);
+    save(second, { ...linked, metrics: [{ name: '分享人数', value: 4 }, { name: '分享次数', value: 9 }] });
+    assert.equal(listWechatArticles(store).summary.shareUnknown.coverage, 0);
+    assert.equal(wechatOverview(store).metrics.sharers.value, 4);
+    assert.deepEqual(detail().history.map(point => [point.shares, point.sharers, point.shareUnknown]), [[null, null, 12], [9, 4, null]]);
+    assert.deepEqual(detail().snapshots[1], original);
+    assert.equal(store.compactWechatSnapshots({before: '2026-12-17'}).deleted, 1);
+    assert.equal(detail().history[0].sharers, 4);
+    assert.equal(detail().history[0].shareUnknown, null);
+  `));
+});
+
+test('旧导入的明确人数按原批次识别，不能借用后续文件的来源为旧图标定性', () => {
+  temporaryDatabase(dataDir => runInDatabase(dataDir, publication + `
+    import { DatabaseSync } from 'node:sqlite';
+    const imported = { ...base, sourceUrl:'https://mp.weixin.qq.com/', sourcePageTitle:'统计.xlsx' };
+    const initial = sync({ ...imported, capturedAt: first, items: [{ ...linked, metrics: [{ name:'分享人数', value:4 }] }] });
+    const id = initial.changes[0].contentId;
+    const legacy = new DatabaseSync(store.databaseFile);
+    legacy.exec("UPDATE wechat_contents SET data=json_set(data,'$.metrics[0].unit','count')");
+    legacy.exec("UPDATE wechat_content_snapshots SET data=json_set(data,'$.metrics[0].unit','count')");
+    const detail = () => wechatArticleDetail(store, id);
+    assert.equal(listWechatArticles(store).summary.sharers.value, 4);
+    assert.equal(wechatOverview(store).metrics.sharers.value, 4);
+    assert.equal(detail().history[0].sharers, 4);
+    assert.equal(store.wechatContentSnapshotsBatch([id]).get(id)[0].metrics[0].unit, '人');
+    assert.equal(legacy.prepare("SELECT json_extract(data,'$.metrics[0].unit') unit FROM wechat_content_snapshots").get().unit, 'count');
+    save(second, { ...linked, metrics: [{ name:'分享', value:8 }] });
+    assert.equal(detail().article.sharers, 4);
+    assert.deepEqual(detail().history.map(point => [point.sharers, point.shareUnknown]), [[4, null], [null, 8]]);
+    const third = '2026-12-15T07:00:00.000Z';
+    save(third, { ...linked, metrics: [{ name:'分享人数', unit:'count', value:11 }] });
+    sync({ ...imported, capturedAt: '2026-12-15T08:00:00.000Z', items: [{ ...linked, metrics: reads(22) }] });
+    assert.equal(detail().article.shareUnknown, 11);
+    assert.equal(detail().article.sharers, 4);
+    legacy.close();
+  `));
+});
+
 test('同名冲突、不同账号、作者、时间、页面和缺失时间不能通过标题串联', () => {
   temporaryDatabase(dataDir => runInDatabase(dataDir, publication + `
     const other = {...linked,url:url+'-other', externalId:'another-link'};

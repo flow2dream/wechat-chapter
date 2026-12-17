@@ -13,6 +13,45 @@ test('summary excludes drafts and preserves missing versus zero', () => {
   assert.deepEqual(metricSummary(items, 'reads'), { value: 0, coverage: 1 });
   assert.deepEqual(metricSummary(items, 'likes'), { value: null, coverage: 0 });
 });
+
+test('分享仅汇总单位明确的累计指标，保留零值并拒绝同一时刻的别名冲突', () => {
+  const items = [
+    [{ name: '分享次数', value: 9 }, { name: '分享人数', value: 4 }],
+    [{ name: '分享', value: 7 }, { name: 'share_count', value: 20, period: 'day:2026-12-15' }],
+    [{ name: 'share_user', value: 0 }, { name: '转发次数', value: 0 }],
+    [{ name: '分享次数', value: 4, unit: '人' }, { name: '分享人数', value: 3, unit: '次' }],
+    [{ name: '转发', value: 2, unit: '人' }, { name: '分享', value: 1, unit: '次' }],
+    [{ name: '分享次数', value: 5 }, { name: 'share_count', value: 6 }],
+  ].map(metrics => ({ metrics }));
+  assert.deepEqual(metricSummary(items, 'shares'), { value: 10, coverage: 3 });
+  assert.deepEqual(metricSummary(items, 'sharers'), { value: 6, coverage: 3 });
+  assert.deepEqual(metricSummary(items, 'shareUnknown'), { value: null, coverage: 1 });
+  assert.equal(displayedMetric([{ name: '分享人数', value: 4 }], 'shares', 'sharers').value, null);
+});
+
+test('旧版通用计数单位的分享人数待核，仅明确的新观测可解除提示', () => {
+  const legacy = { name: '分享人数', value: 12, unit: 'count', measuredAt: '2026-12-15' };
+  assert.equal(metricValue([legacy], 'shares'), null);
+  assert.equal(metricValue([legacy], 'sharers'), null);
+  assert.equal(metricValue([legacy], 'shareUnknown'), 12);
+  assert.equal(metricValue([{ ...legacy, name: '分享转发人数' }], 'sharers'), 12);
+  for (const correction of [{ name: '分享次数', value: 0, unit: '次' }, { name: '分享人数', value: 4, unit: '人' }]) {
+    const newer = { ...correction, measuredAt: '2026-12-16' };
+    assert.equal(metricValue([legacy, newer], 'shareUnknown'), null);
+    assert.equal(metricValue([newer, legacy], 'shareUnknown'), null);
+    assert.equal(metricValue([legacy, { ...newer, period: 'day:2026-12-16' }], 'shareUnknown'), 12);
+    assert.equal(metricValue([legacy, { ...newer, measuredAt: '2026-12-14' }], 'shareUnknown'), 12);
+  }
+});
+
+test('分享趋势按实际测量时间去重，同一时刻的冲突不取最后一条', () => {
+  const snapshot = (measuredAt, value) => ({ capturedAt: '2026-12-17', metrics: [{ name: '分享次数', value, measuredAt }] });
+  const samples = [snapshot('2026-12-14', 0), snapshot('2026-12-15', 9), snapshot('2026-12-15', 4), snapshot('2026-12-16', 7)];
+  for (const history of [samples, [...samples].reverse()]) {
+    assert.deepEqual(metricTrend(history, 'shares').map(point => point.value), [0, 7]);
+  }
+});
+
 test('trend orders actual observations, retains decreases and never fills missing dates', () => {
   const snapshots = [ ['2026-11-02', 10], ['2026-10-30', 20], ['2026-10-01', 5] ].map(([capturedAt,value]) => ({ capturedAt, metrics: [{ name: '阅读次数', value }] }));
   snapshots.push({ capturedAt: '2026-11-01', metrics: [] });

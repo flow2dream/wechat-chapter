@@ -68,7 +68,7 @@ test('collectMetricChanges reports readable from-to diffs', () => {
   const changes = collectMetricChanges(previous, next);
   assert.deepEqual(changes, [
     { field: 'reads', label: '阅读量', from: 10, to: 18 },
-    { field: 'likes', label: '点赞', from: null, to: 2 },
+    { field: 'likes', label: '点赞次数', from: null, to: 2 },
   ]);
 });
 
@@ -221,7 +221,7 @@ test('HTTP API serves article data, overview, trend and detail', async () => {
     assert.equal(browserStatus.open, false);
 
     const importedDate = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
-    const csv = Buffer.from(`文章标题,发布时间,阅读次数,阅读人数,分享次数\n导入测试文章,${importedDate},321,300,12\n`);
+    const csv = Buffer.from(`文章标题,发布时间,阅读次数,阅读人数,分享次数,分享人数,分享率,朋友圈分享次数\n导入测试文章,${importedDate},321,300,12,4,3%,7\n`);
     const imported = await fetch(`${base}/api/wechat/import?name=import.csv&pageType=published&days=30`, {
       method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: csv,
     });
@@ -233,6 +233,11 @@ test('HTTP API serves article data, overview, trend and detail', async () => {
     assert.equal(importedList.total, 1);
     assert.ok(importedItem);
     assert.equal(importedItem.reads, 321);
+    assert.deepEqual([importedItem.shares, importedItem.sharers], [12, 4]);
+    const importedDetail = await (await fetch(`${base}/api/wechat/articles/${importedItem.id}`)).json();
+    assert.deepEqual(importedDetail.history.map(point => [point.shares, point.sharers]), [[12, 4]]);
+    const after = await (await fetch(`${base}/api/overview`)).json();
+    assert.deepEqual([after.metrics.shares.value, after.metrics.sharers.value], [12, 4]);
   });
 });
 
