@@ -146,7 +146,7 @@ export default function WechatAnalytics({ items = [], refreshKey, hideSummary = 
           return <div className={`insight-stat stat-${definition.id}`} key={definition.id}><span><Icon size={18} />{definition.label}</span><strong>{number(summary.value)}</strong></div>;
         })}
       </section>
-      <details className="metric-methodology"><summary>统计口径</summary><p>概览按篇汇总最新累计值，分享人数不折算为次数，缺失指标不计为零。下方趋势可独立选择日期范围。</p><p>{cards.map(definition => `${definition.label}：覆盖 ${metricSummary(published, definition.id).coverage} 篇`).join(' · ')}</p></details>
+      <details className="metric-methodology"><summary>统计口径</summary><p>概览按篇汇总最新累计值。分享对应发表记录中分享箭头旁的数字，缺失指标不计为零。下方趋势可独立选择日期范围。</p><p>{cards.map(definition => `${definition.label}：覆盖 ${metricSummary(published, definition.id).coverage} 篇`).join(' · ')}</p></details>
     </>}
     {overview
       ? <div className="overview-trend-shell">{trendBody}</div>

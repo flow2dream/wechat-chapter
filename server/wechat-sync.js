@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { uniqueWechatMetrics } from './wechat/collection.mjs';
-import { shareMetricField } from '../src/wechat-metrics.js';
+import { isShareMetric } from '../src/wechat-metrics.js';
 
 const MAX_ITEMS = 500;
 const MAX_METRICS = 64;
@@ -127,7 +127,7 @@ function assertNoSensitiveRawData(value, path = 'payload') {
 function normalizeMetric(metric, index, itemIndex, capturedAt) {
   if (!metric || typeof metric !== 'object' || Array.isArray(metric)) throw new Error(`items[${itemIndex}].metrics[${index}] must be an object`);
   const name = boundedString(metric.name, `items[${itemIndex}].metrics[${index}].name`, 80, { required: true });
-  const conflict = metric.conflict === true && metric.value === null && shareMetricField(metric);
+  const conflict = metric.conflict === true && metric.value === null && isShareMetric(metric);
   if (conflict) {
     if (!Array.isArray(metric.candidates) || metric.candidates.length > MAX_METRICS || new Set(metric.candidates).size < 2
       || !metric.candidates.every(value => Number.isSafeInteger(value) && value >= 0)) {
@@ -143,7 +143,7 @@ function normalizeMetric(metric, index, itemIndex, capturedAt) {
     name,
     value: metric.value,
     ...(conflict && { conflict: true, candidates: [...metric.candidates] }),
-    unit: boundedString(metric.unit, `items[${itemIndex}].metrics[${index}].unit`, 24) || (name === '分享人数' ? '人' : 'count'),
+    unit: boundedString(metric.unit, `items[${itemIndex}].metrics[${index}].unit`, 24) || 'count',
     period,
     measuredAt: validDate(metric.measuredAt, `items[${itemIndex}].metrics[${index}].measuredAt`) ?? capturedAt,
   };

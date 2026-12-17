@@ -9,7 +9,7 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import './styles.css';
 import WechatAnalytics from './WechatAnalytics.jsx';
-import { metricColumn } from './wechat-metrics.js';
+import { metricColumn, shareCoverageNote } from './wechat-metrics.js';
 import { EditorialBoard } from './EditorialBoard.jsx';
 import { DecisionCenter } from './EvolutionDecisions.jsx';
 import { confirmOverride, FeatureEditor, GroupEvidence, PredictionActions, RecordWarning, RuleEvidence, RuleOptions, PredictionEvidence, predictionStatus, PredictionTarget, ReviewContext, SampleList } from './EvolutionEvidence.jsx';
@@ -464,16 +464,12 @@ function OverviewPage({ overview, topArticles, status, onOpenArticle, onNavigate
   const readValue = metrics.reads;
   const people = metrics.readers?.value;
   const likes = metricColumn(metrics, 'likes', 'likers');
-  const shareCoverage = [coverage(metrics.shares),
-    metrics.sharers?.value != null && `各篇分享人数合计 ${formatMetric(metrics.sharers.value)}`,
-    metrics.shareUnknown?.coverage > 0 && `${metrics.shareUnknown.coverage} 篇分享待核`,
-  ].filter(Boolean).join(' · ');
   return <>
     {empty ? <div className="empty-state overview-empty"><div className="empty-icon"><BookOpenText size={22} /></div><strong>还没有公众号数据</strong><span>{needsLogin ? '先完成采集扫码，再到「数据采集」拉取或导入；也可以直接导入后台导出的 CSV/XLSX。' : '采集扫码已就绪。去「数据采集」开始采集，或导入后台导出的 CSV/XLSX。'}</span><div className="empty-actions">{needsLogin ? <button className="button primary-button" onClick={() => onNavigate('admin')}><Globe2 size={15} />去扫码登录</button> : null}<button className={`button ${needsLogin ? 'secondary-button' : 'primary-button'}`} onClick={() => onNavigate('sync')}><Download size={15} />去数据采集</button></div></div> : <>
       <div className="metric-row">
         <StatCard label="已采集文章" value={overview?.publishedArticles ?? 0} note={`共 ${overview?.totalArticles ?? 0} 条记录，含后台草稿 ${overview?.draftArticles ?? 0}`} icon={BookOpenText} />
         <StatCard label="阅读次数" value={readValue?.value} note={`${coverage(readValue)}${people != null ? ` · 各篇人数合计 ${people.toLocaleString('zh-CN')}` : ''}`} icon={Eye} />
-        <StatCard label="分享次数" value={metrics.shares?.value} note={shareCoverage} icon={TrendingUp} />
+        <StatCard label="分享" value={metrics.shares?.value} note={coverage(metrics.shares)} icon={TrendingUp} />
         <StatCard label={likes.label} value={likes.value} note={coverage(likes)} icon={Heart} />
       </div>
       <div className="overview-analytics"><WechatAnalytics hideSummary variant="overview" refreshKey={`${overview?.latestCapturedAt ?? ''}:${overview?.snapshots ?? ''}`} /></div>
@@ -482,7 +478,7 @@ function OverviewPage({ overview, topArticles, status, onOpenArticle, onNavigate
           <div className="section-heading"><div><h2>阅读最高的文章</h2></div><button className="text-action" onClick={() => onNavigate('articles')}>全部文章<ChevronRight size={15} /></button></div>
           <div className="wechat-content-list">{!topArticles.length && <div className="empty-small">暂无带阅读次数的已发表文章</div>}{topArticles.map(item => {
             const rankValue = item.reads;
-            return <button key={item.id} className="overview-article-row" onClick={() => onOpenArticle(item.id)}><span className="overview-article-rank">{rankValue?.toLocaleString('zh-CN') ?? '—'}<small>阅读量</small></span><span className="overview-article-copy"><strong>{item.title}</strong><small>{item.publishedAt ? formatDate(item.publishedAt) : '发布时间未知'} · {likes.label} {formatMetric(item[likes.field])} · 分享次数 {formatMetric(item.shares)} · 分享人数 {formatMetric(item.sharers)}</small></span><ChevronRight size={15} /></button>;
+            return <button key={item.id} className="overview-article-row" onClick={() => onOpenArticle(item.id)}><span className="overview-article-rank">{rankValue?.toLocaleString('zh-CN') ?? '—'}<small>阅读量</small></span><span className="overview-article-copy"><strong>{item.title}</strong><small>{item.publishedAt ? formatDate(item.publishedAt) : '发布时间未知'} · {likes.label} {formatMetric(item[likes.field])} · 分享 {formatMetric(item.shares)}</small></span><ChevronRight size={15} /></button>;
           })}</div>
         </section>
         <section className="content-section task-section">
@@ -1052,6 +1048,7 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
         {recentRuns.map(run => {
           const changes = Array.isArray(run.changes) ? run.changes : [];
           const open = expandedRunId === run.id;
+          const shareNote = shareCoverageNote(run);
           return <div className={`sync-run-block ${open ? 'is-open' : ''}`} key={run.id}>
             <button type="button" className="sync-run-row" onClick={() => setExpandedRunId(open ? null : run.id)} aria-expanded={open}>
               <span>{formatDate(run.capturedAt ?? run.createdAt)}</span>
@@ -1063,6 +1060,7 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
               <span className="sync-run-expand-col">{open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}</span>
             </button>
             {open ? <div className="sync-run-details">
+              {shareNote && <p className="settings-data-note">{shareNote}</p>}
               {changes.length ? <ul className="sync-change-list">{changes.map((change, index) => <li key={`${run.id}-${change.contentId || index}`}>
                 <div className="sync-change-title"><strong>{change.title || '未命名文章'}</strong><span>{change.action === 'inserted' ? '新增' : '更新'}</span></div>
                 <div className="sync-change-metrics">{(change.metrics || []).map(metric => <span key={`${change.contentId}-${metric.field}`}>{formatMetricChange(metric)}</span>)}</div>
@@ -2051,7 +2049,7 @@ function EvolutionMemoryPage({ notify, active = true }) {
                         <th>发布时间</th>
                         <th>阅读量</th>
                         <th>点赞次数</th>
-                        <th>分享次数</th>
+                        <th>分享</th>
                         <th>收藏次数</th>
                       </tr>
                     </thead>

@@ -233,11 +233,15 @@ test('HTTP API serves article data, overview, trend and detail', async () => {
     assert.equal(importedList.total, 1);
     assert.ok(importedItem);
     assert.equal(importedItem.reads, 321);
-    assert.deepEqual([importedItem.shares, importedItem.sharers], [12, 4]);
+    assert.equal(importedItem.shares, 12);
+    assert.deepEqual(Object.keys(importedItem).filter(key => key.startsWith('share')), ['shares']);
+    assert.deepEqual(importedList.summary.shares, { field: 'shares', label: '分享', value: 12, coverage: 1 });
     const importedDetail = await (await fetch(`${base}/api/wechat/articles/${importedItem.id}`)).json();
-    assert.deepEqual(importedDetail.history.map(point => [point.shares, point.sharers]), [[12, 4]]);
+    assert.deepEqual(importedDetail.history.map(point => point.shares), [12]);
+    assert.deepEqual(importedDetail.metrics.map(metric => metric.name), ['阅读次数', '阅读人数', '分享']);
     const after = await (await fetch(`${base}/api/overview`)).json();
-    assert.deepEqual([after.metrics.shares.value, after.metrics.sharers.value], [12, 4]);
+    assert.deepEqual(Object.keys(after.metrics).filter(key => key.startsWith('share')), ['shares']);
+    assert.deepEqual(after.metrics.shares, importedList.summary.shares);
   });
 });
 

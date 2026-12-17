@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, QrCode, RotateCw } from 'lucide-react';
+import { shareCoverageNote } from '../wechat-metrics.js';
 import { api, fetchBlobUrl, formatCount, formatInterval, formatWhen, Screen, Heading, Retry } from './ui.jsx';
 
 const COLLECT_PHASE = {
@@ -213,6 +214,7 @@ function RunList({ runs, onOpenArticle }) {
       {runs.length ? runs.map(run => {
         const changes = Array.isArray(run.changes) ? run.changes : [];
         const open = openRun === run.id;
+        const shareNote = shareCoverageNote(run);
         return <div className="app-run" key={run.id}>
           <button className="app-run-toggle" type="button" aria-expanded={open} onClick={() => setOpenRun(open ? '' : run.id)}>
             <strong>{run.status === 'succeeded' ? '采集完成' : run.status === 'partial' ? '部分完成' : run.status === 'failed' ? '采集失败' : '采集'}</strong>
@@ -220,6 +222,7 @@ function RunList({ runs, onOpenArticle }) {
             <ChevronDown size={17} />
           </button>
           {open ? <div className="app-run-changes">
+            {shareNote && <small>{shareNote}</small>}
             {changes.length ? changes.map((change, index) => {
               const line = [change.action === 'inserted' ? '新增' : '更新', ...(change.metrics || []).map(metric => {
                 if (metric.conflict) return metric.label + '冲突：' + metric.candidates.join(' / ') + '，未计入合计';

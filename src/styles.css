@@ -4225,7 +4225,7 @@ code {
 .data-article-head,
 .data-article-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.8fr) 88px repeat(3, 72px) 110px 28px;
+  grid-template-columns: minmax(0, 1.8fr) 88px repeat(2, 72px) 110px 28px;
   gap: 8px;
   align-items: center;
   padding: 0 14px;

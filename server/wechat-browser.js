@@ -474,6 +474,15 @@ export class WechatBrowserCollector {
         if (pageKey === pendingPageTransitionKey) break;
       }
       pendingPageTransitionKey = '';
+      if (extracted.pendingShares && !seenIdentities.has(pageKey) && (!pageType || pageType === 'published')) {
+        for (let retry = 0; retry < 2 && extracted.pendingShares; retry += 1) {
+          await this.page.waitForTimeout(400);
+          const refreshed = await this.evaluateStable(WECHAT_EXTRACTOR_SCRIPT, { attempts: 8 });
+          if (!refreshed.tables.some(table => table.rows.length)) continue;
+          extracted = refreshed;
+          pageKey = syncPageIdentity(extracted);
+        }
+      }
       const headers = extracted.tables.flatMap(table => table.headers ?? []);
       const inferredPageType = inferWechatPageType({ url: this.page.url(), title: extracted.title, headings: extracted.headings, tableHeaders: headers });
       const supportedPage = PAGE_TYPES.has(inferredPageType);

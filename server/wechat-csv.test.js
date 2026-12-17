@@ -42,7 +42,7 @@ test('WeChat CSV can limit imports to recent publication dates and keeps undated
   assert.equal(payload.undatedCount, 1);
 });
 
-test('文件导入按表头或单元格的明确单位区分分享，不把分项或比例当次数', () => {
+test('文件导入兼容多种分享表头，按篇只计一次，不计入分项或比例', () => {
   const payload = parseWechatCsv([
     '文章标题,分享（次）,分享转发人数,分享率,朋友圈分享次数,分享后阅读人数,转发,share_count,share_user,在看人数',
     '一篇文章,9,4,12%,6,55,,9,4,2',
@@ -52,9 +52,10 @@ test('文件导入按表头或单元格的明确单位区分分享，不把分�
   ].join('\n'));
   const rows = validateWechatSyncPayload(payload).items;
   assert.deepEqual(rows.map(row => row.metrics.map(({ value, unit }) => [value, unit])), [
-    [[9, '次'], [4, '人'], [2, '人']], [[0, '人'], [12, '次']], [[0, 'count']], [],
+    [[9, '次'], [2, '人']], [[12, '次']], [[0, 'count']], [],
   ]);
-  assert.deepEqual(rows[0].metrics.map(metric => metric.name), ['分享次数', '分享转发人数', '在看人数']);
+  assert.deepEqual(rows[0].metrics.map(metric => metric.name), ['分享次数', '在看人数']);
+  assert.deepEqual(rows.map(row => toArticleCard(row).shares), [9, 12, 0, null]);
 });
 
 test('统计日列只约束日数据，不覆盖同一行明确标注的累计分享', () => {
@@ -65,9 +66,9 @@ test('统计日列只约束日数据，不覆盖同一行明确标注的累计�
   ].join('\n');
   const { items } = validateWechatSyncPayload(parseWechatCsv(csv));
   assert.deepEqual(items.map(item => item.metrics.map(metric => metric.period)), [
-    ['day:2026-12-15', null, 'day:2026-12-15', null], ['unknown', null, 'unknown', null],
+    ['day:2026-12-15', null], ['unknown', null],
   ]);
-  assert.deepEqual(items.map(toArticleCard).map(card => [card.shares, card.sharers]), [[9, 4], [10, 7]]);
+  assert.deepEqual(items.map(toArticleCard).map(card => card.shares), [9, 10]);
 });
 
 test('WeChat export CSV rejects files without an article title column or rows', () => {
@@ -84,14 +85,15 @@ test('WeChat export CSV recognizes drafts and supports an explicit content type'
 test('WeChat export XLSX reads the first worksheet and shares CSV validation', () => {
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
-    ['文章标题', '发布时间', '阅读人数'],
-    ['文章甲', '2026-10-31', 18],
+    ['文章标题', '发布时间', '阅读人数', '分享', '分享人数'],
+    ['文章甲', '2026-10-31', 18, 0, 9],
   ]), '图文数据');
   const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
   const payload = parseWechatSpreadsheet(buffer, { fileName: 'official.xlsx', capturedAt: '2026-11-01T08:00:00Z' });
   assert.equal(payload.pageType, 'analytics');
   assert.equal(payload.items[0].title, '文章甲');
   assert.equal(payload.items[0].metrics[0].value, 18);
+  assert.equal(toArticleCard(payload.items[0]).shares, 0);
   assert.equal(validateWechatSyncPayload(payload).items.length, 1);
 });
 
