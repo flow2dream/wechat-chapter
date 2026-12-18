@@ -9,7 +9,7 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import './styles.css';
 import WechatAnalytics from './WechatAnalytics.jsx';
-import { metricColumn, shareCoverageNote } from './wechat-metrics.js';
+import { metricColumn, collectionCoverageNote } from './wechat-metrics.js';
 import { EditorialBoard } from './EditorialBoard.jsx';
 import { DecisionCenter } from './EvolutionDecisions.jsx';
 import { confirmOverride, FeatureEditor, GroupEvidence, PredictionActions, RecordWarning, RuleEvidence, RuleOptions, PredictionEvidence, predictionStatus, PredictionTarget, ReviewContext, SampleList } from './EvolutionEvidence.jsx';
@@ -272,6 +272,8 @@ function App({ onAuthChange } = {}) {
         if (previous.running && !running && previous.scheduled) {
           if (state.collection?.status === 'succeeded') {
             setToast(`自动采集完成：新增 ${state.collection.result?.insertedCount ?? 0}，更新 ${state.collection.result?.updatedCount ?? 0}`);
+          } else if (state.collection?.status === 'partial') {
+            setToast('自动采集部分完成，请查看采集记录');
           } else if (state.collection?.status === 'failed') {
             setToast(`自动采集失败：${state.collection.error || '未知错误'}`, 'error');
           }
@@ -351,9 +353,9 @@ function App({ onAuthChange } = {}) {
       await refreshData();
       const effectiveLimit = state.collection?.limit ?? limit;
       const effectiveDays = state.collection?.days ?? days;
-      const scopeLabel = effectiveLimit ? `最近 ${effectiveLimit} 篇` : effectiveDays ? `最近 ${effectiveDays} 天` : '全部历史';
+      const scopeLabel = pageType === 'analytics' ? '单篇分析' : effectiveLimit ? `最近 ${effectiveLimit} 篇` : effectiveDays ? `最近 ${effectiveDays} 天` : '全部历史';
       const caveat = [result.filteredOutCount ? `范围外 ${result.filteredOutCount} 篇` : '', result.undatedCount ? `${result.undatedCount} 条日期未知` : '', result.capped ? '已达到采集保护上限' : ''].filter(Boolean).join('；');
-      setToast(`已保存${scopeLabel}采集：${result.itemCount ?? 0} 篇，${result.pageCount ?? 1} 屏，新增 ${result.insertedCount ?? 0}，更新 ${result.updatedCount ?? 0}${caveat ? `；${caveat}` : ''}`);
+      setToast(`${result.status === 'partial' ? '部分完成，已保存' : '已保存'}${scopeLabel}采集：${result.itemCount ?? 0} 篇，${result.pageCount ?? 1} 屏，新增 ${result.insertedCount ?? 0}，更新 ${result.updatedCount ?? 0}${caveat ? `；${caveat}` : ''}`);
     } catch (error) { setWechatError(error.message); }
     finally { setWechatBusy(false); setWechatProgress(null); }
   };
@@ -466,6 +468,9 @@ function OverviewPage({ overview, topArticles, status, onOpenArticle, onNavigate
   const likes = metricColumn(metrics, 'likes', 'likers');
   return <>
     {empty ? <div className="empty-state overview-empty"><div className="empty-icon"><BookOpenText size={22} /></div><strong>还没有公众号数据</strong><span>{needsLogin ? '先完成采集扫码，再到「数据采集」拉取或导入；也可以直接导入后台导出的 CSV/XLSX。' : '采集扫码已就绪。去「数据采集」开始采集，或导入后台导出的 CSV/XLSX。'}</span><div className="empty-actions">{needsLogin ? <button className="button primary-button" onClick={() => onNavigate('admin')}><Globe2 size={15} />去扫码登录</button> : null}<button className={`button ${needsLogin ? 'secondary-button' : 'primary-button'}`} onClick={() => onNavigate('sync')}><Download size={15} />去数据采集</button></div></div> : <>
+      {runs.find(r => r.pageType === 'published')?.status === 'partial' && <div className="collection-warning" role="status">
+        近期发表记录采集不完整，缺失值不会记为零。 <button className="text-action" onClick={() => onNavigate('sync')}>查看采集记录</button>
+      </div>}
       <div className="metric-row">
         <StatCard label="已采集文章" value={overview?.publishedArticles ?? 0} note={`共 ${overview?.totalArticles ?? 0} 条记录，含后台草稿 ${overview?.draftArticles ?? 0}`} icon={BookOpenText} />
         <StatCard label="阅读次数" value={readValue?.value} note={`${coverage(readValue)}${people != null ? ` · 各篇人数合计 ${people.toLocaleString('zh-CN')}` : ''}`} icon={Eye} />
@@ -958,6 +963,8 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
   const [scheduleUnit, setScheduleUnit] = useState('minutes');
   const [scheduleDays, setScheduleDays] = useState(3);
   const [allDays, setAllDays] = useState(false);
+  const [tiered, setTiered] = useState(false);
+  useEffect(() => setTiered(Boolean(automation?.tiered)), [automation?.tiered]);
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [scheduleError, setScheduleError] = useState('');
   const [expandedRunId, setExpandedRunId] = useState(null);
@@ -995,7 +1002,7 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
     if (!validScheduleDays) { setScheduleError('采集天数需在 1 到 3650 之间'); return; }
     setSavingSchedule(true); setScheduleError('');
     try {
-      const saved = await onSaveSchedule({ intervalMinutes: totalMinutes, days: allDays ? null : Number(scheduleDays) });
+      const saved = await onSaveSchedule({ intervalMinutes: totalMinutes, tiered: tiered && !allDays, days: allDays ? null : Number(scheduleDays) });
       notify?.(`采集范围已改为${saved.days == null ? '全部历史' : `最近 ${saved.days} 天`} · 每 ${formatInterval(saved.intervalMinutes)}`);
     } catch (saveError) { setScheduleError(saveError.message); }
     finally { setSavingSchedule(false); }
@@ -1035,6 +1042,10 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
           <button className="button primary-button" onClick={() => onSync(pageTypeOption, rangeOptions)} disabled={!status.supported || busy || collectionRunning || savingSchedule || !loggedIn || invalidManualRange}>{busy ? <LoaderCircle size={14} className="spin" /> : <Download size={14} />}{hasArticles ? '更新数据' : '开始采集'}</button>
         </div>
       </div>
+      {!allDays && <label className="article-incomplete"><input type="checkbox" checked={tiered} onChange={e => setTiered(e.target.checked)} />分层定时采集（保存后生效）</label>}
+      {!allDays && tiered && <p className="settings-data-note">每轮采近 24 小时，每小时扩至 72 小时，每 6 小时扩至 7 天，每天扩至 30 天。按设定间隔检查，手动采集仍用天数。</p>}
+      {hasArticles && <div className="analysis-collect"><button className="text-action" disabled={!loggedIn || busy || collectionRunning} onClick={() => onSync('analytics', { days: null })}>补采单篇分析</button>
+        <span>微信内容分析当前列出的最多 10 篇 · 发表后 30 天内的阅读和收藏人数，单独展示截止日。</span></div>}
       {isFirstCollection && <p className="settings-data-note">首次采集会读取全部历史，保存的范围从下次开始生效。</p>}
       {!loggedIn && <div className="sync-login-hint"><CircleHelp size={14} /><span>需先扫码登录后再采集</span><button type="button" className="text-action" onClick={onOpenAdmin}>去扫码登录<ChevronRight size={14} /></button></div>}
     </section>
@@ -1042,13 +1053,14 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
     {error && !browserMissing && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{formatCollectError(error)}</span></div>}
     {(invalidManualRange || scheduleError) && <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{invalidManualRange ? '采集天数需为 1 到 3650 之间的整数' : scheduleError}</span></div>}
     {last?.error && !error && !browserMissing && <p className="settings-data-note">最近失败：{formatCollectError(last.error)}</p>}
+    {recentRuns[0]?.status === 'partial' && <div className="collection-warning" role="status">最近一轮部分完成。{collectionCoverageNote(recentRuns[0])}</div>}
     <div className="sync-page-body">
       {browserMissing ? <div className="empty-state"><div className="empty-icon"><CircleHelp size={19} /></div><strong>采集浏览器未安装</strong><span>请在本机运行 npx playwright install chromium 后重试，安装后即可查看采集记录。</span></div> : recentRuns.length ? <div className="sync-run-table">
         <div className="sync-run-head"><span>时间</span><span>页面</span><span>状态</span><span className="sync-run-metric">发现</span><span className="sync-run-metric">新增</span><span className="sync-run-metric" title="指标有变化的文章数">更新</span><span className="sync-run-expand-col" aria-hidden="true" /></div>
         {recentRuns.map(run => {
           const changes = Array.isArray(run.changes) ? run.changes : [];
           const open = expandedRunId === run.id;
-          const shareNote = shareCoverageNote(run);
+          const shareNote = collectionCoverageNote(run);
           return <div className={`sync-run-block ${open ? 'is-open' : ''}`} key={run.id}>
             <button type="button" className="sync-run-row" onClick={() => setExpandedRunId(open ? null : run.id)} aria-expanded={open}>
               <span>{formatDate(run.capturedAt ?? run.createdAt)}</span>
@@ -1061,7 +1073,7 @@ function SyncPage({ runs, status, progress, busy, error, hasArticles, onRefresh,
             </button>
             {open ? <div className="sync-run-details">
               {shareNote && <p className="settings-data-note">{shareNote}</p>}
-              {changes.length ? <ul className="sync-change-list">{changes.map((change, index) => <li key={`${run.id}-${change.contentId || index}`}>
+              {run.analysisTotal ? null : changes.length ? <ul className="sync-change-list">{changes.map((change, index) => <li key={`${run.id}-${change.contentId || index}`}>
                 <div className="sync-change-title"><strong>{change.title || '未命名文章'}</strong><span>{change.action === 'inserted' ? '新增' : '更新'}</span></div>
                 <div className="sync-change-metrics">{(change.metrics || []).map(metric => <span key={`${change.contentId}-${metric.field}`}>{formatMetricChange(metric)}</span>)}</div>
               </li>)}</ul> : <p className="settings-data-note">{(run.updatedCount || run.insertedCount) && !Object.prototype.hasOwnProperty.call(run, 'changes') ? '升级前的记录未保存明细，重新采集后可见。' : '本次没有文章指标变化（发现的文章已刷新采集时间）。'}</p>}

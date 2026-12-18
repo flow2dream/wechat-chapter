@@ -325,3 +325,18 @@ test('HTTP MCP endpoint lists and calls tools', async () => {
     assert.equal(data.items[0].reads, 1100);
   });
 });
+
+test('列表按首采时间托底，重采旧文不置顶，未确定时间的文章不进入近期口径', () => {
+  const now = Date.now();
+  const ago = n => new Date(now-n*60000).toISOString();
+  const old = Array.from({length:95},(_,i)=>({id:String(i),title:'旧文章'+i,pageType:'published',publishedAt:ago(200+i),lastSeenAt:ago(0),firstSeenAt:ago(100+i)}));
+  const undated = [{id:'PHP',firstSeenAt:ago(50)},{id:'Meta',firstSeenAt:ago(5)}].map(item=>({...item,title:item.id,pageType:'published',lastSeenAt:ago(0),metrics:[]}));
+  const store={wechatContentRecords:()=>old.concat(undated)};
+  const list=listWechatArticles(store,{pageType:'published',sort:'published'});
+  assert.equal(list.total,97);
+  assert.deepEqual(list.items.slice(0,2).map(c=>c.id),['Meta','PHP']);
+  assert.equal(list.items[0].publishedAt,null);
+  assert.equal(list.summary.undated,2);
+  assert.equal(listWechatArticles(store,{days:7}).total,95);
+  assert.equal(listWechatArticles(store,{offset:80}).items.length,17);
+});

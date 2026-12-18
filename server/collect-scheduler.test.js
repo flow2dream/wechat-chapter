@@ -162,3 +162,14 @@ test('scheduler can update collection days scope', async () => {
   assert.equal(collector.calls[0].days, 7);
   assert.throws(() => scheduler.setScope({ days: 0 }), /1 到 3650/);
 });
+
+test('保存了部分数据时，定时任务保留覆盖率且不会谎报成功或失败', async () => {
+  const collector = fakeCollector();
+  collector.waitForCollection = async () => ({status:'partial',saved:2,result:{coverage:{publishedAt:0}}});
+  const s=createCollectionScheduler({collector,save:async()=>{}, tiered:true});
+  const result=await s.run();
+  assert.equal(result.status,'partial');
+  assert.equal(result.coverage.publishedAt,0);
+  assert.equal(result.itemCount,2);
+  assert.equal(collector.calls[0].days,31);
+});

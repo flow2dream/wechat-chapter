@@ -7753,3 +7753,28 @@ code {
     -webkit-overflow-scrolling: touch;
   }
 }
+
+/* 采集质量：缺失、历史值和真实零值分开显示。 */
+.article-incomplete { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.article-incomplete input { accent-color: var(--green); }
+.data-article-number .metric-old, .article-detail-stats .collection-gap { display: block; font-size: 10px; font-weight: 500; }
+.articles-page .article-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.articles-page .article-toolbar .inline-search { flex: 1 1 210px; min-width: 0; }
+.articles-page .article-toolbar .sort-select { width: auto; max-width: 100%; }
+.articles-page .data-article-title small.collection-gap, .articles-page .collection-gap, .article-detail-stats .collection-gap,
+.data-article-number .metric-old, .sync-status.partial { color: #996117; }
+.collection-warning { padding: 8px 12px; margin: 6px 0; color: #86521a; font-size: 12px; background: #fff6e6; border-radius: 8px; }
+.articles-page .data-article-title small { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 1100px) {
+  .articles-page .data-article-row { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
+  .articles-page .data-article-title { grid-column: 1 / 4; grid-row: 1; padding: 0; }
+  .articles-page .data-article-row > svg { grid-column: 4; grid-row: 1; justify-self: end; }
+  .articles-page .data-article-row > [data-label] { display: flex; flex-direction: column; grid-column: auto; min-width: 0; }
+  .articles-page .data-article-date { max-width: 104px; }
+  .articles-page .data-article-title strong { white-space: normal; overflow-wrap: anywhere; }
+}
+@media (max-width: 680px) {
+  .articles-page .article-toolbar .inline-search { flex-basis: 100%; }
+}
+
+.analysis-collect { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; color:var(--muted); font-size:12px; margin-top:6px; }

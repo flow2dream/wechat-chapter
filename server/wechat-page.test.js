@@ -93,3 +93,13 @@ test('hidden persistent WeChat sessions stay authenticated and can be collected 
     authenticated: true,
   }), { status: 'loading', loggedIn: false });
 });
+
+test('发表记录按上海自然日解析星期、前天、跨年和周日', () => {
+  const ref = new Date('2026-01-01T16:32:00Z'); // 周五 00:32
+  assert.equal(parseWechatArticleDate('星期三 17:48',ref), '2025-12-31T09:48:00.000Z');
+  assert.equal(parseWechatArticleDate('周日 09:42',ref), '2025-12-28T01:42:00.000Z');
+  assert.equal(parseWechatArticleDate('前天 17:48',ref), '2025-12-31T09:48:00.000Z');
+  assert.equal(parseWechatArticleDate('星期五 17:48',ref), null);
+  assert.equal(parseWechatArticleDate('星期三 24:01',ref), null);
+  assert.equal(extractWechatArticleTitle(['星期三 17:48','已发表','周日更新公告']), '周日更新公告');
+});
