@@ -10,12 +10,12 @@ function normalizeHeader(value) {
   return String(value ?? '').replace(/[\s\uFEFF]/g, '').toLowerCase();
 }
 
-function parseDate(value) {
+function parseDate(value, capturedAt) {
   const text = String(value ?? '').trim();
-  if (!text) return null;
-  const normalized = text.replace(/[年月]/g, '-').replace(/日/g, '').replace(/[/.]/g, '-');
-  const date = new Date(normalized);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+  if (/T\d{2}:\d{2}.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)) {
+    return Number.isFinite(Date.parse(text)) ? new Date(text).toISOString() : null;
+  }
+  return parseWechatArticleDate(text.replace('T', ' '), new Date(capturedAt));
 }
 
 function statisticDay(value, capturedAt) {
@@ -54,8 +54,12 @@ export function parseWechatCsv(csvText, { fileName = '公众号导出.csv', capt
   const titleIndex = findColumn(headers, /^(文章标题|标题|内容名称|图文标题)$/);
   if (titleIndex < 0) throw new Error('CSV 中没有识别到“文章标题”列');
   const urlIndex = findColumn(headers, /^(文章链接|链接|url|原文链接)$/);
-  const dateIndex = findColumn(headers, /^(发布时间|发表时间|发送时间)$/);
-  const metricDateIndex = findColumn(headers, /^(统计日期|统计时间|数据日期|日期)$/);
+  let dateIndex = findColumn(headers, /^(发布|发表|群发|发送)(时间|日期)$/);
+  let metricDateIndex = findColumn(headers, /^(统计日期|统计时间|数据日期)$/);
+  if (metricDateIndex < 0) {
+    if (forcedPageType === 'published' && dateIndex < 0) dateIndex = findColumn(headers, /^(日期|时间)$/);
+    else metricDateIndex = findColumn(headers, /^日期$/);
+  }
   const authorIndex = findColumn(headers, /^作者$/);
   const summaryIndex = findColumn(headers, /^(摘要|文章摘要)$/);
   const metricIndexes = rawHeaders.flatMap((header, index) => inferWechatMetricName(header) ? [index] : []);
@@ -67,7 +71,7 @@ export function parseWechatCsv(csvText, { fileName = '公众号导出.csv', capt
   for (const row of records.slice(1)) {
     const title = String(row[titleIndex] ?? '').trim();
     if (!title) continue;
-    const publishedAt = parseDate(dateIndex >= 0 ? row[dateIndex] : '');
+    const publishedAt = parseDate(row[dateIndex], capturedAt);
     const metricDate = statisticDay(metricDateIndex >= 0 ? row[metricDateIndex] : '', capturedAt);
     const candidateUrl = safeArticleUrl(urlIndex >= 0 ? row[urlIndex] : '');
     const url = candidateUrl;

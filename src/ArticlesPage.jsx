@@ -3,16 +3,28 @@ import { ArrowUpRightFromSquare, BookOpenText, ChevronRight, CircleHelp, Downloa
 import { api } from './lib/web-api.js';
 import { formatDate } from './lib/format-date.js';
 import { useReadRequest } from './lib/read-request.js';
-import { metricColumn, metricLabels, metricTrend } from './wechat-metrics.js';
+import { coreFields, metricColumn, metricLabels, metricTrend } from './wechat-metrics.js';
 
 const number = value => value?.toLocaleString('zh-CN') ?? '—';
 const metricKey = item => [item.name, item.unit, item.period].join('|');
+
+function MetricCell({ item, field, label }) {
+  const other = field === 'likes' ? 'likers' : field === 'likers' ? 'likes' : null;
+  const fallback = other && item[field] == null && item[other] != null;
+  if (fallback) { field = other; label = metricLabels[other]; }
+  const old = item.historical?.includes(field);
+  const measured = formatDate(item.measuredAt?.[field]);
+  return <span className="data-article-number" data-label={label} title={measured ? label + ' · ' + measured : label}>
+    {number(item[field])}{fallback && (field === 'likers' ? ' 人' : ' 次')}{old && <small className="metric-old">历史</small>}
+  </span>;
+}
 
 export function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, onOpenArticle, onNavigate, onRefreshApp, notify, active = true }) {
   const PAGE_SIZE = 20;
   const [keyword, setKeyword] = useState(externalQuery ?? '');
   const [applied, setApplied] = useState((externalQuery ?? '').trim());
   const [sort, setSort] = useState('published');
+  const [incomplete, setIncomplete] = useState(false);
   const [page, setPage] = useState(1);
   const [result, setResult] = useState({ items: [], total: 0, summary: null });
   const [loading, setLoading] = useState(false);
@@ -36,6 +48,7 @@ export function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, o
     if (!task) return;
     if (!silent) { setLoading(true); setLoadError(''); }
     const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String((page - 1) * PAGE_SIZE), sort, pageType: 'published' });
+    if (incomplete) params.set('incomplete', '1');
     if (applied) params.set('q', applied);
     try {
       const data = await api(`/wechat/articles?${params.toString()}`, { signal: task.signal });
@@ -60,7 +73,7 @@ export function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, o
     if (!active) return;
     loadArticles();
     return request.cancel;
-  }, [active, applied, sort, page, refreshKey, request]);
+  }, [active, applied, incomplete, sort, page, refreshKey, request]);
   useEffect(() => {
     if (!active) return undefined;
     const timer = window.setInterval(() => {
@@ -68,7 +81,7 @@ export function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, o
       loadArticles({ silent: true });
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [applied, sort, page, busy, active]);
+  }, [applied, incomplete, sort, page, busy, active]);
   useEffect(() => {
     const wasBusy = busyRef.current;
     busyRef.current = Boolean(busy);
@@ -82,7 +95,9 @@ export function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, o
   const summary = result.summary;
   const byReaders = sort === 'readers';
   const column = byReaders ? '阅读人数' : '阅读次数';
-  const likes = metricColumn(summary, 'likes', 'likers');
+  const likes = ['likes','likers'].includes(sort) ? { field:sort, label:metricLabels[sort], ...summary?.[sort] }
+    : metricColumn(summary, 'likes', 'likers');
+  const historical = field => summary?.historical?.[field] ? '（含 ' + summary.historical[field] + ' 篇历史值）' : '';
   const refresh = async () => {
     if (!await loadArticles()) return;
     try { await onRefreshApp?.(); notify?.('文章列表已刷新'); }
@@ -91,13 +106,19 @@ export function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, o
 
   return <div className="wechat-page articles-page">
     {summary && summary.articles > 0 && <div className="article-summary-inline articles-summary-bar" aria-label="本筛选汇总">
-      <span>{summary.articles} 篇</span><span>阅读次数 {number(summary.reads?.value)}</span>
-      <span title="按篇相加，未跨文章去重">各篇阅读人数合计 {number(summary.readers?.value)}</span>
-      <span>{likes.label} {number(likes.value)}</span>
-      <span title="按篇合计分享箭头旁的数字">分享 {number(summary.shares?.value)}</span>
+      <span>{summary.articles} 篇</span><span>阅读次数 {number(summary.reads?.value)}{historical('reads')}</span>
+      <span title="按篇相加，未跨文章去重">各篇阅读人数合计 {number(summary.readers?.value)}{historical('readers')}</span>
+      <span>{likes.label} {number(likes.value)}{historical(likes.field)}</span>
+      {summary.likes?.coverage > 0 && summary.likers?.coverage > 0 && <span>{likes.field === 'likes'
+        ? '点赞人数 ' + number(summary.likers.value) + historical('likers')
+        : '点赞次数 ' + number(summary.likes.value) + historical('likes')}</span>}
+      <span title="按篇合计分享箭头旁的数字">分享 {number(summary.shares?.value)}{historical('shares')}</span>
+      {summary.undated > 0 && <span className="collection-gap">{summary.undated} 篇发布时间待确认，暂按首次采集时间排序</span>}
     </div>}
     <section className="wechat-content-section">
-      <div className="article-toolbar"><label className="inline-search"><Search size={15} /><input id="article-search" aria-label="搜索已采集文章" placeholder="搜索标题、摘要或作者" value={keyword} onChange={event => setKeyword(event.target.value)} /></label><select className="sort-select" aria-label="文章排序" value={sort} onChange={event => { setPage(1); setSort(event.target.value); }}><option value="published">按时间排序</option><option value="reads">按阅读次数排序</option><option value="readers">按阅读人数排序</option></select><div className="wechat-toolbar-actions collection-toolbar"><button className="button secondary-button" onClick={refresh} disabled={busy || loading}><RefreshCw size={14} />刷新</button><button className="button secondary-button" onClick={() => onNavigate?.('sync')}><Download size={14} />去采集</button></div></div>
+      <div className="article-toolbar"><label className="inline-search"><Search size={15} /><input id="article-search" aria-label="搜索已采集文章" placeholder="搜索标题、摘要或作者" value={keyword} onChange={event => setKeyword(event.target.value)} /></label><select className="sort-select" aria-label="文章排序" value={sort} onChange={event => { setPage(1); setSort(event.target.value); }}><option value="published">按发布时间排序</option><option value="firstSeen">按首次采集排序</option><option value="captured">按最近采集排序</option><option value="likers">按点赞人数排序</option><option value="likes">按点赞次数排序</option><option value="shares">按分享排序</option><option value="reads">按阅读次数排序</option><option value="readers">按阅读人数排序</option></select>
+        <label className="article-incomplete"><input type="checkbox" checked={incomplete} onChange={e => { setPage(1); setIncomplete(e.target.checked); }} />仅看待补采{summary?.incomplete > 0 && ' (' + summary.incomplete + ')'}</label>
+        <div className="wechat-toolbar-actions collection-toolbar"><button className="button secondary-button" onClick={refresh} disabled={busy || loading}><RefreshCw size={14} />刷新</button><button className="button secondary-button" onClick={() => onNavigate?.('sync')}><Download size={14} />去采集</button></div></div>
       {loadError && <p className="article-page-note" role="alert">文章加载失败：{loadError}</p>}
       {loading ? <div className="empty-state"><div className="empty-icon"><LoaderCircle size={19} className="spin" /></div><strong>正在读取文章…</strong></div> : result.items.length ? <>
         <div className="data-article-table" role="table" aria-label="文章列表">
@@ -111,17 +132,29 @@ export function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, o
           </div>
           <div className="data-article-body" role="rowgroup">
             {result.items.map(item => <button className="data-article-row" role="row" key={item.id} onClick={() => onOpenArticle(item.id)}>
-              <span className="data-article-title"><strong>{item.title || '无标题'}</strong><small>{item.author || '公众号'} · 采集于 {formatDate(item.lastSeenAt)}</small></span>
-              <span className="data-article-number" data-label={column}>{(byReaders ? item.readers : item.reads)?.toLocaleString('zh-CN') ?? '—'}</span>
-              <span className="data-article-number" data-label={likes.label}>{number(item[likes.field])}</span>
-              <span className="data-article-number" data-label="分享">{number(item.shares)}</span>
-              <span className="data-article-date" data-label="发布">{item.publishedAt ? formatDate(item.publishedAt) : '未知'}</span>
+              <span className="data-article-title"><strong>{item.title || '无标题'}</strong>
+                <small>{item.author || '公众号'} · {item.publishedAt ? '采集于 ' + formatDate(item.lastSeenAt) : '首次采集 ' + formatDate(item.firstSeenAt)}
+                  {['favorites', 'favoriters'].filter(id => item[id] != null).map(id => ' · ' + metricLabels[id] + ' ' + number(item[id]) + (item.historical?.includes(id) ? '（历史）' : ''))}
+                  {item.recommenders != null && ' · 在看 ' + number(item.recommenders) + (item.historical?.includes('recommenders') ? '（历史）' : '')}
+                  {item.commenters != null && ' · 留言 ' + number(item.commenters) + (item.historical?.includes('commenters') ? '（历史）' : '')}
+                </small>
+                {item[byReaders ? 'reads' : 'readers'] != null && <small>
+                  {byReaders ? '阅读次数 ' : '阅读人数 '}{number(item[byReaders ? 'reads' : 'readers'])}
+                  {item.historical?.includes(byReaders ? 'reads' : 'readers') && '（历史）'}
+                </small>}
+                {item.post30d && <small>发后 30 天内 · 截至 {item.post30d.through} · 阅读 {number(item.post30d.readers)} 人 · 收藏 {number(item.post30d.favoriters)} 人</small>}
+                {item.missing?.length > 0 && <small className="collection-gap">待补采 · {item.missing.map(key => coreFields[key]).join('、')}</small>}
+              </span>
+              <MetricCell item={item} field={byReaders ? 'readers' : 'reads'} label={column}/>
+              <MetricCell item={item} field={likes.field} label={likes.label}/>
+              <MetricCell item={item} field="shares" label="分享"/>
+              <span className="data-article-date" data-label="发布">{item.publishedAt ? formatDate(item.publishedAt) : '待确认'}</span>
               <ChevronRight size={15} aria-hidden="true" />
             </button>)}
           </div>
         </div>
         {result.total > PAGE_SIZE && <nav className="content-pagination" aria-label="文章分页"><span aria-live="polite">共 {result.total} 篇 · 第 {currentPage} / {totalPages} 页</span><div className="pagination-controls"><button className="button secondary-button" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>上一页</button>{pageNumbers.map((item, index) => <React.Fragment key={item}>{index > 0 && item - pageNumbers[index - 1] > 1 && <span className="pagination-ellipsis" aria-hidden="true">…</span>}<button className={`button pagination-number ${item === currentPage ? 'is-current' : ''}`} aria-current={item === currentPage ? 'page' : undefined} onClick={() => setPage(item)}>{item}</button></React.Fragment>)}<button className="button secondary-button" disabled={currentPage >= totalPages} onClick={() => setPage(currentPage + 1)}>下一页</button></div></nav>}
-      </> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>{applied ? '没有匹配的文章' : '还没有采集的文章'}</strong><span>{applied ? '试试其他关键词。' : '去「数据采集」拉取公众号文章，或导入后台导出的 CSV/XLSX。'}</span>{!applied && <button className="button primary-button" onClick={() => onNavigate?.('sync')}><Download size={14} />去数据采集</button>}</div>}
+      </> : <div className="empty-state"><div className="empty-icon"><BookOpenText size={18} /></div><strong>{incomplete ? '没有待补采的文章' : applied ? '没有匹配的文章' : '还没有采集的文章'}</strong><span>{incomplete ? '取消筛选可查看全部文章。' : applied ? '试试其他关键词。' : '去「数据采集」拉取公众号文章，或导入后台导出的 CSV/XLSX。'}</span>{!applied && !incomplete && <button className="button primary-button" onClick={() => onNavigate?.('sync')}><Download size={14} />去数据采集</button>}</div>}
     </section>
   </div>;
 }
@@ -168,17 +201,20 @@ export function ArticleDetailDrawer({ articleId, refreshKey, onClose, onOpenArti
   const article = detail?.article;
   const metrics = detail?.metrics ?? [];
   const history = detail?.history ?? [];
-  const fields = ['reads', 'readers', 'shares', 'likes', 'likers', 'favorites', 'favoriters']
+  const fields = ['reads', 'readers', 'shares', 'likes', 'likers', 'recommenders', 'commenters', 'favorites', 'favoriters']
     .filter(field => ['reads', 'readers', 'shares'].includes(field) || article?.[field] != null || history.some(point => point[field] != null));
   const label = field => field === 'reads' ? '阅读次数' : metricLabels[field];
   const articleUrl = article?.url && (() => { try { const url = new URL(article.url); return url.pathname === '/' ? '' : article.url; } catch { return ''; } })();
   return <div className="drawer-scrim" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}><aside className="workflow-drawer article-detail-drawer">
     <div className="drawer-heading"><div><h2>{article?.title || '文章详情'}</h2></div><button className="icon-button" aria-label="关闭" onClick={onClose}><X size={17} /></button></div>
     {loading ? <div className="empty-state"><div className="empty-icon"><LoaderCircle size={19} className="spin" /></div><strong>正在读取文章…</strong></div> : error ? <div className="wechat-error" role="alert"><CircleHelp size={15} /><span>{error}</span></div> : detail && <>
-      <div className="article-detail-meta"><span>{article.author || '公众号'}</span><i />{article.publishedAt ? <span>发布于 {formatDate(article.publishedAt)}</span> : <span>发布时间未知</span>}<i /><span>采集于 {formatDate(article.lastSeenAt)}</span></div>
+      <div className="article-detail-meta"><span>{article.author || '公众号'}</span><i />{article.publishedAt ? <span>发布于 {formatDate(article.publishedAt)}</span> : <span>发布时间待确认 · 首次采集 {formatDate(article.firstSeenAt)}</span>}<i /><span>采集于 {formatDate(article.lastSeenAt)}</span></div>
       {article.summary && <p className="article-detail-summary">{article.summary}</p>}
       <div className="article-detail-actions">{articleUrl && <button className="button secondary-button" onClick={() => onOpenArticle ? onOpenArticle(articleUrl) : window.open(articleUrl, '_blank', 'noopener')}><ArrowUpRightFromSquare size={14} />查看原文</button>}</div>
-      <div className="article-detail-stats">{fields.map(field => <div key={field}><span>{label(field)}</span><strong>{number(article[field])}</strong></div>)}</div>
+      <div className="article-detail-stats">{fields.map(field => <div key={field}><span>{label(field)}</span><strong>{number(article[field])}</strong>
+        {article.historical?.includes(field) && <small className="collection-gap">历史值 · {formatDate(article.measuredAt[field])}</small>}
+      </div>)}</div>
+      {article.post30d && <p className="settings-data-note">单篇分析 · 发表后 30 天内，截至 {article.post30d.through} · 阅读 {number(article.post30d.readers)} 人，收藏 {number(article.post30d.favoriters)} 人</p>}
       {history.length > 1 && <section className="article-history-chart">
         <div className="article-history-head"><strong>指标历史</strong><div className="segmented small">
           {fields.map(field => <button key={field} className={metric === field ? 'selected' : ''} onClick={() => setMetric(field)}>{label(field)}</button>)}
@@ -188,7 +224,7 @@ export function ArticleDetailDrawer({ articleId, refreshKey, onClose, onOpenArti
       <section className="article-detail-section">
         <div className="section-heading"><div><h2>全部采集指标</h2></div><span className="count-label">{metrics.length} 项</span></div>
         {metrics.length ? <div className="wechat-metrics-grid">{metrics.map(item => <div className="wechat-metric-cell" key={metricKey(item)}>
-          <span title={item.name}>{item.name}{item.period === 'unknown' ? ' · 周期未明' : item.period ? ` · ${item.period}` : ''}</span>
+          <span title={item.name}>{item.name}{item.period?.startsWith('post30d:') ? ' · 发后 30 天内，截至 ' + item.period.slice(8) : item.period === 'unknown' ? ' · 周期未明' : item.period ? ` · ${item.period}` : ''}</span>
           <strong>{item.conflict ? `冲突：${item.candidates.join(' / ')}` : number(item.value)}{item.unit && item.unit !== 'count' ? ` ${item.unit}` : ''}</strong>
           {item.measuredAt && <span>{formatDate(item.measuredAt)}</span>}
         </div>)}</div> : <p className="content-sort-note">这次采集没有读取到统计指标。</p>}

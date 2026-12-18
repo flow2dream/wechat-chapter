@@ -1,6 +1,6 @@
 // 定时采集：服务运行期间按固定间隔触发公众号后台采集。
 // 采集器本身负责登录态、翻页和保存；这里只负责调度、防重入和记录最近一次结果。
-import { normalizeCollectionDays, normalizeCollectionLimit } from './wechat/collection.mjs';
+import { normalizeCollectionDays, normalizeCollectionLimit, scheduledHours } from './wechat/collection.mjs';
 
 const DEFAULT_INTERVAL_MINUTES = 60;
 const DEFAULT_PAGE_TYPE = 'published';
@@ -23,6 +23,9 @@ export function createCollectionScheduler({
   now = () => new Date(),
   enabled = true,
   runOnStart = false,
+  tiered = false,
+  tierHistory = {},
+  saveTiers = null,
 } = {}) {
   if (!collector || typeof collector.startCollection !== 'function') {
     throw new Error('定时采集需要 collector.startCollection');
@@ -46,6 +49,7 @@ export function createCollectionScheduler({
       intervalMinutes: intervalMs ? intervalMs / 60_000 : 0,
       pageType,
       days: collectDays,
+      tiered,
       limit: collectLimit,
       running,
       lastRun,
@@ -73,21 +77,34 @@ export function createCollectionScheduler({
       const options = typeof resolveOptions === 'function'
         ? resolveOptions({ pageType, days: collectDays, limit: collectLimit })
         : { pageType, days: collectDays, limit: collectLimit };
+      if (tiered && pageType === 'published' && options.days != null && options.limit == null) {
+        options.hours = scheduledHours(tierHistory, now().getTime());
+        options.days = Math.ceil(options.hours / 24) + 1;
+      }
       await collector.startCollection({ ...options, save });
       const collection = typeof collector.waitForCollection === 'function'
         ? await collector.waitForCollection()
         : collector.snapshot?.().collection;
+      if (options.hours && ['succeeded', 'partial'].includes(collection?.status)) {
+        for (const horizon of [72, 168, 720]) {
+          if (horizon <= options.hours) tierHistory[horizon] = Date.parse(startedAt);
+        }
+        saveTiers?.(tierHistory);
+      }
       const result = remember({
         reason,
-        status: collection?.status === 'succeeded' ? 'succeeded' : 'failed',
+        status: ['succeeded', 'partial'].includes(collection?.status) ? collection.status : 'failed',
+        coverage: collection?.result?.coverage,
         startedAt,
         finishedAt: timestamp(now),
         itemCount: collection?.saved ?? collection?.items ?? 0,
         pageType: collection?.pageType ?? pageType,
-        error: collection?.status === 'succeeded' ? '' : (collection?.error || '采集未完成'),
+        error: ['succeeded', 'partial'].includes(collection?.status) ? '' : (collection?.error || '采集未完成'),
       });
       if (result.status === 'succeeded') {
         logger?.info?.('wechat', '定时采集完成', `${result.itemCount} 篇 · ${result.pageType}`);
+      } else if (result.status === 'partial') {
+        logger?.warn?.('wechat', '定时采集部分完成', JSON.stringify(result.coverage));
       } else {
         logger?.warn?.('wechat', '定时采集失败', result.error);
       }
@@ -134,6 +151,7 @@ export function createCollectionScheduler({
   }
 
   function setScope(scope = {}) {
+    if ('tiered' in scope) tiered = scope.tiered === true;
     if ('days' in scope) {
       collectDays = normalizeCollectionDays(scope.days);
     }

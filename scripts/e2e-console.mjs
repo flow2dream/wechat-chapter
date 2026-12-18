@@ -203,7 +203,7 @@ async function openConsole(browser, mobile) {
           if (++listLoads === 1) await new Promise(resolve => setTimeout(resolve, 5300));
         }
         if (mobile && args.offset === '20') await delayedPage;
-        return json(listWechatArticles(store, { ...args, query: args.q, requireReads: args.requireReads === '1' }));
+        return json(listWechatArticles(store, { ...args, query: args.q, requireReads: args.requireReads === '1', incomplete: args.incomplete === '1' }));
       case 'wechat/browser/status': return json(fixture?.status ?? {
         open: true, loggedIn: true, collection: { status: 'idle' }, automation: { intervalMinutes: 180, days: 14 },
       });
@@ -543,6 +543,24 @@ async function collectorChecks(browser) {
   const analytics = await collector.extractArticles('analytics', null);
   assert.equal(toArticleCard(analytics.items[0]).shares, 9);
   assert.equal(analytics.items[0].metrics.find(metric => metric.period === 'unknown').value, 2);
+  const batchArticle = (id, likes, shares) => '<div><a class="weui-desktop-mass-appmsg__title" href="https://mp.weixin.qq.com/s/batch' + id
+    + '">同批文章' + id + '</a><div>' + counter('view', 10 + id) + counter('like', likes) + counter('share', shares) + '</div></div>';
+  await page.setContent('<title>发表记录</title><style>i{display:inline-block;width:16px;height:16px}</style>'
+    + '<div class="publish_hover_content"><em class="weui-desktop-mass__time">2026年12月18日 11:07</em>'
+    + '<table hidden><tbody><tr><td>干扰日期</td><td>2026-12-12</td></tr></tbody></table>'
+    + batchArticle(1, 0, 2) + batchArticle(2, 3, 0) + '</div>'
+    + '<div class="publish_hover_content"><em class="weui-desktop-mass__time">2026-12-17 08:59</em>' + batchArticle(3, 4, 1) + '</div>');
+  const batches = await collector.extractArticles('published', null);
+  assert.deepEqual(batches.items.map(toArticleCard).map(c => [c.publishedAt, c.reads, c.likers, c.shares]), [
+    ['2026-12-18T03:07:00.000Z', 11, 0, 2], ['2026-12-18T03:07:00.000Z', 12, 3, 0], ['2026-12-17T00:59:00.000Z', 13, 4, 1],
+  ]);
+  for (const [type, title] of [['published', '发表记录'], ['analytics', '图文分析']]) {
+    await page.setContent('<title>' + title + '</title><table><thead><tr><th>文章标题</th><th>日期</th><th>阅读次数</th></tr></thead>'
+      + '<tbody><tr><td>日期对照测试</td><td>2026-12-17</td><td>10</td></tr></tbody></table>');
+    const { items: [row] } = await collector.extractArticles(type, null);
+    assert.equal(row.publishedAt, type === 'published' ? '2026-12-16T16:00:00.000Z' : null);
+    assert.equal(row.metrics[0].period, type === 'published' ? null : 'day:2026-12-17');
+  }
   await page.close();
   console.log('WeChat collector OK');
 }
@@ -573,6 +591,15 @@ async function webChecks(browser) {
   assert.deepEqual(await page.locator('.data-article-head span').filter({ hasText: '分享' }).allTextContents(), ['分享']);
   assert.deepEqual((await page.locator('.data-article-row [data-label="分享"]').allTextContents()).slice(0, 4), ['9', '7', '0', '—']);
   assert.equal(listLoads(), 1);
+  await check(page, '.data-article-row:nth-child(2)', '阅读人数 80');
+  const desktopSize = page.viewportSize();
+  for (const width of [390, 900]) {
+    await page.setViewportSize({ width, height: 844 });
+    for (const selector of ['.data-article-date', '[data-label="分享"]', '[data-label="点赞次数"]']) {
+      assert.ok(await page.locator('.data-article-row').first().locator(selector).isVisible(), selector + ' at ' + width);
+    }
+  }
+  await page.setViewportSize(desktopSize);
   await page.getByLabel('文章排序').selectOption('readers');
   await check(page, '.data-article-row:first-child', '示例文章第2篇');
   await page.getByLabel('文章排序').selectOption('reads');

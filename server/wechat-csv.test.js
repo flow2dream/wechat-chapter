@@ -103,3 +103,13 @@ test('daily imports require a statistics date rather than the publication date',
  const daily=parseWechatCsv('文章标题,统计日期,阅读次数\n文章甲,2026-11-01,12');
  assert.equal(daily.items[0].metrics[0].period,'day:2026-11-01');
 });
+
+test('导入用上海时间解析发表日，保留带时区的时间，单独的统计日期不充当发布日期', () => {
+  const csv = '文章标题,日期,阅读次数\n两篇之一,2026-12-18 00:05,12\n两篇之二,2026-12-18T03:07:00.000Z,0';
+  const { items } = parseWechatCsv(csv, { pageType: 'published' });
+  assert.deepEqual(items.map(i => i.publishedAt), ['2026-12-17T16:05:00.000Z', '2026-12-18T03:07:00.000Z']);
+  assert.equal(toArticleCard(items[1]).reads, 0);
+  const report = parseWechatCsv(csv, { pageType: 'analytics' }).items[0];
+  assert.equal(report.publishedAt, null);
+  assert.equal(report.metrics[0].period, 'day:2026-12-18');
+});

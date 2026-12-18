@@ -49,10 +49,10 @@ function navigateWechatCollectionDom({ pageType, attemptedLabels }, dom) {
   const targets = {
     published: ['发表记录', '已发表', '已发表内容', '群发记录', '已群发', '已发送'],
     drafts: ['草稿箱', '草稿列表', '草稿管理'],
-    analytics: ['图文分析', '内容分析', '图文数据', '数据分析'],
+    analytics: ['图文分析', '内容分析', '图文数据'],
   };
   const parents = pageType === 'analytics'
-    ? ['数据', '数据统计']
+    ? ['数据分析', '数据', '数据统计']
     : ['内容管理', '内容与互动', '内容'];
   const { clean, query } = dom;
   const safe = element => {

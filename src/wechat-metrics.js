@@ -3,7 +3,7 @@ import { inferWechatMetricName, metricDefinitions } from './wechat-metric-names.
 export { metricDefinitions };
 export const metricFields = Object.fromEntries(metricDefinitions.map(({ id, names }) => [id, names]));
 export const metricLabels = Object.fromEntries(metricDefinitions.map(({ id, label }) => [id, label]));
-const peopleFields = new Set(['readers', 'likers', 'favoriters']);
+const peopleFields = new Set(['readers', 'likers', 'favoriters', 'recommenders', 'commenters']);
 const fieldByName = new Map(metricDefinitions.flatMap(({ id, names }) => names.map(name => [name, id])));
 const cumulativePeriods = new Set(['total', '累计', '全部', 'lifetime', 'all']);
 const metricUnits = new Set(['count', '次', '个', '人', 'views']);
@@ -95,6 +95,18 @@ export function metricSummary(items, id) {
   return { value: values.length ? values.reduce((sum, value) => sum + value, 0) : null, coverage: values.length };
 }
 
+// 核心字段的判断只使用当次快照。阅读人数、收藏等有赖于后台提供相应列。
+export const coreFields = { publishedAt: '发布时间', reads: '阅读次数', likes: '点赞', shares: '分享' };
+export function collectionCoverageNote(run) {
+  if (run?.analysisTotal) return '单篇分析已匹配 ' + run.itemCount + '/' + run.analysisTotal + ' 篇。仅统计发表后 30 天内的数据，详见文章详情。';
+  if (!run?.coverage) return shareCoverageNote(run || {});
+  const details = Object.entries({ ...coreFields, readers: '阅读人数', favorites: '收藏', recommenders: '在看', commenters: '留言' })
+    .map(([key, label]) => label + ' ' + run.coverage[key] + '/' + run.itemCount);
+  return '本轮实测（篇） ' + details.join(' · ') + (run.capped ? ' · 已达到安全上限' : '')
+    + (run.stalled ? ' · 翻页未完成，请重试' : '')
+    + (run.recoveredDates ? ' · 补齐 ' + run.recoveredDates + ' 篇发布时间' : '');
+}
+
 export function shareCoverageNote(run) {
   if (!Number.isInteger(run.shareCoverage) || !run.itemCount) return '';
   const missing = run.itemCount - run.shareCoverage;
@@ -137,7 +149,8 @@ export function sortWechatContent(items, order) {
     } else if (order === 'title') {
       difference = String(a.title || '').localeCompare(String(b.title || ''), 'zh-CN');
     } else {
-      difference = newest(a, b, order === 'captured' ? 'lastSeenAt' : 'publishedAt');
+      difference = order === 'captured' ? newest(a, b, 'lastSeenAt')
+        : timestamp(b.publishedAt || b.firstSeenAt) - timestamp(a.publishedAt || a.firstSeenAt);
     }
     return difference || newest(a, b, 'lastSeenAt') || String(a.id || '').localeCompare(String(b.id || ''));
   });

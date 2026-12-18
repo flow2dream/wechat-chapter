@@ -2,7 +2,8 @@ import { aggregateWechatDays } from './wechat-daily.js';
 import { uniqueWechatMetrics } from './wechat/collection.mjs';
 import { shanghaiDay } from '../src/wechat-range.js';
 import { isWechatArticleTitle } from './wechat-content-filter.js';
-import { collectMetricChanges, latestMetricValue, normalizeMetricChanges, toEvolutionSnapshot } from './wechat-data.js';
+import { coreFields, metricDefinitions } from '../src/wechat-metrics.js';
+import { observedFields, collectMetricChanges, latestMetricValue, normalizeMetricChanges, toEvolutionSnapshot } from './wechat-data.js';
 import { matchSnapshot, snapshotOrderKey } from './evolution-evidence.js';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
@@ -155,6 +156,9 @@ function mergeWechatContent(previous, incoming) {
   const isNewer = !previous.capturedAt || incoming.capturedAt >= previous.capturedAt;
   for (const [key, value] of Object.entries(incoming)) {
     if (key === 'metrics' || key === 'capturedAt') continue;
+    // 微信导出文件有时仅含日期，上海零点不能覆盖同日已知的具体发表时刻。
+    if (key === 'publishedAt' && previous.publishedAt && (Date.parse(value) + 8 * 3600000) % 86400000 === 0
+      && shanghaiDay(previous.publishedAt) === shanghaiDay(value)) continue;
     if (value !== '' && value !== null && value !== undefined && (isNewer || next[key] === '' || next[key] === null || next[key] === undefined)) next[key] = value;
   }
   next.metrics = mergeWechatMetrics(previous.metrics, incoming.metrics, previous.capturedAt, incoming.capturedAt);
@@ -770,7 +774,7 @@ export const store = {
     }
     return result;
   },
-  saveWechatSync(normalizedPayload, runId, { audit = false } = {}) {
+  saveWechatSync(normalizedPayload, runId, { audit = false, browser = false, capped = false, stalled = false, analysisTotal = 0 } = {}) {
     const createdAt = new Date().toISOString();
     const run = {
       id: runId,
@@ -848,6 +852,10 @@ export const store = {
           url: item.url,
           publishedAt: item.publishedAt,
           metrics: item.metrics,
+          ...(pageType === 'published' && {
+            observed: observedFields(item),
+            observedMetrics: metricDefinitions.filter(({ id }) => latestMetricValue(item.metrics, id) !== null).map(({id}) => id),
+          }),
           sourceUrl: normalizedPayload.sourceUrl,
           pageType: normalizedPayload.pageType,
           sourcePageTitle: normalizedPayload.sourcePageTitle,
@@ -895,17 +903,39 @@ export const store = {
           run.itemCount -= 1;
           saved.get(id).data = data;
         } else saved.set(id, { previous: previousPairs.get(id) ?? existing?.data, data });
-        if (pageType === 'published') saved.get(id).hasShare = latestMetricValue(snapshotData.metrics, 'shares') !== null;
+        if (pageType === 'published') saved.get(id).observed = observedFields(snapshotData);
       }
-      if (pageType === 'published') run.shareCoverage = [...saved.values()].filter(record => record.hasShare).length;
+      if (pageType === 'published') {
+        const observations = [...saved.values()].map(row => row.observed);
+        run.coverage = Object.fromEntries(Object.keys(observedFields({})).map(key =>
+          [key, observations.filter(fields => fields[key]).length]));
+        run.shareCoverage = run.coverage.shares;
+        run.undatedCount = run.itemCount - run.coverage.publishedAt;
+        run.recoveredDates = 0;
+        if (capped) run.capped = true;
+        if (stalled) run.stalled = true;
+        const required = browser ? Object.keys(coreFields) : ['publishedAt'];
+        if (stalled || capped || required.some(key => run.coverage[key] < run.itemCount)
+          || observations.some(o => !o.reads && !o.readers && !o.likes && !o.shares && !o.favorites && !o.recommenders && !o.commenters)) {
+          run.status = 'partial';
+        }
+      }
+      if (pageType === 'analytics' && analysisTotal) {
+        run.analysisTotal = analysisTotal;
+        if (run.itemCount < analysisTotal || normalizedPayload.items.some(item => item.metrics.length < 2)) run.status = 'partial';
+      }
       refreshPublicationPairs(accountId);
       // 整批落库后才对比列表所见的前后值。旧库较新的读数也可能来自无链接行。
       const currentPairs = pairedArticles(accountId);
       for (const [contentId, { previous, data }] of saved) {
         const current = currentPairs.get(contentId) ?? data;
+        if (pageType === 'published' && previous && !previous.publishedAt && current.publishedAt) run.recoveredDates++;
         const metrics = collectMetricChanges(previous?.metrics, current.metrics);
         if (!previous) run.insertedCount += 1;
-        else if (metrics.length) run.updatedCount += 1;
+        else if (metrics.length || (analysisTotal && current.metrics.some(metric => metric.period?.startsWith('post30d:')
+          && !previous.metrics?.some(old => old.name === metric.name && old.period === metric.period && old.value === metric.value)))) {
+          run.updatedCount += 1;
+        }
         if (metrics.length && run.changes.length < MAX_RUN_CHANGES) {
           run.changes.push({ action: previous ? 'updated' : 'inserted', contentId,
             title: current.title || '', url: current.url || '', metrics });

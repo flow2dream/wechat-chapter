@@ -1,5 +1,5 @@
 // 公众号文章数据查询：网页、MCP 和导出共用同一套读取与统计口径。
-import { isShareMetric, metricDefinitions, metricSample, metricValue as latestMetricValue, shareConflict } from '../src/wechat-metrics.js';
+import { coreFields, isShareMetric, metricDefinitions, metricSample, metricValue as latestMetricValue, shareConflict } from '../src/wechat-metrics.js';
 import { uniqueWechatMetrics } from './wechat/collection.mjs';
 import { publicationCutoff, readingPoints, readingRange, readingRangeSummary } from '../src/wechat-range.js';
 export { metricFields, metricValue as latestMetricValue } from '../src/wechat-metrics.js';
@@ -51,10 +51,36 @@ function sum(values) {
   return values.length ? values.reduce((total, value) => total + value, 0) : null;
 }
 
+export function observedFields({ publishedAt, metrics }) {
+  const fields = articleMetrics(metrics);
+  return {
+    publishedAt: Number.isFinite(Date.parse(publishedAt)), reads: fields.reads != null,
+    likes: (fields.likers ?? fields.likes) != null, shares: fields.shares != null,
+    readers: fields.readers != null, favorites: (fields.favoriters ?? fields.favorites) != null,
+    recommenders: fields.recommenders != null, commenters: fields.commenters != null,
+  };
+}
+
 export function toArticleCard(record) {
   const metrics = Array.isArray(record.metrics) ? uniqueWechatMetrics(record.metrics) : [];
+  const measuredAt = {};
+  const historical = [];
+  for (const { id } of metricDefinitions) {
+    const sample = metricSample(metrics, id);
+    if (!sample) continue;
+    measuredAt[id] = sample.measuredAt || null;
+    // 每篇记录的最后一轮测量可能早于整批提交，不能用写库时间判断新旧。
+    if (record.observedMetrics ? !record.observedMetrics.includes(id)
+      : sample.measuredAt && Date.parse(sample.measuredAt) < Date.parse(record.capturedAt) - 300000) historical.push(id);
+  }
+  const observed = record.observed ?? observedFields(record);
+  const missing = Object.keys(coreFields).filter(key => !observed[key]);
+  const reports = metrics.filter(m => /^post30d:\d{4}-\d{2}-\d{2}$/.test(m.period)).sort((a,b) => b.period.localeCompare(a.period));
+  const latestReport = reports.filter(m => m.period === reports[0].period).map(m => ({ ...m, period: null }));
+  const post30d = reports.length ? { through: reports[0].period.slice(8),
+    readers: latestMetricValue(latestReport, 'readers'), favoriters: latestMetricValue(latestReport, 'favoriters') } : null;
   return {
-    id: record.id,
+    id: record.id, measuredAt, historical, missing, post30d,
     accountId: record.accountId ?? '',
     pageType: record.pageType ?? '',
     title: record.title ?? '',
@@ -90,14 +116,18 @@ const sorters = {
     || timeValue(right.publishedAt) - timeValue(left.publishedAt),
   title: (left, right) => String(left.title).localeCompare(String(right.title), 'zh-CN')
     || String(right.id).localeCompare(String(left.id)),
-  // 无发布时间的沉底；同日再按采集时间，避免刷新后顺序乱跳。
-  published: (left, right) => timeValue(right.publishedAt) - timeValue(left.publishedAt)
-    || timeValue(right.lastSeenAt) - timeValue(left.lastSeenAt),
+  // 仅列表排序回退到首次发现时间。时间窗和进化记忆仍然只认真实发布时间。
+  published: (left, right) => timeValue(right.publishedAt || right.firstSeenAt) - timeValue(left.publishedAt || left.firstSeenAt)
+    || timeValue(right.firstSeenAt) - timeValue(left.firstSeenAt),
+  firstSeen: (left, right) => timeValue(right.firstSeenAt) - timeValue(left.firstSeenAt),
+  likers: (left, right) => (right.likers ?? -1) - (left.likers ?? -1),
+  likes: (left, right) => (right.likes ?? -1) - (left.likes ?? -1),
+  shares: (left, right) => (right.shares ?? -1) - (left.shares ?? -1),
   captured: (left, right) => timeValue(right.lastSeenAt) - timeValue(left.lastSeenAt)
     || timeValue(right.publishedAt) - timeValue(left.publishedAt),
 };
 
-export function listWechatArticles(store, { query = '', pageType = '', accountId = '', sort = 'published', minReads = 0, requireReads = false, limit = 20, offset = 0, days = 0 } = {}) {
+export function listWechatArticles(store, { query = '', pageType = '', accountId = '', sort = 'published', minReads = 0, requireReads = false, incomplete = false, limit = 20, offset = 0, days = 0 } = {}) {
   const records = store.wechatContentRecords({
     accountId: String(accountId ?? '').slice(0, 128),
     pageType: ['published', 'drafts', 'analytics'].includes(pageType) ? pageType : '',
@@ -111,6 +141,7 @@ export function listWechatArticles(store, { query = '', pageType = '', accountId
     const time = timeValue(record.publishedAt);
     if (since !== null && (time < since || time > now)) continue;
     const card = toArticleCard(record);
+    if (incomplete && !card.missing.length) continue;
     if ((requireReads || minReads > 0) && (card.reads === null || card.reads < minReads)) continue;
     filtered.push(card);
   }
@@ -127,6 +158,9 @@ export function listWechatArticles(store, { query = '', pageType = '', accountId
     sort: order,
     summary: {
       articles: filtered.length,
+      incomplete: published.filter(card => card.missing.length).length,
+      undated: published.filter(card => !card.publishedAt).length,
+      historical: Object.fromEntries(metricDefinitions.map(({id}) => [id, published.filter(c => c.historical.includes(id)).length])),
       publishedArticles: published.length,
       ...summarizeCards(published),
     },

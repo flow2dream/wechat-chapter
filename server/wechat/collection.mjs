@@ -57,21 +57,27 @@ export function hasExistingWechatContent(store, pageType = '') {
   return store.wechatContents({ pageType: type, limit: 1 }).length > 0;
 }
 
-export function filterWechatItemsByDays(items, days, capturedAt = new Date().toISOString()) {
+// 越旧的文章更新越慢。精确到小时的截止点独立于用户手动选择的自然日。
+export function scheduledHours(previous = {}, now = Date.now()) {
+  for (const [hours, interval] of [[720, 24], [168, 6], [72, 1]]) {
+    if (!previous[hours] || now - previous[hours] >= interval * 3600000) return hours;
+  }
+  return 24;
+}
+
+export function filterWechatItemsByDays(items, days, capturedAt = new Date().toISOString(), { knownDate, hours } = {}) {
   const range = normalizeCollectionDays(days);
-  if (range === null) return { items, filteredOutCount: 0, undatedCount: 0 };
+  if (range === null) return { items, filteredOutCount: 0, undatedCount: items.filter(item => !Number.isFinite(Date.parse(item.publishedAt))).length };
   const capturedTime = Date.parse(capturedAt);
   if (!Number.isFinite(capturedTime)) throw new Error('采集时间无效');
-  const cutoff = publicationCutoff(range, capturedTime);
+  const cutoff = hours ? capturedTime - hours * 3600000 : publicationCutoff(range, capturedTime);
   const filtered = [];
   let filteredOutCount = 0;
   let undatedCount = 0;
   for (const item of items) {
-    const publishedTime = Date.parse(item.publishedAt ?? '');
-    if (!Number.isFinite(publishedTime)) {
-      undatedCount += 1;
-      filtered.push(item);
-    } else if (publishedTime >= cutoff) {
+    const publishedTime = Date.parse(item.publishedAt || knownDate?.(item) || '');
+    if (!Number.isFinite(publishedTime) || publishedTime >= cutoff) {
+      if (!Number.isFinite(Date.parse(item.publishedAt))) undatedCount += 1;
       filtered.push(item);
     } else {
       filteredOutCount += 1;

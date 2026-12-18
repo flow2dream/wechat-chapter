@@ -100,7 +100,8 @@ export const mcpTools = [
       properties: {
         query: { type: 'string', description: '标题、摘要或作者关键词' },
         pageType: { type: 'string', enum: ['published', 'drafts', 'analytics'], description: '内容类型：已发表、草稿箱、数据分析；不填则全部' },
-        sort: { type: 'string', enum: ['reads', 'readers', 'published', 'captured', 'title'], default: 'published', description: '可按阅读次数、阅读人数、发布时间、采集时间或标题排序，默认最近发表' },
+        sort: { type: 'string', enum: ['reads', 'readers', 'published', 'firstSeen', 'captured', 'likers', 'likes', 'shares', 'title'], default: 'published', description: '按阅读、发表、首采、最近采集、点赞人数、点赞次数、分享或标题排序；缺发表时间仅排序时按首采时间' },
+        incomplete: { type: 'boolean', description: '仅显示本轮缺少核心字段的文章' },
         minReads: { type: 'integer', minimum: 0, description: '按阅读次数筛选，0 表示不限。阅读人数单独统计。' },
         limit: { type: 'integer', minimum: 1, maximum: 200, default: 20, description: '每页条数' },
         offset: { type: 'integer', minimum: 0, default: 0, description: '偏移量' },
@@ -112,10 +113,11 @@ export const mcpTools = [
       const params = new URLSearchParams({
         limit: String(clamp(args.limit, 1, 200, 20)),
         offset: String(clamp(args.offset, 0, 1_000_000, 0)),
-        sort: ['reads', 'readers', 'published', 'captured', 'title'].includes(args.sort) ? args.sort : 'published',
+        sort: ['reads', 'readers', 'published', 'firstSeen', 'captured', 'likers', 'likes', 'shares', 'title'].includes(args.sort) ? args.sort : 'published',
       });
       if (args.query) params.set('q', String(args.query).slice(0, 200));
       if (args.pageType) params.set('pageType', String(args.pageType));
+      if (args.incomplete) params.set('incomplete', '1');
       if (Number(args.minReads) > 0) params.set('minReads', String(clamp(args.minReads, 0, 1_000_000_000, 0)));
       if (Number(args.days) > 0) params.set('days', String(clamp(args.days, 0, 3650, 0)));
       return okText(await request('GET', `/api/wechat/articles?${params.toString()}`));

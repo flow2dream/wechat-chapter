@@ -4,7 +4,7 @@ export { inferWechatMetricName } from '../../src/wechat-metric-names.js';
 // 公众号后台按中国时区展示「今天 / 昨天 / 09月23日」；容器可能是 UTC，解析相对日期时固定用上海时区。
 const WECHAT_TIME_ZONE = 'Asia/Shanghai';
 const calendarDatePattern = /^(?:(?:20\d{2})[-/.年])?\d{1,2}[-/.月]\d{1,2}日?(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$/;
-const relativeDatePattern = /^(今天|昨天)(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/;
+const relativeDatePattern = /^(今天|昨天|前天|(?:星期|周)[一二三四五六日天])(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/;
 const dateValuePattern = /(?:(20\d{2})[-/.年])?(\d{1,2})[-/.月](\d{1,2})日?(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/;
 const statusPattern = /^(?:已发表|已群发|已发送|已发布|发布成功|群发成功|草稿|发布失败|审核中|待发布)$/;
 const genericLinePattern = /^(?:全部|文章|图文|置顶|搜索|编辑|预览|数据统计|内容管理|文章管理|账号设置|公众号内容|公众号后台|关于腾讯|规则中心|腾讯客服|收起|展开|关闭|删除|复制|更多|查看|发表了\s*\d+\s*次文章)$/;
@@ -62,7 +62,11 @@ export function parseWechatArticleDate(value, referenceDate = new Date()) {
   if (relative) {
     const [, which, hourText, minuteText, secondText] = relative;
     const now = shanghaiParts(reference);
-    const baseMs = Date.UTC(now.year, now.month - 1, now.day) - (which === '昨天' ? 86400000 : 0);
+    const today = Date.UTC(now.year, now.month - 1, now.day);
+    const weekday = '日一二三四五六'.indexOf(which.at(-1) === '天' ? '日' : which.at(-1));
+    const relativeDays = { 今天: 0, 昨天: 1, 前天: 2 };
+    const daysAgo = relativeDays[which] ?? (new Date(today).getUTCDay() - weekday + 7) % 7;
+    const baseMs = today - daysAgo * 86400000;
     const base = new Date(baseMs);
     // 用 UTC 年月日承载“上海日历日”的加减结果，再填时分。
     const year = base.getUTCFullYear();
@@ -72,7 +76,10 @@ export function parseWechatArticleDate(value, referenceDate = new Date()) {
     const minute = minuteText === undefined ? 0 : Number(minuteText);
     const second = secondText === undefined ? 0 : Number(secondText);
     if (hour > 23 || minute > 59 || second > 59) return null;
-    return shanghaiWallTimeToIso(year, month, day, hour, minute, second);
+    const instant = shanghaiWallTimeToIso(year, month, day, hour, minute, second);
+    // 同名星期且时刻还在未来时无法判断是哪周，不推测发表时间。
+    if (!(which in relativeDays) && Date.parse(instant) > reference.getTime()) return null;
+    return instant;
   }
 
   const match = text.match(dateValuePattern);
@@ -113,6 +120,7 @@ export function parseWechatArticleDate(value, referenceDate = new Date()) {
 export function extractWechatArticleTitle(lines = []) {
   for (const value of lines) {
     const line = String(value ?? '').replace(/\s+/g, ' ').trim();
+    if (isWechatDateLabel(line)) continue;
     const title = line
       .replace(/^(?:今天|昨天)(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?\s*/, '')
       .replace(/^(?:(?:20\d{2}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?)(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?\s*/, '')

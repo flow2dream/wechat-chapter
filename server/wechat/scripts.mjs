@@ -12,11 +12,28 @@ function extractWechatPage({ inferWechatMetricName, parseWechatCardMetric, isSha
   };
   const clean = value => String(value || '').replace(/\s+/g, ' ').trim().slice(0, 1000);
   const cleanLines = value => String(value || '').split(/\n+/).map(line => line.replace(/[ \t]+/g, ' ').trim()).filter(Boolean).slice(0, 50);
+  // 发表记录的时间在整批图文的外层，内部可能有隐藏表格。只向下传本批时间，
+  // 指标仍在各篇卡片内读取，避免同一批次多篇文章的计数串到一起。
+  const publicationTimes = new WeakMap();
+  const batchSelector = '.publish_hover_content,.weui-desktop-mass__content';
+  const articleSelector = 'a[href^="https://mp.weixin.qq.com/s/"],a[href^="https://mp.weixin.qq.com/s?"]';
+  const publicationTime = link => {
+    const batch = link.closest(batchSelector);
+    if (!batch) return '';
+    if (!publicationTimes.has(batch)) {
+      const times = [...batch.querySelectorAll('.weui-desktop-mass__time')]
+        .filter(node => visible(node) && node.closest(batchSelector) === batch);
+      publicationTimes.set(batch, times.length === 1 ? clean(times[0].innerText) : '');
+    }
+    return publicationTimes.get(batch);
+  };
+  const readLink = link => ({ text: clean(link.innerText), href: link.href,
+    publicationTime: link.matches(articleSelector) ? publicationTime(link) : '' });
   const tables = [...document.querySelectorAll('table')].filter(visible).slice(0, 10).map(table => {
     const headers = [...table.querySelectorAll('thead th')].filter(visible).map(cell => clean(cell.innerText));
     const rows = [...table.querySelectorAll('tbody tr')].filter(visible).slice(0, 200).map(row => {
       const cells = [...row.querySelectorAll('th,td')].filter(visible);
-      const links = [...row.querySelectorAll('a[href]')].filter(visible).map(link => ({ text: clean(link.innerText), href: link.href }));
+      const links = [...row.querySelectorAll('a[href]')].filter(visible).map(readLink);
       return {
         cells: cells.map(cell => clean(cell.innerText)),
         links,
@@ -29,7 +46,7 @@ function extractWechatPage({ inferWechatMetricName, parseWechatCardMetric, isSha
     const headers = [...grid.querySelectorAll('[role="columnheader"]')].filter(visible).map(cell => clean(cell.innerText));
     const rows = [...grid.querySelectorAll('[role="row"]')].filter(row => visible(row) && !row.querySelector('[role="columnheader"]')).slice(0, 200).map(row => {
       const cells = [...row.querySelectorAll('[role="gridcell"],[role="cell"]')].filter(visible);
-      const links = [...row.querySelectorAll('a[href]')].filter(visible).map(link => ({ text: clean(link.innerText), href: link.href }));
+      const links = [...row.querySelectorAll('a[href]')].filter(visible).map(readLink);
       return { cells: cells.length ? cells.map(cell => clean(cell.innerText)) : clean(row.innerText).split(/\n+/), links, rowId: clean(row.getAttribute('data-id') || row.getAttribute('data-row-key') || row.id) };
     }).filter(row => row.cells.some(Boolean));
     return { headers, rows };
@@ -118,17 +135,17 @@ function extractWechatPage({ inferWechatMetricName, parseWechatCardMetric, isSha
   const cards = [...document.querySelectorAll('article,li,[role="listitem"],[class*="list-item"],[class*="item-row"],[class*="content-item"],[class*="published-item"],[class*="draft-item"]')]
     .filter(card => visible(card) && !card.closest('table,[role="grid"],[role="table"]')).slice(0, 500).map(card => {
       const text = cleanLines(card.innerText);
-      const links = [...card.querySelectorAll('a[href]')].filter(visible).map(link => ({ text: clean(link.innerText), href: link.href }));
+      const links = [...card.querySelectorAll('a[href]')].filter(visible).map(readLink);
       return { headers: [], rows: [{ cells: text, links, metricHints: readMetricHints(card), rowId: clean(card.getAttribute('data-media-id') || card.getAttribute('data-id') || card.id) }] };
     }).filter(card => {
       const row = card.rows[0];
       return row.cells.some(Boolean) && (row.links.some(link => /^https:\/\/mp\.weixin\.qq\.com\/s(?:\/|\?)/.test(link.href)) || row.rowId || row.metricHints.length || /阅读(?:人数|次数)|分享(?:人数|次数)|收藏|点赞|在看/.test(row.cells.join(' ')));
     });
-  const dateLike = line => /^(?:今天|昨天)(?:[ ]+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)?$|^(?:(?:20[0-9]{2})[-/.年])?[0-9]{1,2}[-/.月][0-9]{1,2}日?(?:[ ]+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)?$/.test(line);
+  const dateLike = line => /^(?:今天|昨天|前天|(?:星期|周)[一二三四五六日天])(?:[ ]+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)?$|^(?:(?:20[0-9]{2})[-/.年])?[0-9]{1,2}[-/.月][0-9]{1,2}日?(?:[ ]+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)?$/.test(line);
   const statusLike = line => /^(已发表|已群发|已发送|已发布|发布成功|群发成功|草稿|发布失败|审核中|待发布)$/.test(line);
-  const dateToken = line => String(line || '').match(/^(?:今天|昨天)(?:[ ]+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)?$|^(?:20[0-9]{2}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?|[0-9]{1,2}月[0-9]{1,2}日)(?:[ ]+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)?$/)?.[0] || '';
+  const dateToken = line => String(line || '').match(/^(?:今天|昨天|前天|(?:星期|周)[一二三四五六日天])(?:[ ]+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)?$|^(?:20[0-9]{2}[-/.年][0-9]{1,2}[-/.月][0-9]{1,2}日?|[0-9]{1,2}月[0-9]{1,2}日)(?:[ ]+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)?$/)?.[0] || '';
   const candidateTitle = lines => lines.map(line => line
-    .replace(/^(?:今天|昨天)(?:[ ]+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)?[ ]*/, '')
+    .replace(/^(?:今天|昨天|前天|(?:星期|周)[一二三四五六日天])(?:[ ]+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)?[ ]*/, '')
     .replace(/^(?:(?:20[0-9]{2}[-/.年])?[0-9]{1,2}[-/.月][0-9]{1,2}日?)(?:[ ]+[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?)?[ ]*/, '')
     .replace(/^(已发表|已群发|已发送|已发布|草稿)[ ]*/, '')
     .trim()).find(line => line.length >= 2 && line.length <= 200 && !dateLike(line) && !statusLike(line)
@@ -139,7 +156,8 @@ function extractWechatPage({ inferWechatMetricName, parseWechatCardMetric, isSha
       && !/(copyright|all rights reserved|版权所有|关于腾讯|服务协议|规则中心|腾讯客服|侵权投诉|反馈官号|上传日志)/i.test(line)
       ) || '';
   const genericCandidates = [...document.querySelectorAll('div')].filter(visible).slice(0, 2500).map(element => {
-    if (element.closest('table,[role="grid"],[role="table"]') || element.querySelector('table,[role="grid"],[role="table"]')) return null;
+    if (element.closest('table,[role="grid"],[role="table"]')) return null;
+    if ([...element.querySelectorAll('table,[role="grid"],[role="table"]')].some(visible)) return null;
     const lines = cleanLines(element.innerText);
     if (!lines.length || lines.length > 30) return null;
     const title = candidateTitle(lines);
@@ -147,7 +165,7 @@ function extractWechatPage({ inferWechatMetricName, parseWechatCardMetric, isSha
     if (dateLabels.length > 1) return null;
     const dateLabel = dateLabels[0] || '';
     const hasStatus = lines.some(line => statusLike(line) || line.split(' ').some(statusLike));
-    const links = [...element.querySelectorAll('a[href]')].filter(visible).map(link => ({ text: clean(link.innerText), href: link.href }));
+    const links = [...element.querySelectorAll('a[href]')].filter(visible).map(readLink);
     const rowId = clean(element.getAttribute('data-media-id') || element.getAttribute('data-id') || element.getAttribute('data-row-key') || element.id);
     const hasArticleLink = links.some(link => {
       try {
@@ -178,7 +196,7 @@ function extractWechatPage({ inferWechatMetricName, parseWechatCardMetric, isSha
   const roleRows = [...document.querySelectorAll('[role="row"]')].filter(visible).slice(0, 500).map(row => {
     if (row.closest('[role="grid"],[role="table"],table')) return null;
     const cells = [...row.querySelectorAll('[role="gridcell"],[role="cell"]')].filter(visible).map(cell => clean(cell.innerText));
-    const links = [...row.querySelectorAll('a[href]')].filter(visible).map(link => ({ text: clean(link.innerText), href: link.href }));
+    const links = [...row.querySelectorAll('a[href]')].filter(visible).map(readLink);
     const content = cells.length ? cells : cleanLines(row.innerText);
     return { headers: [], rows: [{ cells: content, links, metricHints: readMetricHints(row), rowId: clean(row.getAttribute('data-id') || row.getAttribute('data-row-key') || row.id) }] };
   }).filter(Boolean).filter(group => {
@@ -189,7 +207,14 @@ function extractWechatPage({ inferWechatMetricName, parseWechatCardMetric, isSha
   const bodyText = clean(document.body?.innerText).slice(0, 5000);
   const articleRows = [...cards, ...genericCards, ...roleRows];
   if (articleRows.length && !articleRows.some(group => group.rows[0].metricHints.some(metric => metric.name.startsWith('分享')))) pendingShares = true;
-  return { title: clean(document.title), headings, url: location.href, capturedAt: new Date().toISOString(), tables: [...tables, ...grids, ...articleRows].slice(0, 500), bodyText, pendingShares };
+  const pendingPublication = [...document.querySelectorAll('.publish_hover_content a.weui-desktop-mass-appmsg__title')]
+    .some(link => visible(link) && !publicationTime(link));
+  const pendingCounters = articleRows.some(({ rows: [row] }) => {
+    if (!row.links.some(link => link.publicationTime)) return false;
+    const names = row.metricHints.map(metric => metric.name);
+    return ['阅读', '点赞', '分享'].some(prefix => !names.some(name => name.startsWith(prefix)));
+  });
+  return { title: clean(document.title), headings, pendingPublication, pendingCounters, url: location.href, capturedAt: new Date().toISOString(), tables: [...tables, ...grids, ...articleRows].slice(0, 500), bodyText, pendingShares };
 }
 
 export const WECHAT_EXTRACTOR_SCRIPT = `(${extractWechatPage.toString()})((${createWechatMetricParser.toString()})(${JSON.stringify(metricDefinitions)}))`;

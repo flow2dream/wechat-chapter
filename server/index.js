@@ -132,6 +132,7 @@ const wechatPublisher = new WechatPublisher({
 });
 const wechatBrowser = new WechatBrowserCollector({
   dataDir,
+  listPublications: () => store.wechatContentRecords({ pageType: 'published', accountId: 'wechat-account' }),
   headless: process.env.WECHAT_BROWSER_HEADLESS !== 'false',
   logger,
 });
@@ -162,6 +163,9 @@ const collectScheduler = createCollectionScheduler({
   collector: wechatBrowser,
   save: saveWechatCollection,
   intervalMinutes: collectIntervalMinutes,
+  tiered: store.getSetting('wechat.tiered', false) === true,
+  tierHistory: store.getSetting('wechat.tierHistory', {}),
+  saveTiers: history => store.saveSetting('wechat.tierHistory', history),
   pageType: collectPageType,
   days: collectDays,
   limit: collectLimit,
@@ -504,6 +508,7 @@ app.get('/api/wechat/articles', (request, response) => {
       sort: String(request.query.sort ?? 'captured'),
       minReads: Number(request.query.minReads ?? 0),
       requireReads: request.query.requireReads === '1',
+      incomplete: request.query.incomplete === '1',
       limit: Number(request.query.limit ?? 20),
       offset: Number(request.query.offset ?? 0),
       days: Number(request.query.days ?? 0),
@@ -1080,7 +1085,7 @@ app.delete('/api/wechat/drafts/:mediaId', async (request, response) => {
   return response.json({ ok: true, mediaId });
 });
 
-function saveWechatCollection(payload) {
+function saveWechatCollection(payload, { browser = true } = {}) {
   // 分批校验，整次采集只开一个写事务。跨批次重复项也只占一个快照。
   let collection;
   for (let offset = 0; offset < payload.items.length; offset += MAX_ITEMS) {
@@ -1097,7 +1102,8 @@ function saveWechatCollection(payload) {
   }
   const aggregate = { itemCount: 0, insertedCount: 0, updatedCount: 0, skippedCount: 0, runIds: [], changes: [] };
   if (collection) {
-    const run = store.saveWechatSync(collection, randomUUID(), { audit: true });
+    const run = store.saveWechatSync(collection, randomUUID(), { audit: true, browser, capped: payload.safetyLimit, stalled: payload.stalled, analysisTotal: payload.analysisTotal });
+    Object.assign(aggregate, { status: run.status, coverage: run.coverage, analysisTotal: run.analysisTotal, stalled: run.stalled, recoveredDates: run.recoveredDates, undatedCount: run.undatedCount });
     for (const key of ['itemCount', 'insertedCount', 'updatedCount', 'skippedCount', 'changes']) aggregate[key] = run[key];
     aggregate.runIds.push(run.id);
   }
@@ -1109,7 +1115,7 @@ function saveWechatCollection(payload) {
   } catch (error) {
     logger.warn('wechat', '近作快照刷新失败', error.message || String(error));
   }
-  return { ...aggregate, id: aggregate.runIds.at(-1), pageCount: payload.pageCount, filteredOutCount: payload.filteredOutCount, undatedCount: payload.undatedCount, capped: payload.capped };
+  return { ...aggregate, id: aggregate.runIds.at(-1), pageCount: payload.pageCount, filteredOutCount: payload.filteredOutCount, undatedCount: aggregate.undatedCount ?? payload.undatedCount, capped: payload.capped };
 }
 
 app.get('/api/wechat/browser/status', async (request, response) => {
@@ -1143,6 +1149,10 @@ app.put('/api/wechat/collect/schedule', (request, response) => {
     return response.status(400).json({ error: error.message || '采集天数无效' });
   }
   try {
+    if (typeof request.body?.tiered === 'boolean') {
+      store.saveSetting('wechat.tiered', request.body.tiered);
+      collectScheduler.setScope({ tiered: request.body.tiered });
+    }
     store.saveSetting('wechat.collectIntervalMinutes', intervalMinutes);
     if (nextDays !== undefined) {
       store.saveSetting('wechat.collectDays', nextDays === null ? 'all' : nextDays);
@@ -1257,7 +1267,7 @@ app.post('/api/wechat/import', express.raw({
     const limit = resolveCollectionLimit(requestedLimit, { hasExistingContent });
     const payload = parseWechatSpreadsheet(request.body, { fileName, pageType, days, limit });
     if (!payload.items.length) throw new Error('文件中没有符合范围的文章');
-    const result = saveWechatCollection(payload);
+    const result = saveWechatCollection(payload, { browser: false });
     return response.status(201).json({ ...result, firstCollection: !hasExistingContent, days, limit });
   } catch (error) {
     return response.status(400).json({ error: error.message || '文件导入失败' });

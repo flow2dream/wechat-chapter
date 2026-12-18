@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, QrCode, RotateCw } from 'lucide-react';
-import { shareCoverageNote } from '../wechat-metrics.js';
+import { collectionCoverageNote } from '../wechat-metrics.js';
 import { api, fetchBlobUrl, formatCount, formatInterval, formatWhen, Screen, Heading, Retry } from './ui.jsx';
 
 const COLLECT_PHASE = {
@@ -29,6 +29,7 @@ function Schedule({ automation, busy, onSave }) {
   };
   return <section className="app-section">
     <h2>自动采集</h2>
+    {automation.tiered && <p className="app-note">已启用分层定时采集，手动采集按所选天数执行。可在网页端调整分层设置。</p>}
     <label className="app-setting">采集间隔
       <select value={intervalMinutes} disabled={busy} onChange={e => edit({ intervalMinutes: Number(e.target.value) })}>
         {options([5, 10, 20, 30, 60, 120, 180, 360, 720, 1440, 10080, saved.intervalMinutes], intervalMinutes)
@@ -173,7 +174,7 @@ export function CollectPage({ active, onOpenArticle }) {
   const days = state?.automation?.days;
   const scope = hasArticles === false || days === null || days === 'all' ? '全部历史' : `${days ?? 4} 天`;
   const status = running ? COLLECT_PHASE[collection.phase] || '采集中' : !state?.loggedIn ? '尚未登录公众号'
-    : collection?.status === 'failed' ? '采集失败' : collection?.status === 'succeeded' ? '采集完成' : '已登录公众号';
+    : collection?.status === 'partial' ? '部分完成' : collection?.status === 'failed' ? '采集失败' : collection?.status === 'succeeded' ? '采集完成' : '已登录公众号';
   return <Screen>
     <Heading title="采集" refresh={load} loading={refreshing || busy} />
     <Retry error={statusError} onRetry={load} disabled={refreshing || busy} />
@@ -196,6 +197,7 @@ export function CollectPage({ active, onOpenArticle }) {
           <QrCode size={18} />{busy ? '请稍候…' : state.open ? '刷新二维码' : '扫码登录'}
         </button>
       </>}
+      {collection?.status === 'partial' && <p className="app-note" role="status">{collectionCoverageNote(collection.result || {})}</p>}
       {collection?.error && <Retry error={collection.error} />}
     </section>}
     {state?.loggedIn && state.automation && <Schedule automation={state.automation} busy={busy || running} onSave={draft => run('schedule', draft)} />}
@@ -214,7 +216,7 @@ function RunList({ runs, onOpenArticle }) {
       {runs.length ? runs.map(run => {
         const changes = Array.isArray(run.changes) ? run.changes : [];
         const open = openRun === run.id;
-        const shareNote = shareCoverageNote(run);
+        const shareNote = collectionCoverageNote(run);
         return <div className="app-run" key={run.id}>
           <button className="app-run-toggle" type="button" aria-expanded={open} onClick={() => setOpenRun(open ? '' : run.id)}>
             <strong>{run.status === 'succeeded' ? '采集完成' : run.status === 'partial' ? '部分完成' : run.status === 'failed' ? '采集失败' : '采集'}</strong>
@@ -223,7 +225,7 @@ function RunList({ runs, onOpenArticle }) {
           </button>
           {open ? <div className="app-run-changes">
             {shareNote && <small>{shareNote}</small>}
-            {changes.length ? changes.map((change, index) => {
+            {run.analysisTotal ? null : changes.length ? changes.map((change, index) => {
               const line = [change.action === 'inserted' ? '新增' : '更新', ...(change.metrics || []).map(metric => {
                 if (metric.conflict) return metric.label + '冲突：' + metric.candidates.join(' / ') + '，未计入合计';
                 const from = metric.from == null ? '' : formatCount(metric.from) + ' → ';

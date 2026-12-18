@@ -88,3 +88,23 @@ test('visible metric snapshots keep one value per metric name and period', () =>
   assert.equal(wechatMetricPeriod('published', '2026-04-25T00:00:00Z'), null);
   assert.equal(wechatMetricPeriod('analytics', '2026-04-25T00:00:00Z'), 'day:2026-04-25');
  });
+
+test('范围控制可用旧日期，原始观测仍缺失，首采全量也报告缺失', () => {
+  const input = [{ title:'old' }, {title:'new'}, {title:'unknown'}];
+  const now = '2026-12-18T03:00:00Z';
+  const knownDate = item => ({old:'2025-05-06T00:00:00Z',new:'2026-12-18T02:00:00Z'})[item.title];
+  assert.equal(filterWechatItemsByDays(input,null,now).undatedCount, 3);
+  const recent=filterWechatItemsByDays(input,3,now,{knownDate});
+  assert.deepEqual(recent.items,[{title:'new'},{title:'unknown'}]);
+  assert.equal(recent.undatedCount,2);
+});
+
+test('分层采集以实际小时计算，不把自然日零点当 24 小时边界', async () => {
+  const {scheduledHours}=await import('./wechat/collection.mjs');
+  const t=Date.parse('2026-12-18T03:00:00Z');
+  assert.equal(scheduledHours({},t),720);
+  const prev={720:t,168:t,72:t};
+  for(const [elapsed, span] of [[0,24],[1,72],[6,168],[24,720]]) assert.equal(scheduledHours(prev,t+elapsed*3600000),span);
+  const data=[{publishedAt:'2026-12-17T03:00:00Z'},{publishedAt:'2026-12-17T02:59:59Z'}];
+  assert.deepEqual(filterWechatItemsByDays(data,2,new Date(t).toISOString(),{hours:24}).items,[data[0]]);
+});

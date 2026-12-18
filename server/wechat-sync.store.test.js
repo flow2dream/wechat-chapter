@@ -523,3 +523,56 @@ test('topic research records and input snapshot queries persist independently of
   assert.equal(store.topicResearchRuns()[0].error,'测试失败');
  `));
 });
+
+test('部分采集不覆盖实测，补齐后原编号、旧快照、零值和各轮覆盖率保持独立', () => {
+  temporaryDatabase(dataDir => runInDatabase(dataDir, `
+    import {listWechatArticles} from './server/wechat-data.js';
+    const save = (h, publishedAt, metrics) => store.saveWechatSync(validateWechatSyncPayload({ ...base,
+      capturedAt: '2026-11-01T'+h+':00:00Z', items: [{...base.items[0],publishedAt,metrics}] }),randomUUID(),{browser:true});
+    const sample = [{name:'阅读量',value:2},{name:'点赞人数',value:0},{name:'分享',value:0}];
+    const first = save('08',null,sample);
+    const id = store.wechatContentRecords()[0].id;
+    assert.equal(first.status,'partial');
+    assert.equal(first.coverage.publishedAt,0);
+    const dated = save('09',base.items[0].publishedAt,sample);
+    assert.equal(dated.status,'succeeded'); assert.equal(dated.recoveredDates,1);
+    assert.equal(dated.coverage.shares,1); assert.equal(dated.coverage.likes,1);
+    assert.equal(listWechatArticles(store,{incomplete:true}).total,0);
+    const empty=save('10',null,[]);
+    assert.equal(empty.status,'partial');assert.equal(empty.coverage.reads,0);assert.equal(empty.undatedCount,1);
+    const [card]=listWechatArticles(store,{incomplete:true}).items;
+    assert.equal(card.id,id);assert.equal(card.publishedAt,base.items[0].publishedAt);assert.equal(card.shares,0);
+    assert.equal(card.measuredAt.shares,'2026-11-01T09:00:00.000Z');assert.ok(card.historical.includes('shares'));
+    assert.deepEqual(store.wechatContentSnapshots(id).map(s=>s.metrics.length),[0,3,3]);
+    assert.equal(store.wechatContentSnapshots(id)[2].publishedAt,null);
+    assert.equal(store.wechatSyncRuns().find(r=>r.id===empty.id).coverage.publishedAt,0);
+  `));
+});
+
+test('补采单篇分析只更新原文的独立统计，不改变发表时间和本轮累计值覆盖', () => {
+  temporaryDatabase(dataDir => runInDatabase(dataDir, `
+    import { listWechatArticles } from './server/wechat-data.js';
+    sync(base);
+    const original = store.wechatContentRecords()[0];
+    const metrics = [{ name: '阅读人数', value: 21 }, { name: '收藏人数', value: 0 }]
+      .map(metric => ({ ...metric, period: 'post30d:2026-10-31', unit: '人' }));
+    const report = validateWechatSyncPayload({ ...base, pageType: 'analytics', capturedAt: '2026-11-01T09:00:00Z',
+      items: [{ title: original.title, url: original.url, publishedAt: '2026-10-30T16:00:00Z', metrics }] });
+    const saveReport = () => store.saveWechatSync(report, randomUUID(), { browser: true, analysisTotal: 2 });
+    const run = saveReport();
+    assert.equal(run.status, 'partial');
+    assert.equal(run.updatedCount, 1);
+    assert.equal(saveReport().updatedCount, 0);
+    const list = listWechatArticles(store, { pageType: 'published' });
+    assert.equal(list.total, 1);
+    const [card] = list.items;
+    assert.equal(card.id, original.id);
+    assert.equal(card.publishedAt, original.publishedAt);
+    assert.equal(card.readers, 10);
+    assert.equal(card.favoriters, null);
+    assert.equal(card.likers, 3);
+    assert.deepEqual(card.post30d, { through: '2026-10-31', readers: 21, favoriters: 0 });
+    assert.deepEqual(card.missing, ['reads', 'shares']);
+    assert.deepEqual(card.historical, []);
+  `));
+});

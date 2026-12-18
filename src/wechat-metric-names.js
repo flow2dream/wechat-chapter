@@ -10,6 +10,8 @@ export const metricDefinitions = [
   { id: 'likes', label: '点赞次数', names: ['点赞次数', '点赞数', 'like_count', 'likes'] },
   { id: 'likers', label: '点赞人数', names: ['点赞人数', '拇指赞人数', 'like_user', '点赞'] },
   { id: 'shares', label: '分享', names: Object.values(shareAliases).flat(), aliases: shareAliases },
+  { id: 'recommenders', label: '在看人数', names: ['在看人数', '在看', 'wow_user', 'inread_user'] },
+  { id: 'commenters', label: '留言人数', names: ['留言人数', '评论人数', 'comment_user'] },
   { id: 'favorites', label: '收藏次数', names: ['收藏次数', '收藏数', 'favorite_count', 'favorites', 'add_to_fav_count', 'collection_count'] },
   { id: 'favoriters', label: '收藏人数', names: ['收藏人数', '微信收藏人数', 'favorite_user', 'add_to_fav_user', 'collection_user', '收藏'] },
 ];

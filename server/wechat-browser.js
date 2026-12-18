@@ -1,6 +1,7 @@
 // 服务端公众号采集器：用 Playwright 持久化 Chromium 会话，扫码登录后读取后台列表。
 // 不发布、不群发；页面脚本只读可见 DOM，登录态只保存在本机 DATA_DIR。
 import { createHash } from 'node:crypto';
+import { readContentAnalysis } from './wechat/content-analysis.mjs';
 import { publicationCutoff } from '../src/wechat-range.js';
 import { mkdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -20,10 +21,15 @@ const PAGE_LABELS = { published: '已发表文章', drafts: '草稿箱', analyti
 
 function rowDates(headers, row, pageType, reference) {
   const labels = headers.map(header => header.replace(/\s+/g, ''));
-  const statisticIndex = labels.findIndex(label => /^(统计日期|统计时间|数据日期|日期)$/.test(label));
-  const publicationIndex = labels.findIndex(label => /^(发布|发表|群发|发送|创建)(时间|日期)$/.test(label));
-  const dateLabel = publicationIndex >= 0 ? row.cells[publicationIndex]
-    : statisticIndex < 0 && pageType !== 'analytics' ? row.dateLabel || extractWechatDateLabel(row.cells) : '';
+  const publicationIndex = labels.findIndex(label => /^(发布|发表|群发|发送)(时间|日期)$/.test(label)
+    || (pageType === 'drafts' && /^创建(时间|日期)$/.test(label)));
+  const statisticIndex = labels.findIndex(label => /^(统计日期|统计时间|数据日期)$/.test(label)
+    || (label === '日期' && (pageType !== 'published' || publicationIndex >= 0)));
+  const genericDate = pageType === 'published' && statisticIndex < 0 ? labels.findIndex(label => /^(日期|时间)$/.test(label)) : -1;
+  const explicit = row.cells[publicationIndex] || row.cells[genericDate];
+  const batchTime = pageType === 'published' && row.links?.find(link => link.publicationTime)?.publicationTime;
+  const dateLabel = explicit || batchTime || (statisticIndex < 0 && pageType !== 'analytics'
+    ? row.dateLabel || extractWechatDateLabel(row.cells) : '');
   const publishedAt = parseWechatArticleDate(dateLabel, reference);
   const statisticAt = parseWechatArticleDate(row.cells[statisticIndex], reference);
   const period = wechatMetricPeriod(statisticIndex >= 0 ? 'analytics' : pageType, statisticAt);
@@ -47,14 +53,18 @@ function rowMetrics(headers, row, period, measuredAt) {
 function takeLatestCandidates(items, pageType, limit) {
   if (pageType !== 'published' || limit == null) return takeLatestWechatItems(items, limit);
   const matches = publishedLinkMatches(items);
-  if (!matches.size) return takeLatestWechatItems(items, limit);
+  // 发表记录按时间倒序。缺日期时保留后台顺序，避免首页新文被旧文挤出篇数上限。
+  const take = rows => rows.some(row => !row.publishedAt)
+    ? { items: rows.slice(0, limit), truncatedCount: Math.max(0, rows.length - limit) }
+    : takeLatestWechatItems(rows, limit);
+  if (!matches.size) return take(items);
   const groups = new Map();
   for (const item of items) {
     const article = matches.get(item) || item;
     if (!groups.has(article)) groups.set(article, []);
     groups.get(article).push(item);
   }
-  const result = takeLatestWechatItems([...groups.keys()], limit);
+  const result = take([...groups.keys()]);
   return { ...result, items: result.items.flatMap(item => groups.get(item)) };
 }
 
@@ -128,9 +138,10 @@ const LOGIN_STATE_SCRIPT = `(() => {
 })()`;
 
 export class WechatBrowserCollector {
-  constructor({ dataDir, headless = true, launch = null, logger = null } = {}) {
+  constructor({ dataDir, listPublications = () => [], headless = true, launch = null, logger = null } = {}) {
     if (!dataDir) throw new Error('WechatBrowserCollector 需要 dataDir');
     this.dataDir = dataDir;
+    this.listPublications = listPublications;
     this.profileDir = join(dataDir, 'wechat-browser-profile');
     this.headless = headless;
     this.launch = launch;
@@ -341,7 +352,7 @@ export class WechatBrowserCollector {
     return this.openPage();
   }
 
-  async startCollection({ pageType = '', days = null, limit = null, save } = {}) {
+  async startCollection({ pageType = '', days = null, limit = null, hours = null, save } = {}) {
     if (this.collection.status === 'running') throw createCollectorError('已有采集任务正在运行', 'WECHAT_COLLECT_BUSY');
     if (pageType && !PAGE_TYPES.has(pageType)) throw createCollectorError('不支持的采集类型', 'INVALID_PAGE_TYPE');
     const collectionDays = normalizeCollectionDays(days);
@@ -353,16 +364,17 @@ export class WechatBrowserCollector {
     };
     const run = async () => {
       try {
-        const payload = await this.collectData({ pageType, days: collectionDays, limit: collectionLimit });
+        const payload = await this.collectData({ pageType, days: collectionDays, limit: collectionLimit, hours });
         if (typeof save !== 'function') throw new Error('采集结果没有保存回调');
         this.collection.phase = 'saving';
         this.collection.items = payload.items.length;
         const result = await save(payload);
-        this.collection.status = 'succeeded';
+        this.collection.status = result?.status === 'partial' ? 'partial' : 'succeeded';
         this.collection.phase = 'complete';
         this.collection.saved = result?.itemCount ?? payload.items.length;
         this.collection.result = result;
-        if (this.logger) this.logger.info?.('wechat', '公众号采集完成', `${this.collection.saved} 篇 · ${PAGE_LABELS[payload.pageType] || payload.pageType}`);
+        if (this.collection.status === 'partial') this.logger?.warn?.('wechat', '公众号采集部分完成', JSON.stringify(result.coverage));
+        else this.logger?.info?.('wechat', '公众号采集完成', `${this.collection.saved} 篇 · ${PAGE_LABELS[payload.pageType] || payload.pageType}`);
       } catch (error) {
         this.collection.status = 'failed';
         this.collection.error = safeError(error);
@@ -381,7 +393,7 @@ export class WechatBrowserCollector {
     return { ...this.collection };
   }
 
-  async collectData({ pageType = '', days = null, limit = null } = {}) {
+  async collectData({ pageType = '', days = null, limit = null, hours = null } = {}) {
     const collectionDays = normalizeCollectionDays(days);
     const collectionLimit = normalizeCollectionLimit(limit);
     this.collection.phase = 'connecting';
@@ -392,7 +404,11 @@ export class WechatBrowserCollector {
     }
     const requestedPageType = PAGE_TYPES.has(pageType) ? pageType : '';
     await this.preparePage(requestedPageType, collectionDays);
-    return this.extractArticles(requestedPageType, collectionDays, collectionLimit);
+    if (requestedPageType === 'analytics' && new URL(this.page.url()).pathname === '/misc/appmsganalysis') {
+      this.collection.phase = 'reading';
+      return readContentAnalysis(this.page, this.listPublications());
+    }
+    return this.extractArticles(requestedPageType, collectionDays, collectionLimit, hours);
   }
 
   async preparePage(requestedPageType, collectionDays) {
@@ -409,18 +425,13 @@ export class WechatBrowserCollector {
         // 上一次采集可能停在最后一页；再采集时必须回到第一页，否则只会保存最后一屏。
         if (inferred === 'published' && !firstPageResetAttempted) {
           firstPageResetAttempted = true;
-          try {
-            const begin = Number(new URL(this.page.url()).searchParams.get('begin') ?? 0);
-            if (begin > 0) {
-              const target = wechatPublishedPageUrl(this.page.url());
-              if (target) {
-                this.collection.phase = 'navigating';
-                await this.page.goto(target, { waitUntil: 'domcontentloaded', timeout: 45_000 });
-                await this.waitForPageSettled({ timeout: 12_000 });
-                continue;
-              }
-            }
-          } catch { /* 页面 URL 不可解析时继续读取当前屏 */ }
+          const target = !directNavigationAttempted && !navigationLabels.length && wechatPublishedPageUrl(this.page.url());
+          if (target) {
+            this.collection.phase = 'navigating';
+            await this.page.goto(target, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+            await this.waitForPageSettled({ timeout: 12_000 });
+            continue;
+          }
         }
         return;
       }
@@ -445,7 +456,16 @@ export class WechatBrowserCollector {
     throw new Error(`已登录，但未能自动打开${PAGE_LABELS[requestedPageType] || '文章列表'}；请稍后重试。`);
   }
 
-  async extractArticles(requestedPageType, collectionDays, collectionLimit = null) {
+  async extractArticles(requestedPageType, collectionDays, collectionLimit = null, hours = null) {
+    // 只按同账号原文链接查旧时间，限于控制翻页和范围；不会计作本轮实测。
+    const known = new Map();
+    if (requestedPageType === 'published' && collectionDays != null) {
+      for (const row of this.listPublications()) {
+        const key = wechatArticleIdentity(row.url);
+        if (key && row.publishedAt) known.set(key, row.publishedAt);
+      }
+    }
+    const knownDate = item => known.get(wechatArticleIdentity(item.url));
     const extractionLimit = collectionLimit ?? 10_000;
     const maximumAdvances = 120;
     const seenIdentities = new Set();
@@ -455,6 +475,7 @@ export class WechatBrowserCollector {
     let pageCount = 0;
     let currentPage = 1;
     let capped = false;
+    let stalled = false;
     let pendingPageTransitionKey = '';
     let currentUrl = this.page.url();
     const navigationLabels = [];
@@ -471,16 +492,36 @@ export class WechatBrowserCollector {
           extracted = await this.evaluateStable(WECHAT_EXTRACTOR_SCRIPT, { attempts: 8 });
           pageKey = syncPageIdentity(extracted);
         }
-        if (pageKey === pendingPageTransitionKey) break;
+        if (pageKey === pendingPageTransitionKey) { stalled = true; break; }
       }
       pendingPageTransitionKey = '';
-      if (extracted.pendingShares && !seenIdentities.has(pageKey) && (!pageType || pageType === 'published')) {
-        for (let retry = 0; retry < 2 && extracted.pendingShares; retry += 1) {
+      if ((extracted.pendingShares || extracted.pendingPublication || extracted.pendingCounters) && !seenIdentities.has(pageKey) && (!pageType || pageType === 'published')) {
+        for (let retry = 0; retry < 2 && (extracted.pendingShares || extracted.pendingPublication || extracted.pendingCounters); retry += 1) {
           await this.page.waitForTimeout(400);
           const refreshed = await this.evaluateStable(WECHAT_EXTRACTOR_SCRIPT, { attempts: 8 });
-          if (!refreshed.tables.some(table => table.rows.length)) continue;
+          if (!refreshed.tables.some(table => table.rows.length) || syncPageIdentity(refreshed) !== pageKey) continue;
+          // 延迟加载期间保留同一篇前一次已显示的计数。
+          const previous = new Map();
+          const articleKey = row => {
+            const keys = new Set(row.links.filter(link => safeWechatArticleUrl(link.href)).map(link => wechatArticleIdentity(link.href)).filter(Boolean));
+            return keys.size === 1 ? [...keys][0] : null;
+          };
+          for (const row of extracted.tables.flatMap(t => t.rows)) {
+            const key = articleKey(row);
+            if (key && row.metricHints) {
+              const hints = previous.get(key) ?? [];
+              hints.push(...row.metricHints);
+              previous.set(key, hints);
+            }
+          }
+          for (const row of refreshed.tables.flatMap(t => t.rows)) {
+            const old = previous.get(articleKey(row));
+            if (!old || !row.metricHints) continue;
+            for (const hint of old) {
+              if (!row.metricHints.some(m => m.name === hint.name && m.period === hint.period)) row.metricHints.push(hint);
+            }
+          }
           extracted = refreshed;
-          pageKey = syncPageIdentity(extracted);
         }
       }
       const headers = extracted.tables.flatMap(table => table.headers ?? []);
@@ -570,13 +611,14 @@ export class WechatBrowserCollector {
       if (this.collection.items >= extractionLimit) { capped = true; break; }
       // 列表通常按发布时间倒序：本页已发表日期全部早于「最近 N 天」窗口时停止翻页。
       if (collectionDays !== null && Number.isFinite(Date.parse(extracted.capturedAt))) {
-        const cutoff = publicationCutoff(collectionDays, extracted.capturedAt);
+        const cutoff = hours ? Date.parse(extracted.capturedAt) - hours * 3600000 : publicationCutoff(collectionDays, extracted.capturedAt);
         let datedOnPage = 0;
         let allOlderThanWindow = true;
         for (const table of extracted.tables) {
           for (const row of table.rows) {
             const { publishedAt } = rowDates(table.headers, row, pageTypeForView, reference);
-            const publishedTime = Date.parse(publishedAt ?? '');
+            const linked = row.links.find(link => safeWechatArticleUrl(link.href));
+            const publishedTime = Date.parse(publishedAt || knownDate({ url: linked?.href }) || '');
             if (!Number.isFinite(publishedTime)) continue;
             datedOnPage += 1;
             if (publishedTime >= cutoff) allOlderThanWindow = false;
@@ -601,7 +643,7 @@ export class WechatBrowserCollector {
 
     if (!PAGE_TYPES.has(pageType)) throw new Error('未识别出公众号文章列表、草稿箱或数据分析页面。');
     const allArticles = [...gatheredCandidates.values()];
-    const filtered = filterWechatItemsByDays(allArticles, collectionDays, extracted.capturedAt);
+    const filtered = filterWechatItemsByDays(allArticles, collectionDays, extracted.capturedAt, { knownDate, hours });
     const limited = takeLatestCandidates(filtered.items, pageType, collectionLimit);
     const articles = limited.items.map(({ dateLabel: _dateLabel, ...article }) => article);
     if (!articles.length && !allArticles.length) {
@@ -616,8 +658,10 @@ export class WechatBrowserCollector {
       items: articles,
       pageCount: currentPage,
       filteredOutCount: filtered.filteredOutCount + limited.truncatedCount,
-      undatedCount: filtered.undatedCount,
+      undatedCount: articles.filter(item => !item.publishedAt).length,
       capped: capped || limited.truncatedCount > 0,
+      safetyLimit: capped && (collectionLimit == null || pageCount >= maximumAdvances),
+      stalled,
       limit: collectionLimit,
     };
   }

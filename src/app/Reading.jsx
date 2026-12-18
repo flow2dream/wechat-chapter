@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowUpRight, ChevronRight, ClipboardCheck, Search, Settings2, X } from 'lucide-react';
 import { readingPoints, readingRange, readingRangeSummary } from '../wechat-range.js';
-import { metricColumn } from '../wechat-metrics.js';
+import { coreFields, metricLabels, metricColumn } from '../wechat-metrics.js';
 import { splitTrendSegments, niceScale } from '../wechat-chart.js';
 import { useReadRequest } from '../lib/read-request.js';
 import { resolveApiUrl } from '../lib/api-base.js';
@@ -10,8 +10,12 @@ import { api, formatCount, formatWhen, Markdown, openExternal, Screen, Heading, 
 function ArticleRow({ item, onClick, byReaders = false, showUnit = false }) {
   return <button className="app-row" type="button" onClick={onClick}>
     <strong>{item.title || '无标题'}</strong>
-    <small>{item.author || '未署名'} · {formatWhen(item.publishedAt || item.createdAt)}</small>
-    <em>{formatCount(byReaders ? item.readers : item.reads)}{showUnit && <small>阅读</small>}</em>
+    <small>{item.author || '未署名'} · {item.publishedAt ? formatWhen(item.publishedAt) : '发布时间待确认 · 首采 ' + formatWhen(item.firstSeenAt)}</small>
+    {!showUnit && <small>{[byReaders ? 'reads' : 'readers', 'likers', 'likes', 'shares', 'recommenders', 'commenters', 'favorites', 'favoriters'].filter(id => item[id] != null)
+      .map(id => metricLabels[id] + ' ' + formatCount(item[id]) + (item.historical?.includes(id) ? '（历史）' : '')).join(' · ')}</small>}
+    {!showUnit && item.post30d && <small>发后 30 天内 · 截至 {item.post30d.through} · 阅读 {formatCount(item.post30d.readers)} 人 · 收藏 {formatCount(item.post30d.favoriters)} 人</small>}
+    {item.missing?.length > 0 && <small>待补采 · {item.missing.map(id => coreFields[id]).join('、')}</small>}
+    <em>{formatCount(byReaders ? item.readers : item.reads)}{showUnit && <small>阅读</small>}{item.historical?.includes(byReaders ? 'readers' : 'reads') && <small>历史</small>}</em>
   </button>;
 }
 
@@ -155,6 +159,8 @@ export function HomePage({ active, onOpen, onOpenArticle, onPending, pending }) 
     <Retry error={errors.length ? `${errors.join('、')}刷新失败${data ? '，部分数据可能已过期' : ''}` : ''} onRetry={retry} />
     {!data && refreshing && <p className="app-empty" role="status">正在读取概览…</p>}
     {data && !empty && <>
+      {data.sync?.runs?.find(run => run.pageType === 'published')?.status === 'partial' &&
+        <p className="app-note" role="status">最近一轮发表记录采集不完整，请在文章列表查看待补采项。</p>}
       <section className="app-hero" aria-busy={refreshing}>
         <div className="app-between"><span>累计阅读次数</span><small>{data.latestCapturedAt ? `${formatWhen(data.latestCapturedAt)} 采集` : '暂无采集时间'}</small></div>
         <p className="app-hero-value" style={{ '--digits': totalReads.length }}>{totalReads}</p>
@@ -186,6 +192,7 @@ export function HomePage({ active, onOpen, onOpenArticle, onPending, pending }) 
 export function ArticlesPage({ active, onOpenArticle }) {
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState('published');
+  const [incomplete, setIncomplete] = useState(false);
   const [items, setItems] = useState([]);
   const [total, setTotal] = useState(0);
   const [error, setError] = useState('');
@@ -197,7 +204,7 @@ export function ArticlesPage({ active, onOpenArticle }) {
   const itemsRef = useRef([]);
   const loadedKey = useRef('');
   itemsRef.current = items;
-  const search = `sort=${sort}&q=${encodeURIComponent(query)}`;
+  const search = `sort=${sort}&incomplete=${incomplete ? 1 : 0}&q=${encodeURIComponent(query)}`;
   useEffect(() => {
     if (!active) return undefined;
     const changed = loadedKey.current !== search;
@@ -256,16 +263,17 @@ export function ArticlesPage({ active, onOpenArticle }) {
       {query ? <button className="app-search-clear" type="button" aria-label="清空搜索" onClick={() => setQuery('')}><X size={16} /></button> : null}
     </label>
     <div className="app-segment" role="group" aria-label="文章排序">
-      {[['published', '最新发布'], ['reads', '阅读次数'], ['readers', '阅读人数']].map(([id, label]) => (
+      {[['published', '最新发布'], ['reads', '阅读次数'], ['readers', '阅读人数'], ['likers', '点赞'], ['shares', '分享']].map(([id, label]) => (
         <button key={id} aria-pressed={sort === id} className={sort === id ? 'is-on' : ''} type="button" onClick={() => setSort(id)}>{label}</button>
       ))}
     </div>
+    <label className="app-note"><input type="checkbox" checked={incomplete} onChange={e => setIncomplete(e.target.checked)} /> 仅看待补采</label>
     <Retry error={error} onRetry={() => setReload(n => n + 1)} />
     {ready && items.length ? <p className="app-between app-list-head"><span>{query ? `找到 ${total} 篇` : `共 ${total} 篇`}</span><span>{sort === 'readers' ? '阅读人数' : '阅读次数'}</span></p> : null}
     <div className="app-list">
       {items.length ? items.map(item => <ArticleRow key={item.id} item={item} byReaders={sort === 'readers'} onClick={() => onOpenArticle(item)} />) : <div className="app-empty-card">
-        {ready && !error && <strong>{query ? '没有匹配的文章' : '还没有文章'}</strong>}
-        {!error && <p>{ready ? (query ? '换一个词，或清空搜索看全部文章。' : '采集完成后，文章会列在这里。') : '正在读取文章…'}</p>}
+        {ready && !error && <strong>{incomplete ? '没有待补采的文章' : query ? '没有匹配的文章' : '还没有文章'}</strong>}
+        {!error && <p>{ready ? (incomplete ? '取消筛选可查看全部文章。' : query ? '换一个词，或清空搜索看全部文章。' : '采集完成后，文章会列在这里。') : '正在读取文章…'}</p>}
       </div>}
     </div>
     {items.length && items.length < total ? <button className="app-btn app-more" type="button" disabled={moreBusy || refreshing} onClick={more}>{moreBusy ? '正在读取…' : `再看 ${Math.min(20, total - items.length)} 篇 · 共 ${total}`}</button> : null}
@@ -292,11 +300,14 @@ export function ArticleDetail({ picked, onBack, onImage }) {
     <button className="app-btn primary" type="button" onClick={() => openExternal(article.url)}>打开原文<ArrowUpRight size={18} /></button>
   </div>}>
     <h1 className="app-story-title">{article.title || '无标题'}</h1>
-    <p className="app-note">{[article.author, article.publishedAt && formatWhen(article.publishedAt)].filter(Boolean).join(' · ')}</p>
+    <p className="app-note">{[article.author, article.publishedAt ? formatWhen(article.publishedAt) : '发布时间待确认 · 首采 ' + formatWhen(article.firstSeenAt)].filter(Boolean).join(' · ')}</p>
     <div className="app-detail-numbers">
       <Metrics items={[[ '阅读次数', article.reads ], ['阅读人数', article.readers]]} />
       <Metrics items={[[ '分享', article.shares ], ['点赞次数', article.likes ], ['收藏次数', article.favorites]]} />
       {(article.likers != null || article.favoriters != null) && <Metrics items={[[ '点赞人数', article.likers ], ['收藏人数', article.favoriters]]} />}
+      {(article.recommenders != null || article.commenters != null) && <Metrics items={[[ '在看人数', article.recommenders ], ['留言人数', article.commenters ]]} />}
+      {article.post30d && <p className="app-note">发后 30 天内 · 截至 {article.post30d.through} · 阅读 {formatCount(article.post30d.readers)} 人 · 收藏 {formatCount(article.post30d.favoriters)} 人</p>}
+      {article.historical?.map(id => <p className="app-note" key={id}>{metricLabels[id]}为历史值 · {formatWhen(article.measuredAt[id])}</p>)}
       {detail?.metrics?.filter(item => item.conflict).map(item => <p className="app-note" key={`${item.name}:${item.period}`}>{item.name}有冲突（{item.candidates.join(' / ')}），未计入合计。</p>)}
     </div>
     <Retry error={error} onRetry={() => setAttempt(n => n + 1)} />
