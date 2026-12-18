@@ -34,14 +34,16 @@ export function ArticlesPage({ externalQuery, onQueryChange, busy, refreshKey, o
 
   useEffect(() => { setKeyword(externalQuery ?? ''); }, [externalQuery]);
   useEffect(() => {
+    // 初次挂载和仅改变首尾空格时不要排队重置页码，避免覆盖用户刚完成的翻页。
+    const next = keyword.trim();
+    if (next === applied) return;
     const timer = window.setTimeout(() => {
-      const next = keyword.trim();
       setApplied(next);
       setPage(1);
       onQueryChange?.(next);
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [keyword, onQueryChange]);
+  }, [keyword, applied, onQueryChange]);
 
   const loadArticles = async ({ silent = false } = {}) => {
     const task = request.start(silent);

@@ -614,6 +614,11 @@ async function webChecks(browser) {
   await page.keyboard.press('Escape');
   await click(page, '下一页');
   await check(page, '.content-pagination', '第 2 / 2 页');
+  await check(page, '.data-article-row:first-child', '示例文章第21篇');
+  // 让空查询的 300ms 防抖窗口过去，第二页必须仍在。真正搜索时才回到首页。
+  await page.getByLabel('搜索已采集文章').fill('  ');
+  await new Promise(resolve => setTimeout(resolve, 450));
+  assert.match(await page.locator('.content-pagination').innerText(), /第 2 \/ 2 页/);
   await page.getByLabel('搜索已采集文章').fill('第21篇');
   await check(page, '.articles-summary-bar', '1 篇');
 
